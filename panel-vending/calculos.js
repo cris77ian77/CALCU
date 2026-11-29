@@ -1,0 +1,258 @@
+// Crystal Ice Cube Polair · cálculos del panel (sin dependencias, se prueban con Node).
+// Horas en milisegundos UTC. Los cortes de día y semana se hacen en hora de Argentina (UTC-3 todo el año,
+// sin horario de verano desde 2009). Semanas de lunes a domingo.
+
+export const DIA = 86400000;
+const OFF = 3 * 3600000;                       // Argentina = UTC-3
+export const ZONA = 'America/Argentina/Buenos_Aires';
+
+// ---------- fechas en hora de Argentina ----------
+export const inicioDia = ms => Math.floor((ms - OFF) / DIA) * DIA + OFF;
+export function partesAR(ms) {
+  const d = new Date(ms - OFF);
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(),
+    mi: d.getUTCMinutes(), s: d.getUTCSeconds(), dow: (d.getUTCDay() + 6) % 7 };  // dow 0 = lunes
+}
+export const inicioFecha = (y, m, d) => Date.UTC(y, m - 1, d) + OFF;
+export const inicioSemana = ms => inicioDia(ms) - partesAR(ms).dow * DIA;
+export function inicioMes(ms) { const p = partesAR(ms); return inicioFecha(p.y, p.m, 1); }
+export function sumarMeses(ms, n) { const p = partesAR(ms); return inicioFecha(p.y, p.m + n, 1); }
+const pad = n => String(n).padStart(2, '0');
+export const claveDia = ms => { const p = partesAR(ms); return p.y + '-' + pad(p.m) + '-' + pad(p.d); };
+export const fechaTxt = ms => ms == null ? 'Sin dato' : (p => pad(p.d) + '/' + pad(p.m) + '/' + p.y)(partesAR(ms));
+export const horaTxt = (ms, seg) => ms == null ? 'Sin dato' : (p => pad(p.h) + ':' + pad(p.mi) + (seg ? ':' + pad(p.s) : ''))(partesAR(ms));
+export const fechaHoraTxt = (ms, seg) => ms == null ? 'Sin dato' : fechaTxt(ms) + ' ' + horaTxt(ms, seg);
+export function diaDesdeTxt(txt) {                           // "2026-11-29" -> 00:00 AR
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(txt || ''));
+  return m ? inicioFecha(+m[1], +m[2], +m[3]) : null;
+}
+export const DIAS_SEM = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+
+// ---------- períodos ----------
+export const PERIODOS = { hoy: 'Hoy', ayer: 'Ayer', semana: 'Esta semana', semana_ant: 'Semana anterior',
+  mes: 'Este mes', mes_ant: 'Mes anterior', custom: 'Personalizado' };
+
+// Devuelve { desde, hasta, prevDesde, prevHasta, enCurso, nombre, compTxt }. hasta es exclusivo.
+export function periodo(nombre, ahora, desdeTxt, hastaTxt) {
+  const hoy = inicioDia(ahora);
+  let desde, hasta, prevDesde, prevHasta, enCurso = false, compTxt;
+  if (nombre === 'ayer') { desde = hoy - DIA; hasta = hoy; prevDesde = desde - DIA; prevHasta = desde; compTxt = 'vs el día anterior'; }
+  else if (nombre === 'semana') {
+    desde = inicioSemana(ahora); hasta = desde + 7 * DIA; enCurso = true;
+    prevDesde = desde - 7 * DIA; prevHasta = prevDesde + (ahora - desde); compTxt = 'vs semana anterior a esta altura';
+  } else if (nombre === 'semana_ant') {
+    hasta = inicioSemana(ahora); desde = hasta - 7 * DIA; prevDesde = desde - 7 * DIA; prevHasta = desde; compTxt = 'vs la semana previa';
+  } else if (nombre === 'mes') {
+    desde = inicioMes(ahora); hasta = sumarMeses(ahora, 1); enCurso = true;
+    prevDesde = sumarMeses(ahora, -1); prevHasta = Math.min(desde, prevDesde + (ahora - desde)); compTxt = 'vs mes anterior a esta altura';
+  } else if (nombre === 'mes_ant') {
+    hasta = inicioMes(ahora); desde = sumarMeses(ahora, -1); prevDesde = sumarMeses(ahora, -2); prevHasta = desde; compTxt = 'vs el mes previo';
+  } else if (nombre === 'custom') {
+    desde = diaDesdeTxt(desdeTxt) ?? hoy; hasta = (diaDesdeTxt(hastaTxt) ?? desde) + DIA;
+    if (hasta <= desde) hasta = desde + DIA;
+    prevHasta = desde; prevDesde = desde - (hasta - desde); compTxt = 'vs el período anterior de igual duración';
+    enCurso = hasta > ahora;
+  } else {
+    nombre = 'hoy'; desde = hoy; hasta = hoy + DIA; enCurso = true;
+    prevDesde = hoy - DIA; prevHasta = prevDesde + (ahora - hoy); compTxt = 'vs ayer a esta hora';
+  }
+  if (enCurso && nombre === 'custom') { prevHasta = prevDesde + Math.min(hasta, ahora) - desde; }
+  return { nombre, desde, hasta, prevDesde, prevHasta, enCurso, compTxt, finVisto: Math.min(hasta, ahora) };
+}
+
+// ---------- reglas de ventas ----------
+export const esComercial = v => !v.prueba && v.estado_pago === 'aprobado';
+export const enRango = (ms, a, b) => ms != null && ms >= a && ms < b;
+export function pasaFiltros(v, f, maquinas) {
+  if (f.maquina && v.maquina_id !== f.maquina) return false;
+  if (f.sede && (maquinas[v.maquina_id]?.sede || 'Sin sede') !== f.sede) return false;
+  if (f.producto && String(v.producto_id) + '|' + v.producto !== f.producto) return false;
+  if (f.medio && v.medio !== f.medio) return false;
+  return true;
+}
+
+export const MEDIOS = { debito: 'Débito', credito: 'Crédito', prepaga: 'Prepaga', dinero_cuenta: 'Dinero en cuenta (QR o celular)',
+  qr: 'QR', otro: 'Otro medio', point_sin_dato: 'Point Smart · medio sin dato' };
+export const ESTADO_PAGO = { aprobado: 'Aprobado', pendiente: 'Pendiente', rechazado: 'Rechazado', cancelado: 'Cancelado',
+  vencido: 'Vencido', revision: 'Requiere revisión', error: 'Error al iniciar' };
+export const ESTADO_ENTREGA = { pulsos_confirmados: 'Pulsos confirmados', en_curso: 'Entregando', pendiente: 'Entrega pendiente',
+  falla: 'Falla de entrega', no_corresponde: 'No corresponde', prueba_sin_entrega: 'Prueba (sin entrega)' };
+export const MAX_ESPERA_PULSOS_MS = 2 * 60000;
+
+// Motivo por el que una venta cobrada pide atención (null si está bien).
+export function atencion(v, ahora) {
+  if (v.prueba) return null;
+  if (v.estado_pago === 'revision') return 'Pago para revisar';
+  if (v.estado_pago === 'error') return 'Error al iniciar el cobro';
+  if (v.estado_pago !== 'aprobado') return null;
+  if (v.estado_entrega === 'falla') return 'Pago aprobado y entrega fallida' + (v.motivo_falla ? ' (' + v.motivo_falla + ')' : '');
+  if ((v.estado_entrega === 'pendiente' || v.estado_entrega === 'en_curso') && v.pagado_ms && ahora - v.pagado_ms > MAX_ESPERA_PULSOS_MS)
+    return 'Pago aprobado sin confirmación de pulsos';
+  return null;
+}
+
+const r2 = n => Math.round(n * 100) / 100;
+export function totales(ventas, devoluciones, a, b, ahora) {
+  const vs = ventas.filter(v => esComercial(v) && enRango(v.fecha_ms, a, b));
+  const devs = devoluciones.filter(d => !d.prueba && enRango(d.ms, a, b));
+  const bruto = r2(vs.reduce((s, v) => s + v.monto, 0));
+  const devuelto = r2(devs.reduce((s, d) => s + d.monto, 0));
+  const kg = r2(vs.reduce((s, v) => s + (v.kg || 0), 0));
+  const bolsas = vs.reduce((s, v) => s + (v.bolsas || 0), 0);
+  const revision = ventas.filter(v => enRango(v.fecha_ms, a, b) && atencion(v, ahora));
+  return { ventas: vs.length, bruto, devuelto, neto: r2(bruto - devuelto), ticket: vs.length ? r2(bruto / vs.length) : 0,
+    kg, bolsas, revision: revision.length, lista: vs, listaRevision: revision, listaDev: devs,
+    kgSinCatalogo: vs.filter(v => v.kg_origen !== 'catalogo').length };
+}
+export function variacion(actual, anterior) {
+  if (!anterior && !actual) return { txt: 'sin cambios', dir: 'eq' };
+  if (!anterior) return { txt: 'sin datos para comparar', dir: 'eq' };
+  const p = (actual - anterior) / anterior * 100;
+  if (Math.abs(p) < 0.5) return { txt: 'igual', dir: 'eq', p: 0 };
+  return { txt: (p > 0 ? '+' : '') + p.toFixed(0) + ' %', dir: p > 0 ? 'up' : 'down', p };
+}
+
+// ---------- series y agrupaciones ----------
+export function granularidad(r) { const d = (r.hasta - r.desde) / DIA; return d <= 2 ? 'hora' : d <= 62 ? 'dia' : 'semana'; }
+export function serie(vs, r, gran) {
+  const cub = [];
+  if (gran === 'hora') {
+    for (let t = r.desde; t < r.hasta; t += 3600000) cub.push({ desde: t, hasta: t + 3600000, et: pad(partesAR(t).h) + ' h' });
+  } else if (gran === 'dia') {
+    for (let t = r.desde; t < r.hasta; t += DIA) { const p = partesAR(t); cub.push({ desde: t, hasta: t + DIA, et: pad(p.d) + '/' + pad(p.m), dow: p.dow }); }
+  } else {
+    for (let t = inicioSemana(r.desde); t < r.hasta; t += 7 * DIA) cub.push({ desde: t, hasta: t + 7 * DIA, et: 'Sem ' + fechaTxt(t).slice(0, 5) });
+  }
+  for (const c of cub) {
+    const en = vs.filter(v => enRango(v.fecha_ms, c.desde, c.hasta));
+    c.ventas = en.length; c.monto = r2(en.reduce((s, v) => s + v.monto, 0)); c.kg = r2(en.reduce((s, v) => s + (v.kg || 0), 0));
+    c.lista = en;
+  }
+  return cub;
+}
+export function agrupar(vs, clave, nombre) {
+  const m = new Map();
+  for (const v of vs) {
+    const k = clave(v); const x = m.get(k) || { clave: k, nombre: nombre(v), ventas: 0, monto: 0, kg: 0, bolsas: 0, lista: [] };
+    x.ventas++; x.monto = r2(x.monto + v.monto); x.kg = r2(x.kg + (v.kg || 0)); x.bolsas += v.bolsas || 0; x.lista.push(v);
+    m.set(k, x);
+  }
+  return [...m.values()].sort((a, b) => b.monto - a.monto || b.ventas - a.ventas);
+}
+export function mapaCalor(vs) {                       // [dow][hora] -> { ventas, monto, lista }
+  const g = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ ventas: 0, monto: 0, lista: [] })));
+  for (const v of vs) { const p = partesAR(v.fecha_ms); const c = g[p.dow][p.h]; c.ventas++; c.monto = r2(c.monto + v.monto); c.lista.push(v); }
+  return g;
+}
+export function horasPico(vs) {
+  const h = Array.from({ length: 24 }, (_, i) => ({ hora: i, ventas: 0, monto: 0 }));
+  for (const v of vs) { const x = h[partesAR(v.fecha_ms).h]; x.ventas++; x.monto = r2(x.monto + v.monto); }
+  return h;
+}
+export function porDiaSemana(vs, r) {
+  const d = DIAS_SEM.map((n, i) => ({ dow: i, nombre: n, ventas: 0, monto: 0, dias: 0 }));
+  for (let t = r.desde; t < r.finVisto; t += DIA) d[partesAR(t).dow].dias++;
+  for (const v of vs) { const x = d[partesAR(v.fecha_ms).dow]; x.ventas++; x.monto = r2(x.monto + v.monto); }
+  for (const x of d) x.promedio = x.dias ? r2(x.ventas / x.dias) : 0;
+  return d;
+}
+export function estadosPago(ventas, a, b) {
+  const vs = ventas.filter(v => !v.prueba && enRango(v.fecha_ms, a, b));
+  const c = {}; for (const k of Object.keys(ESTADO_PAGO)) c[k] = 0;
+  for (const v of vs) c[v.estado_pago] = (c[v.estado_pago] || 0) + 1;
+  const decididos = c.aprobado + c.rechazado;
+  return { conteo: c, intentos: vs.length, tasaRechazo: decididos ? c.rechazado / decididos : null,
+    abandonos: c.cancelado + c.vencido, lista: vs };
+}
+export function percentil(arr, p) {
+  if (!arr.length) return null;
+  const a = [...arr].sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.floor(p * a.length))];
+}
+export function tiempos(vs) {
+  const cobro = vs.filter(v => v.pagado_ms && v.creado_ms).map(v => v.pagado_ms - v.creado_ms).filter(x => x >= 0);
+  const pulsos = vs.filter(v => v.resultado_ms && v.pagado_ms).map(v => v.resultado_ms - v.pagado_ms).filter(x => x >= 0);
+  return { cobroMed: percentil(cobro, 0.5), cobroP90: percentil(cobro, 0.9), nCobro: cobro.length,
+    pulsosMed: percentil(pulsos, 0.5), pulsosP90: percentil(pulsos, 0.9), nPulsos: pulsos.length };
+}
+export function duracionTxt(ms) {
+  if (ms == null) return 'Sin dato';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + ' s';
+  const m = Math.round(s / 60);
+  if (m < 60) return m + ' min';
+  const h = Math.floor(m / 60), mm = m % 60;
+  if (h < 48) return h + ' h' + (mm ? ' ' + mm + ' min' : '');
+  return Math.floor(h / 24) + ' días ' + (h % 24) + ' h';
+}
+
+// ---------- conexión ----------
+const SERVIDOR_VIEJO_MS = 3 * 60000;
+export function estadoConexion(maq, ahora) {
+  const t = maq && maq.tec;
+  if (!t || t.ultimo_contacto_ms == null) return { clave: 'sin_datos', txt: 'Sin datos de conexión' };
+  if (!t.servidor_visto_ms || ahora - t.servidor_visto_ms > SERVIDOR_VIEJO_MS)
+    return { clave: 'sin_datos', txt: 'Sin datos del servidor desde ' + fechaHoraTxt(t.servidor_visto_ms) };
+  const umbral = (t.umbral_s || 60) * 1000;
+  const hace = ahora - t.ultimo_contacto_ms;
+  if (t.en_linea && hace <= umbral + 30000) return { clave: 'en_linea', txt: 'En línea' };
+  return { clave: 'fuera', txt: 'Sin conexión hace ' + duracionTxt(hace), desde: t.ultimo_contacto_ms };
+}
+// Tramos sin conexión que se superponen con [a, b), recortados. Un tramo abierto llega hasta "ahora".
+export function tramosEn(tramos, a, b, ahora) {
+  return tramos.map(t => {
+    const fin = t.hasta_ms ?? ahora;
+    const ini = Math.max(a, t.desde_ms), fn = Math.min(b, fin);
+    return fn > ini ? { ...t, ini, fin: fn, dur: fn - ini } : null;
+  }).filter(Boolean).sort((x, y) => y.ini - x.ini);
+}
+export function disponibilidad(tramos, a, b, ahora, desdeMonitoreo) {
+  const ini = Math.max(a, desdeMonitoreo ?? a), fin = Math.min(b, ahora);
+  if (fin <= ini) return null;
+  const fuera = tramosEn(tramos, ini, fin, ahora).reduce((s, t) => s + t.dur, 0);
+  return { pct: Math.max(0, 1 - fuera / (fin - ini)), fueraMs: fuera, observadoMs: fin - ini };
+}
+// Ventas que probablemente se perdieron mientras estuvo sin conexión: ritmo promedio de esa hora del día.
+export function ventasPerdidas(tramos, vsHistorial, diasHistorial) {
+  if (!diasHistorial) return null;
+  const porHora = horasPico(vsHistorial).map(h => ({ v: h.ventas / diasHistorial, m: h.monto / diasHistorial }));
+  let ventas = 0, monto = 0;
+  for (const t of tramos) {
+    for (let x = t.ini; x < t.fin; ) {
+      const h = partesAR(x).h, finHora = Math.min(t.fin, Math.floor(x / 3600000) * 3600000 + 3600000);
+      const frac = (finHora - x) / 3600000;
+      ventas += porHora[h].v * frac; monto += porHora[h].m * frac; x = finHora;
+    }
+  }
+  return { ventas: r2(ventas), monto: Math.round(monto) };
+}
+
+// ---------- retorno de la inversión (bruto, sin costos) ----------
+export function retorno(maq, ventas30) {
+  const precio = Number(maq?.precio_usd) * Number(maq?.tipo_cambio);
+  if (!(precio > 0)) return null;
+  const mensual = ventas30.reduce((s, v) => s + v.monto, 0);
+  return { precioArs: Math.round(precio), mensual: Math.round(mensual), meses: mensual > 0 ? r2(precio / mensual) : null };
+}
+
+// ---------- cierre de caja ----------
+export function cierre(ventas, devoluciones, a, b) {
+  const dias = new Map();
+  const fila = k => dias.get(k) || dias.set(k, { dia: k, ventas: 0, bruto: 0, devuelto: 0, comision: 0, conComision: 0,
+    acreditado: 0, conNeto: 0, sinLiquidacion: 0 }).get(k);
+  const vs = ventas.filter(v => esComercial(v) && enRango(v.fecha_ms, a, b));
+  for (const v of vs) {
+    const f = fila(claveDia(v.fecha_ms));
+    f.ventas++; f.bruto = r2(f.bruto + v.monto);
+    if (v.comision != null) { f.comision = r2(f.comision + v.comision); f.conComision++; }
+    if (v.neto != null) { f.acreditado = r2(f.acreditado + v.neto); f.conNeto++; } else f.sinLiquidacion++;
+  }
+  const devs = devoluciones.filter(d => !d.prueba && enRango(d.ms, a, b));
+  for (const d of devs) { const f = fila(claveDia(d.ms)); f.devuelto = r2(f.devuelto + d.monto); }
+  const filas = [...dias.values()].sort((x, y) => x.dia.localeCompare(y.dia));
+  for (const f of filas) f.neto = r2(f.bruto - f.devuelto);
+  const t = filas.reduce((s, f) => { for (const k of ['ventas', 'bruto', 'devuelto', 'comision', 'conComision', 'acreditado', 'conNeto', 'sinLiquidacion', 'neto']) s[k] = r2(s[k] + f[k]); return s; },
+    { ventas: 0, bruto: 0, devuelto: 0, comision: 0, conComision: 0, acreditado: 0, conNeto: 0, sinLiquidacion: 0, neto: 0 });
+  const faltan = [];
+  if (t.sinLiquidacion) faltan.push(t.sinLiquidacion + ' ventas sin comisión ni neto informados por Mercado Pago (falta integrar la liquidación)');
+  return { filas, total: t, ventas: vs, devoluciones: devs, faltan };
+}
