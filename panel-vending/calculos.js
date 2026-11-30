@@ -73,10 +73,17 @@ export function pasaFiltros(v, f, maquinas) {
 
 export const MEDIOS = { debito: 'Débito', credito: 'Crédito', prepaga: 'Prepaga', dinero_cuenta: 'Dinero en cuenta (QR o celular)',
   qr: 'QR', otro: 'Otro medio', point_sin_dato: 'Point Smart · medio sin dato' };
-export const ESTADO_PAGO = { aprobado: 'Aprobado', pendiente: 'Pendiente', rechazado: 'Rechazado', cancelado: 'Cancelado',
-  vencido: 'Vencido', revision: 'Requiere revisión', error: 'Error al iniciar' };
-export const ESTADO_ENTREGA = { pulsos_confirmados: 'Pulsos confirmados', en_curso: 'Entregando', pendiente: 'Entrega pendiente',
-  falla: 'Falla de entrega', no_corresponde: 'No corresponde', prueba_sin_entrega: 'Prueba (sin entrega)' };
+export const ESTADO_PAGO = { aprobado: 'Pagado', pendiente: 'Esperando pago', rechazado: 'No se pagó · rechazado', cancelado: 'No se pagó · cancelado',
+  vencido: 'No se pagó · venció', revision: 'Pago por confirmar', error: 'No se pagó · no se inició' };
+export const ESTADO_ENTREGA = { pulsos_confirmados: 'Pulsos confirmados', en_curso: 'Enviando pulsos', pendiente: 'Pulsos sin confirmar',
+  falla: 'Tanda incompleta', no_corresponde: '—', prueba_sin_entrega: 'Prueba (sin entrega)' };
+export const ENTREGA_FISICA = { medida: 'Hielo entregado (medido)', sin_medicion: 'Sin medición' };
+// Estado simple que se muestra en las listas: pagó o no pagó.
+export function pagoSimple(v) {
+  if (v.estado_pago === 'aprobado') return { clave: 'pagado', txt: 'Pagado' };
+  if (v.estado_pago === 'pendiente' || v.estado_pago === 'revision') return { clave: 'espera', txt: 'Esperando pago' };
+  return { clave: 'no', txt: 'No se pagó' };
+}
 export const MAX_ESPERA_PULSOS_MS = 2 * 60000;
 
 // Motivo por el que una venta cobrada pide atención (null si está bien).
@@ -226,7 +233,52 @@ export function ventasPerdidas(tramos, vsHistorial, diasHistorial) {
   return { ventas: r2(ventas), monto: Math.round(monto) };
 }
 
+// ---------- efectivo de monedero y billetero (cierres cargados a mano) ----------
+// Cada cierre cubre desde el cierre anterior (desde_ms) hasta su fecha (ms). El total se reparte por día
+// según las ventas electrónicas cobradas de ese día; si en el plazo no hubo ninguna, se reparte por tiempo.
+export function repartoCierre(c, ventasMaq) {
+  const total = (Number(c.billetes) || 0) + (Number(c.monedas) || 0);
+  const ini = c.desde_ms, fin = c.ms;
+  if (!(total > 0) || ini == null || fin == null || fin <= ini) return [];
+  const tramos = [];
+  for (let t = ini; t < fin;) { const sig = Math.min(fin, inicioDia(t) + DIA); tramos.push({ desde: t, hasta: sig, n: 0 }); t = sig; }
+  for (const v of ventasMaq) if (esComercial(v)) { const tr = tramos.find(x => v.fecha_ms >= x.desde && v.fecha_ms < x.hasta); if (tr) tr.n++; }
+  const nTot = tramos.reduce((s, x) => s + x.n, 0);
+  const peso = x => nTot ? x.n / nTot : (x.hasta - x.desde) / (fin - ini);
+  return tramos.map(x => ({ ...x, monto: total * peso(x), cierre: c }));
+}
+export function efectivoEn(cierres, ventas, a, b) {
+  let total = 0; const porDia = new Map(), usados = [];
+  for (const c of cierres) {
+    const partes = repartoCierre(c, ventas.filter(v => v.maquina_id === c.maquina_id));
+    let suma = 0;
+    for (const p of partes) {
+      const ini = Math.max(a, p.desde), fn = Math.min(b, p.hasta);
+      if (fn <= ini) continue;
+      const m = p.monto * (fn - ini) / (p.hasta - p.desde);
+      suma += m; const k = claveDia(p.desde); porDia.set(k, (porDia.get(k) || 0) + m);
+    }
+    if (suma > 0) { total += suma; usados.push({ cierre: c, enPeriodo: Math.round(suma) }); }
+  }
+  for (const [k, m] of porDia) porDia.set(k, Math.round(m));
+  return { total: Math.round(total), porDia, cierres: usados };
+}
+
+// ---------- ritmo de facturación ----------
+export function ritmo(vs, r, ahora) {
+  const com = vs.filter(v => esComercial(v) && enRango(v.fecha_ms, r.desde, r.hasta)).sort((x, y) => x.fecha_ms - y.fecha_ms);
+  const fin = Math.min(r.hasta, ahora), dias = Math.max(1, (fin - r.desde) / DIA);
+  const ult = com[com.length - 1];
+  // minutos entre ventas contando solo las horas en que la máquina vende (7 a 24 h)
+  let horasActivas = 0;
+  for (let t = r.desde; t < fin; t += 3600000) { const h = partesAR(t).h; if (h >= 7) horasActivas += Math.min(1, (fin - t) / 3600000); }
+  return { ventas: com.length, ultima: ult || null, haceMs: ult ? ahora - ult.fecha_ms : null,
+    cadaMs: com.length ? horasActivas * 3600000 / com.length : null, porDia: r2(com.reduce((s, v) => s + v.monto, 0) / dias),
+    ventasPorDia: r2(com.length / dias) };
+}
+
 // ---------- retorno de la inversión (bruto, sin costos) ----------
+export const RETORNO_MAX_MESES = 12;       // en máquinas reales se muestra solo si se paga en menos de un año
 export function retorno(maq, ventas30) {
   const precio = Number(maq?.precio_usd) * Number(maq?.tipo_cambio);
   if (!(precio > 0)) return null;
@@ -235,10 +287,12 @@ export function retorno(maq, ventas30) {
 }
 
 // ---------- cierre de caja ----------
-export function cierre(ventas, devoluciones, a, b) {
+export function cierre(ventas, devoluciones, a, b, cierresEfectivo = []) {
   const dias = new Map();
   const fila = k => dias.get(k) || dias.set(k, { dia: k, ventas: 0, bruto: 0, devuelto: 0, comision: 0, conComision: 0,
-    acreditado: 0, conNeto: 0, sinLiquidacion: 0 }).get(k);
+    acreditado: 0, conNeto: 0, sinLiquidacion: 0, efectivo: 0 }).get(k);
+  const ef = efectivoEn(cierresEfectivo, ventas, a, b);
+  for (const [k, m] of ef.porDia) fila(k).efectivo = m;
   const vs = ventas.filter(v => esComercial(v) && enRango(v.fecha_ms, a, b));
   for (const v of vs) {
     const f = fila(claveDia(v.fecha_ms));
@@ -249,10 +303,10 @@ export function cierre(ventas, devoluciones, a, b) {
   const devs = devoluciones.filter(d => !d.prueba && enRango(d.ms, a, b));
   for (const d of devs) { const f = fila(claveDia(d.ms)); f.devuelto = r2(f.devuelto + d.monto); }
   const filas = [...dias.values()].sort((x, y) => x.dia.localeCompare(y.dia));
-  for (const f of filas) f.neto = r2(f.bruto - f.devuelto);
-  const t = filas.reduce((s, f) => { for (const k of ['ventas', 'bruto', 'devuelto', 'comision', 'conComision', 'acreditado', 'conNeto', 'sinLiquidacion', 'neto']) s[k] = r2(s[k] + f[k]); return s; },
-    { ventas: 0, bruto: 0, devuelto: 0, comision: 0, conComision: 0, acreditado: 0, conNeto: 0, sinLiquidacion: 0, neto: 0 });
+  for (const f of filas) { f.neto = r2(f.bruto - f.devuelto); f.total = r2(f.neto + f.efectivo); }
+  const campos = ['ventas', 'bruto', 'devuelto', 'comision', 'conComision', 'acreditado', 'conNeto', 'sinLiquidacion', 'neto', 'efectivo', 'total'];
+  const t = filas.reduce((s, f) => { for (const k of campos) s[k] = r2(s[k] + f[k]); return s; }, Object.fromEntries(campos.map(k => [k, 0])));
   const faltan = [];
   if (t.sinLiquidacion) faltan.push(t.sinLiquidacion + ' ventas sin comisión ni neto informados por Mercado Pago (falta integrar la liquidación)');
-  return { filas, total: t, ventas: vs, devoluciones: devs, faltan };
+  return { filas, total: t, ventas: vs, devoluciones: devs, faltan, efectivo: ef };
 }

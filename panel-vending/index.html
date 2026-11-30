@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Crystal Ice Cube Polair · Ventas y mantenimiento</title>
-<link rel="icon" href="/assets/links/perfil.png">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%230d3b66%27/%3E%3Ctext x=%2732%27 y=%2747%27 font-family=%27Arial,Helvetica,sans-serif%27 font-size=%2742%27 font-weight=%27700%27 fill=%27%23fff%27 text-anchor=%27middle%27%3EP%3C/text%3E%3C/svg%3E">
 <style>
 :root {
   color-scheme: light;
@@ -156,14 +156,30 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 #login details { margin-top: 14px; font-size: .84rem; } #login summary { cursor: pointer; color: var(--tinta2); }
 #login-msg { color: var(--marca2); font-size: .84rem; min-height: 1.2em; margin: 10px 0 0; }
 #aviso { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--tinta); color: var(--sup); padding: 9px 16px; border-radius: 20px; font-size: .84rem; z-index: 60; }
-[hidden] { display: none !important; }
+.nombre-maq { font-weight: 700; font-size: .9rem; }
+.chip.pg-pagado { background: var(--bueno-bg); color: var(--bueno); }
+.chip.pg-espera { background: var(--neutro-bg); color: var(--tinta2); }
+.chip.pg-no { background: var(--neutro-bg); color: var(--muted); }
+.tabla tr.tenue td { color: var(--muted); }
+.ritmo { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.ritmo div { display: flex; flex-direction: column; gap: 2px; font-size: .78rem; }
+.ritmo-n { font-size: 1.25rem; font-weight: 700; color: var(--tinta); }
+#selector { max-width: 1000px; margin: 24px auto; padding: 0 14px; }
+#selector h2 { font-size: 1.15rem; margin: 0 0 12px; }
+.sel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.sel-maq { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; text-align: left; background: var(--sup); border: 1px solid var(--borde); border-radius: 14px; padding: 16px 18px; cursor: pointer; font-size: .86rem; }
+.sel-maq:hover { background: var(--hover); border-color: var(--marca2); }
+.sel-n { font-size: 1.1rem; font-weight: 700; color: var(--marca2); }
+.sel-todas { border-style: dashed; }
+.sel-acc { margin-top: 18px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: .84rem; }
+.pie-app { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: center; padding: 14px; font-size: .74rem; color: var(--muted); border-top: 1px solid var(--borde); }[hidden] { display: none !important; }
 @media (max-width: 600px) { .filtros select { flex: 1 1 calc(50% - 8px); min-width: 0; } #periodos button { padding: 5px 10px; } .kpi-n { font-size: 1.3rem; } header .der #usuario { display: none; } .dl { grid-template-columns: 1fr; } .dl dt { margin-top: 4px; } }
 </style>
 </head>
 <body>
 <header>
   <div class="marca"><h1>Crystal Ice Cube Polair</h1><span class="lema">Ventas y mantenimiento de máquinas vending de hielo</span></div>
-  <div class="der"><span id="estado-act">Cargando…</span><span id="usuario"></span><button id="btn-salir" hidden>Salir</button></div>
+  <div class="der"><span id="nombre-maq" class="nombre-maq"></span><button id="btn-cambiar" hidden>Cambiar máquina</button><span id="estado-act">Cargando…</span><span id="usuario"></span><button id="btn-salir" hidden>Salir</button></div>
 </header>
 <div id="sin-conexion" class="banda" hidden role="status"></div>
 <div id="demo-banda" class="banda" hidden><span><b>Demo con datos de muestra.</b> Así ve el dueño de una máquina sus ventas, horarios y la disponibilidad del equipo. No son ventas reales.</span><a id="btn-quiero" target="_blank" rel="noopener">Quiero una máquina</a></div>
@@ -187,6 +203,8 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
   <p><a href="https://wa.me/5493412426568?text=Hola%2C%20necesito%20acceso%20al%20panel%20de%20mi%20m%C3%A1quina%20vending" target="_blank" rel="noopener">Pedir acceso a Polair por WhatsApp</a></p>
 </section>
 
+<section id="selector" hidden></section>
+
 <div id="panel" hidden>
   <nav class="tabs">
     <button data-tab="inicio" class="on">Inicio</button>
@@ -203,7 +221,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
         <button data-p="semana_ant">Semana anterior</button><button data-p="mes">Este mes</button><button data-p="mes_ant">Mes anterior</button><button data-p="custom">Personalizado</button>
       </div>
       <span id="custom" hidden><input type="date" id="c-desde" aria-label="Desde"> a <input type="date" id="c-hasta" aria-label="Hasta"></span>
-      <select id="f-sede" aria-label="Sede"></select><select id="f-maquina" aria-label="Máquina"></select>
+      <select id="f-sede" aria-label="Sede"></select>
       <select id="f-producto" aria-label="Producto"></select><select id="f-medio" aria-label="Medio de pago"></select>
       <span id="rango-txt"></span>
     </div>
@@ -211,6 +229,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
   </main>
 </div>
 
+<footer class="pie-app"><span>Crystal Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
 <script type="module" src="./app.js"></script>

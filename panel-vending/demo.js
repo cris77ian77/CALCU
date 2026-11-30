@@ -22,11 +22,11 @@ export function generarDemo(ahora = Date.now()) {
   const r = azar(20261129);
   const hoy = inicioDia(ahora), dias = 75, cambio = hoy - 40 * DIA;
   const maquinas = {
-    'DEMO-01': { id: 'DEMO-01', nombre: 'Demo · Club náutico', cliente: 'Cliente de muestra', sede: 'Rosario · costanera',
+    'DEMO-01': { id: 'DEMO-01', nombre: 'Vending 1 (muestra)', modelo: 'QR en la pantalla del ESP32', programa: 'firmware-mantenimiento-pulsos', version: '1.2.0', version_fecha: '27/11/2026', valor_pulso: 1000, cliente: 'Cliente de muestra', sede: 'Rosario · costanera',
       ciudad: 'Rosario', lat: -32.95, lon: -60.64, precio_usd: 23500, tipo_cambio: 1450, instalada_ms: hoy - dias * DIA, ocultar_precio: true,
       tec: { equipo: 'esp32-demo-01', ultimo_contacto_ms: ahora - 2000, en_linea: true, umbral_s: 60, servidor_visto_ms: ahora - 20000,
         terminal_id: 'NEWLAND_N950__DEMO1', productos: CATALOGO.map(p => ({ ...p, precio: precio(p.id, ahora, cambio) })) } },
-    'DEMO-02': { id: 'DEMO-02', nombre: 'Demo · Estación de servicio', cliente: 'Cliente de muestra', sede: 'Funes · ruta 9',
+    'DEMO-02': { id: 'DEMO-02', nombre: 'Vending 2 (muestra)', modelo: 'QR y cobro en la Point Smart', programa: 'Vending Point Smart', version: 'protocolo 2', version_fecha: '26/11/2026', valor_pulso: 1000, cliente: 'Cliente de muestra', sede: 'Funes · ruta 9',
       ciudad: 'Funes', lat: -32.92, lon: -60.81, precio_usd: 23500, tipo_cambio: 1450, instalada_ms: hoy - 50 * DIA, ocultar_precio: true,
       tec: { equipo: 'esp32-demo-02', ultimo_contacto_ms: ahora - 14 * 60000, en_linea: false, umbral_s: 60, servidor_visto_ms: ahora - 20000,
         terminal_id: 'NEWLAND_N950__DEMO2', productos: CATALOGO.map(p => ({ ...p, precio: precio(p.id, ahora, cambio) })) } },
@@ -104,5 +104,15 @@ export function generarDemo(ahora = Date.now()) {
       creado_ms: c, pagado_ms: c + 20000, fecha_ms: c + 20000, devuelto: 0, devoluciones: [], origen: 'demo', sin_dato: [],
       pasos: [{ tipo: 'orden_creada', ms: c }, { tipo: 'pagado', ms: c + 20000 }] });
   }
-  return { maquinas, ventas, devoluciones, tramos, temps };
+  // cierres de monedero y billetero: uno por semana en cada máquina
+  const cierres = [];
+  for (const maq of Object.values(maquinas)) {
+    let desde = maq.instalada_ms + 10 * 3600000;
+    for (let c = desde + 7 * DIA; c < ahora - DIA; c += 7 * DIA) {
+      const billetes = Math.round((18000 + r() * 22000) / 100) * 100, monedas = Math.round(1500 + r() * 3500);
+      cierres.push({ id: 'cierre-' + maq.id + '-' + c, maquina_id: maq.id, ms: c, desde_ms: desde, billetes, monedas, quien: 'encargado@muestra.com' });
+      desde = c;
+    }
+  }
+  return { maquinas, ventas, devoluciones, tramos, temps, cierres };
 }
