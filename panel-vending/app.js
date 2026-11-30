@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '2.1';
+export const VERSION_PANEL = '2.2';
 export const FECHA_PANEL = '30/11/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -304,7 +304,7 @@ function renderFiltros() {
     el.value = items.some(([v]) => v === val) ? val : '';
   };
   const maqs = Object.values(S.maquinas);
-  opciones('#f-sede', [...new Set(maqs.map(m => m.sede || 'Sin sede'))].sort().map(s => [s, s]), 'Todas las sedes');
+  opciones('#f-sede', [...new Set(maqs.map(m => m.sede || 'Sin sede'))].sort().map(s => [s, s]), 'Todas las ubicaciones');
   const prods = new Map(); for (const v of S.ventas.values()) if (!S.elegida || v.maquina_id === S.elegida) prods.set(v.producto_id + '|' + v.producto, v.producto + (v.producto_detalle ? ' · ' + v.producto_detalle.toLowerCase() : ''));
   opciones('#f-producto', [...prods].sort((a, b) => a[0].localeCompare(b[0])), 'Todos los productos');
   opciones('#f-medio', Object.entries(C.MEDIOS), 'Todos los medios');
@@ -349,12 +349,14 @@ function vSelector() {
   const tarjetaMaq = m => {
     const vs = [...S.ventas.values()].filter(v => v.maquina_id === m.id);
     const tot = C.totales(vs, [], hoy.desde, hoy.hasta, t0);
-    return `<button class="sel-maq" data-elegir="${esc(m.id)}">
+    return `<div class="sel-item"><button class="sel-maq" data-elegir="${esc(m.id)}">
       <span class="sel-n">Panel ${esc(m.nombre || m.id)}</span>
-      <span class="muted">${esc(m.modelo || '')}${m.sede ? ' · ' + esc(m.sede) : ''}</span>
+      <span class="muted">${esc(m.modelo || '')}</span>
+      <span>Ubicación: <b>${esc(m.sede || 'Sin cargar')}</b></span><span>Cliente: <b>${esc(m.cliente || 'Sin cargar')}</b></span>
       ${chipConexion(m)}
       <span>Hoy: <b>${pesos(tot.bruto)}</b> en ${tot.ventas} ventas</span>
-      ${m.programa ? `<span class="muted">${esc(m.programa)} ${esc(verTxt(m.version) || 's/d')}</span>` : ''}</button>`;
+      ${m.programa ? `<span class="muted">${esc(m.programa)} ${esc(verTxt(m.version) || 's/d')}</span>` : ''}</button>
+      ${S.rol === 'admin' ? `<button class="btn btn-renombrar" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button>` : ''}</div>`;
   };
   return `<h2>Elegí la máquina</h2>
     <div class="sel-grid">${maqs.map(tarjetaMaq).join('') || '<div class="vacio">Todavía no hay máquinas cargadas.</div>'}
@@ -553,7 +555,7 @@ function vMaquinas() {
         ${fila('Cobro', esc(m.modelo || 'Sin dato'))}
         ${fila('Programa de la máquina', `<b>${esc(m.programa || 'Sin dato')}</b>${m.version ? ' ' + esc(verTxt(m.version)) : ''}${m.version_fecha ? ' <span class="muted">(' + esc(m.version_fecha) + ')</span>' : ''}`)}
         ${m.valor_pulso ? fila('Valor por pulso', pesos(m.valor_pulso)) : ''}
-        ${fila('Cliente', esc(m.cliente || 'Sin dato'))}${fila('Sede', esc([m.sede, m.direccion, m.ciudad].filter(Boolean).join(' · ') || 'Sin dato'))}
+        ${fila('Cliente', esc(m.cliente || 'Sin dato'))}${fila('Ubicación', esc([m.sede, m.direccion, m.ciudad].filter(Boolean).join(' · ') || 'Sin dato'))}
         ${fila('Identificador', esc(m.id))}${fila('ESP32', esc(t.equipo || m.equipo || 'Sin dato'))}${t.terminal_id || m.terminal_id ? fila('Terminal Point', esc(t.terminal_id || m.terminal_id)) : ''}
         ${fila('Último contacto', t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión')}
         ${fila('Última venta cobrada', ultCobrada ? C.fechaHoraTxt(ultCobrada.fecha_ms) + ' · ' + esc(ultCobrada.producto) + ' · ' + pesos(ultCobrada.monto) : 'Sin ventas en los datos cargados')}
@@ -568,7 +570,7 @@ function vMaquinas() {
         : `<div class="muted">${t.ultimo_contacto_ms ? 'Sin desconexiones en el período' : 'Sin datos de conexión: esta máquina todavía no informa su conexión al panel.'}</div>`}
       <h3>Catálogo vigente</h3>
       ${(t.productos || m.productos || []).length ? `<table class="tabla"><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Kg</th><th class="num">Bolsas</th></tr></thead><tbody>${(t.productos || m.productos).map(p => `<tr><td>${esc(p.nombre)} <span class="muted">${esc(p.detalle || '')}</span></td><td class="num">${pesos(p.precio)}</td><td class="num">${p.kg ?? 'Sin dato'}</td><td class="num">${p.bolsas ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table><p class="ayuda">Cada venta guarda el precio, los kilos y las bolsas que correspondían cuando se cobró.</p>` : '<div class="vacio">Sin dato</div>'}
-      ${S.rol === 'admin' ? `<button class="btn" data-editar-maquina="${esc(m.id)}">Editar datos de la máquina</button>` : ''}`);
+      ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button></div>` : ''}`);
   }
   return h + '</div>';
 }
@@ -618,6 +620,16 @@ function detalleVenta(id) {
       ${(v.sin_dato || []).length ? fila('Campos sin dato', esc(v.sin_dato.join(', ').replace(/_/g, ' '))) : ''}
     </dl>`);
 }
+function formRenombrar(id) {
+  const m = S.maquinas[id] || {};
+  abrirModal(`<h2>Nombre, ubicación y cliente</h2>
+    <form id="form-renombrar" class="form" data-id="${esc(id)}">
+      <label>Nombre de la máquina<input name="nombre" required maxlength="60" value="${esc(m.nombre || '')}" placeholder="Ej. Vending 1"></label>
+      <label>Ubicación<input name="sede" maxlength="120" value="${esc(m.sede || '')}" placeholder="Ej. Estación de servicio, Ruta 9 km 300, Funes"></label>
+      <label>Cliente<input name="cliente" maxlength="120" value="${esc(m.cliente || '')}" placeholder="Ej. Juan Pérez"></label>
+      <p class="ayuda" style="grid-column:1/-1">El panel se va a llamar «Panel ${esc(m.nombre || id)}» con el nombre nuevo. El identificador interno (${esc(id)}) no cambia, así que las ventas siguen asociadas.</p>
+      <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
+}
 function formMaquina(id) {
   const m = S.maquinas[id] || {};
   const campo = (k, t, tipo = 'text', extra = '') => `<label>${t}<input name="${k}" type="${tipo}" value="${esc(m[k] ?? '')}" ${extra}></label>`;
@@ -627,7 +639,7 @@ function formMaquina(id) {
       ${campo('nombre', 'Nombre visible (ej. Vending 1)', 'text', 'required')}${campo('modelo', 'Cómo cobra (ej. QR en la pantalla del ESP32)')}
       ${campo('programa', 'Programa de la máquina')}${campo('version', 'Versión del programa')}${campo('version_fecha', 'Fecha de esa versión')}
       ${campo('valor_pulso', 'Valor por pulso ($)', 'number', 'step="1"')}
-      ${campo('cliente', 'Cliente')}${campo('sede', 'Sede')}${campo('direccion', 'Dirección')}${campo('ciudad', 'Ciudad')}
+      ${campo('cliente', 'Cliente')}${campo('sede', 'Ubicación')}${campo('direccion', 'Dirección')}${campo('ciudad', 'Ciudad')}
       ${campo('lat', 'Latitud (para el clima)', 'number', 'step="any"')}${campo('lon', 'Longitud', 'number', 'step="any"')}
       ${campo('precio_usd', 'Precio de compra (USD, para el retorno)', 'number', 'step="1"')}${campo('tipo_cambio', 'Tipo de cambio ($ por USD)', 'number', 'step="1"')}
       <label>Fecha de instalación<input name="instalada" type="date" value="${m.instalada_ms ? C.claveDia(m.instalada_ms) : ''}"></label>
@@ -669,12 +681,16 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
   try {
     if (DEMO) throw new Error('En la demo no se guardan cambios');
-    if (f.id === 'form-maquina') {
+    if (f.id === 'form-renombrar') {
+      const nombre = String(fd.get('nombre') || '').trim();
+      if (!nombre) throw new Error('Poné un nombre');
+      await guardarMaquina(f.dataset.id, { nombre, sede: String(fd.get('sede') || '').trim(), cliente: String(fd.get('cliente') || '').trim() });
+    } else if (f.id === 'form-maquina') {
       const id = f.dataset.id || String(fd.get('id')).trim();
       const num = k => fd.get(k) === '' ? null : Number(fd.get(k));
       await guardarMaquina(id, { nombre: fd.get('nombre'), modelo: fd.get('modelo'), programa: fd.get('programa'), version: fd.get('version'), version_fecha: fd.get('version_fecha'),
@@ -755,6 +771,7 @@ function alHacerClick(e) {
   if (b.dataset.serie) { S.serieVal = b.dataset.serie; render(); return; }
   if (b.dataset.exportar) return exportar(b.dataset.exportar);
   if (b.dataset.nuevoCierre !== undefined) return formCierre();
+  if (b.dataset.renombrar) return formRenombrar(b.dataset.renombrar);
   if (b.dataset.editarMaquina !== undefined) return formMaquina(b.dataset.editarMaquina);
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);
   if (b.dataset.quitarAcceso) { if (confirm('¿Quitar el acceso de ' + b.dataset.quitarAcceso + '? Deja de ver el panel.')) borrarAcceso(b.dataset.quitarAcceso).then(() => { $('#modal').close(); avisar('Acceso quitado'); }).catch(er => avisar(er.message)); return; }
