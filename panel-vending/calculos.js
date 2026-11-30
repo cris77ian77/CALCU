@@ -1,4 +1,4 @@
-// Crystal Ice Cube Polair · cálculos del panel (sin dependencias, se prueban con Node).
+// Vending Ice Cube Polair · cálculos del panel (sin dependencias, se prueban con Node).
 // Horas en milisegundos UTC. Los cortes de día y semana se hacen en hora de Argentina (UTC-3 todo el año,
 // sin horario de verano desde 2009). Semanas de lunes a domingo.
 

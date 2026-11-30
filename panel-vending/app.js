@@ -1,10 +1,10 @@
-// Crystal Ice Cube Polair · panel de ventas y mantenimiento de las máquinas vending.
+// Vending Ice Cube Polair · panel de ventas y mantenimiento de las máquinas vending.
 // Lee Firestore (proyecto de la calculadora). Admin Polair ve todas las máquinas; cada persona con acceso, solo las suyas.
 // El panel solo consulta y gestiona registros: el cobro, la cancelación y los pulsos siguen en el sistema de vending.
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '2.0';
+export const VERSION_PANEL = '2.1';
 export const FECHA_PANEL = '30/11/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -359,7 +359,11 @@ function vSelector() {
   return `<h2>Elegí la máquina</h2>
     <div class="sel-grid">${maqs.map(tarjetaMaq).join('') || '<div class="vacio">Todavía no hay máquinas cargadas.</div>'}
     ${S.rol === 'admin' || S.rol === 'demo' ? `<button class="sel-maq sel-todas" data-elegir=""><span class="sel-n">Todas juntas</span><span class="muted">Ventas y cierres sumados de todas las máquinas</span></button>` : ''}</div>
-    ${S.rol === 'admin' ? `<div class="sel-acc"><button class="btn primario" data-ir-accesos>Accesos: quién puede entrar</button> <span class="muted">Dale acceso a otras personas con su email y elegí qué máquinas ven.</span></div>` : ''}`;
+    ${S.rol === 'admin' ? `<div class="sel-acc"><button class="btn primario" data-ir-accesos>Accesos: quién puede entrar</button> <span class="muted">Dale acceso a otras personas con su email y elegí qué máquinas ven.</span></div>` : ''}
+    ${S.rol === 'admin' ? `<div class="sel-prueba"><h3>Panel de prueba</h3>
+      <a class="sel-maq sel-demo" href="./?demo" target="_blank" rel="noopener"><span class="sel-n">Panel de prueba</span>
+        <span class="muted">Dos máquinas con datos de muestra, para mostrar a interesados. No mezcla nada con las ventas reales.</span>
+        <span class="chip prueba">Datos de muestra</span></a></div>` : ''}`;
 }
 
 // ---------- INICIO ----------
@@ -702,7 +706,7 @@ function filasExport() {
     ['Máquina', S.elegida ? nombreMaq(S.elegida) : 'Todas' + (S.f.sede ? ' · sede ' + S.f.sede : '')], ['Producto', S.f.producto ? S.f.producto.split('|')[1] : 'Todos'],
     ['Medio', S.f.medio ? C.MEDIOS[S.f.medio] : 'Todos'], ['Generado', C.fechaHoraTxt(ahora()) + ' por ' + (S.email || 'demo') + ' · panel v' + VERSION_PANEL]];
   const t = ci.total;
-  const resumen = [['Crystal Ice Cube Polair · cierre'], ...filtros, [], ['Concepto', 'Valor'], ['Ventas electrónicas cobradas', t.ventas], ['Cobrado electrónico', t.bruto],
+  const resumen = [['Vending Ice Cube Polair · cierre'], ...filtros, [], ['Concepto', 'Valor'], ['Ventas electrónicas cobradas', t.ventas], ['Cobrado electrónico', t.bruto],
     ['Devoluciones', t.devuelto], ['Efectivo (cierres de monedero y billetero)', t.efectivo], ['Total facturado', t.total], ['Comisiones informadas', t.conComision ? t.comision : 'Sin dato'],
     ['Acreditado informado', t.conNeto ? t.acreditado : 'Sin dato'], ...ci.faltan.map(x => ['Falta', x])];
   const dias = [['Día', 'Ventas', 'Electrónico', 'Devoluciones', 'Efectivo', 'Total', 'Comisiones', 'Acreditado'],

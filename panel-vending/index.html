@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Crystal Ice Cube Polair · Ventas y mantenimiento</title>
+<title>Vending Ice Cube Polair · Ventas y mantenimiento</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%230d3b66%27/%3E%3Ctext x=%2732%27 y=%2747%27 font-family=%27Arial,Helvetica,sans-serif%27 font-size=%2742%27 font-weight=%27700%27 fill=%27%23fff%27 text-anchor=%27middle%27%3EP%3C/text%3E%3C/svg%3E">
 <style>
 :root {
@@ -171,6 +171,10 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 .sel-maq:hover { background: var(--hover); border-color: var(--marca2); }
 .sel-n { font-size: 1.1rem; font-weight: 700; color: var(--marca2); }
 .sel-todas { border-style: dashed; }
+.sel-prueba { margin-top: 26px; padding-top: 16px; border-top: 1px dashed var(--borde); max-width: 340px; }
+.sel-prueba h3 { font-size: .85rem; color: var(--muted); margin: 0 0 8px; text-transform: uppercase; letter-spacing: .4px; }
+.sel-demo { text-decoration: none; color: inherit; background: var(--plano); }
+.sel-demo .sel-n { color: var(--tinta2); }
 .sel-acc { margin-top: 18px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: .84rem; }
 .pie-app { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: center; padding: 14px; font-size: .74rem; color: var(--muted); border-top: 1px solid var(--borde); }[hidden] { display: none !important; }
 @media (max-width: 600px) { .filtros select { flex: 1 1 calc(50% - 8px); min-width: 0; } #periodos button { padding: 5px 10px; } .kpi-n { font-size: 1.3rem; } header .der #usuario { display: none; } .dl { grid-template-columns: 1fr; } .dl dt { margin-top: 4px; } }
@@ -178,7 +182,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 </head>
 <body>
 <header>
-  <div class="marca"><h1>Crystal Ice Cube Polair</h1><span class="lema">Ventas y mantenimiento de máquinas vending de hielo</span></div>
+  <div class="marca"><h1>Vending Ice Cube Polair</h1><span class="lema">Ventas y mantenimiento de máquinas vending de hielo</span></div>
   <div class="der"><span id="nombre-maq" class="nombre-maq"></span><button id="btn-cambiar" hidden>Cambiar máquina</button><span id="estado-act">Cargando…</span><span id="usuario"></span><button id="btn-salir" hidden>Salir</button></div>
 </header>
 <div id="sin-conexion" class="banda" hidden role="status"></div>
@@ -229,7 +233,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
   </main>
 </div>
 
-<footer class="pie-app"><span>Crystal Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
+<footer class="pie-app"><span>Vending Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
 <script type="module" src="./app.js"></script>
