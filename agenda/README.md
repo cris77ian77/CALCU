@@ -1,6 +1,6 @@
 # Agenda Polair
 
-Página original de reservas para Cristián Polla. HTML, CSS y JavaScript sin dependencias ni recursos de Calendly. Los horarios se muestran siempre en hora de Rosario. Vive dentro del repo de la calculadora y se publica en https://calculadora.frigoinsumos.com/agenda/ (antes estaba en el repo `agenda-polair`).
+Página original de reservas para Cristián Polla. HTML, CSS y JavaScript sin dependencias ni recursos de Calendly. Los horarios se muestran siempre en hora de Rosario. Vive dentro del repo de la calculadora y se publica en https://calculadora.polair.com.ar/agenda/ (antes estaba en el repo `agenda-polair`).
 
 ## Probar localmente
 
@@ -21,7 +21,7 @@ El cliente hace GET de horarios y POST con JSON y `Content-Type: text/plain`, si
 
 ## Publicación
 
-Se publica con el resto del sitio: todo lo que se sube a `main` queda en https://calculadora.frigoinsumos.com/agenda/. Verificá que `agenda/config.js` contenga la URL `/exec`. No hacen falta compilación ni secretos en el frontend; la URL del backend es pública.
+Se publica con el resto del sitio: todo lo que se sube a `main` queda en https://calculadora.polair.com.ar/agenda/. Verificá que `agenda/config.js` contenga la URL `/exec`. No hacen falta compilación ni secretos en el frontend; la URL del backend es pública.
 
 ## Comprobaciones
 
