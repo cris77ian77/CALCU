@@ -35,3 +35,6 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' https://calculadora.polair.com.ar/vending.html)
           echo "vending.html -> $code"
           test "$code" = "200"
+          panel=$(curl -s -o /dev/null -w '%{http_code}' https://vending.polair.com.ar/app.js)
+          echo "vending.polair.com.ar/app.js -> $panel"
+          test "$panel" = "200"

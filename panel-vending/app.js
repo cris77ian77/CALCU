@@ -51,7 +51,7 @@ async function iniciarDemo() {
 
 async function iniciarFirebase() {
   const [{ firebaseConfig }, app, auth, fs] = await Promise.all([
-    import('../auth/firebase-config.js'),
+    import('./firebase-config.js'),
     import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js'),
     import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'),
     import('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js'),
