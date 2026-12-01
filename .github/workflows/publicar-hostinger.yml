@@ -1,0 +1,37 @@
+# Publica la calculadora en https://calculadora.polair.com.ar (hosting Hostinger) en cada push a main.
+# La clave HOSTINGER_DEPLOY_KEY está restringida en el servidor: solo puede correr
+# ~/calcu-config/publicar-calcu.sh (git pull + rsync a public_html/calculadora).
+name: Publicar en Hostinger
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publicar-hostinger
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Publicar en calculadora.polair.com.ar
+        env:
+          KEY: ${{ secrets.HOSTINGER_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          ssh-keyscan -p 65002 -t ed25519 45.132.157.153 > ~/.ssh/known_hosts 2>/dev/null
+          # Huella esperada del servidor (hPanel > Acceso SSH)
+          ssh-keygen -lf ~/.ssh/known_hosts | grep -q 'SHA256:Bk5IUH/HXAuNV2ThWotSIhICgyQX1j3VkfNZTRmbE/M' \
+            || { echo "La huella del servidor no coincide"; exit 1; }
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes -p 65002 u139668866@45.132.157.153 publicar
+      - name: Comprobar que responde
+        run: |
+          sleep 3
+          code=$(curl -s -o /dev/null -w '%{http_code}' https://calculadora.polair.com.ar/vending.html)
+          echo "vending.html -> $code"
+          test "$code" = "200"
