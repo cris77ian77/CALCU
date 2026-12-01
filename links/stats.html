@@ -122,7 +122,7 @@ th { font-size: .72rem; text-transform: uppercase; letter-spacing: .4px; color: 
 
     <div class="card">
       <h2>De dónde vienen</h2>
-      <div class="ayuda">Por parámetro utm_source / src, navegador de la app (TikTok, Instagram…) o sitio de origen.</div>
+      <div class="ayuda">Por parámetro utm_source / src, navegador de la app (TikTok, Instagram…) o sitio de origen ("ig" se suma a instagram). CTR = % de las visitas en las que se tocó al menos un botón.</div>
       <div id="t-fuentes"></div>
     </div>
 
@@ -194,6 +194,11 @@ const NOMBRES = {
 // Los toques en la máquina 3D no sacan al visitante de la página: van aparte y no suman al CTR
 const es3d = e => (e.link || '').startsWith('3d_');
 const esClic = e => e.tipo === 'click' && !es3d(e);
+// Fuente normalizada: el link de la bio usa ?utm_source=ig y la app se detecta como "instagram" (es lo mismo)
+const ALIAS_FUENTE = { ig: 'instagram', fb: 'facebook', tt: 'tiktok', wa: 'whatsapp', yt: 'youtube' };
+const fte = e => { const f = (e.fuente || 'directo').toLowerCase(); return ALIAS_FUENTE[f] || f; };
+// Eventos de prueba (?utm_source=prueba...) no se cuentan
+const esPrueba = e => /^prueba/i.test(e.fuente || '');
 const DIAS_SEM = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
 let eventos = [];           // todos los eventos cargados (período + período anterior)
@@ -229,8 +234,9 @@ async function cargar() {
                      : collection(db, 'links_eventos');
     const snap = await getDocs(ref);
     eventos = snap.docs.map(d => ({ ...d.data(), _t: d.data().ts?.toDate?.() || new Date(0) }))
+                       .filter(e => !esPrueba(e))
                        .sort((a, b) => a._t - b._t);
-    const fuentes = [...new Set(eventos.map(e => e.fuente || 'directo'))].sort();
+    const fuentes = [...new Set(eventos.map(fte))].sort();
     $('#f-fuente').innerHTML = '<option value="">Todas las fuentes</option>' +
       fuentes.map(f => `<option ${f === filtroFuente ? 'selected' : ''}>${esc(f)}</option>`).join('');
     $('#estado').textContent = `Actualizado ${new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}`;
@@ -254,12 +260,12 @@ function inicioPeriodo() {
 }
 function delPeriodo() {
   const ini = inicioPeriodo();
-  return eventos.filter(e => e._t >= ini && (!filtroFuente || (e.fuente || 'directo') === filtroFuente));
+  return eventos.filter(e => e._t >= ini && (!filtroFuente || fte(e) === filtroFuente));
 }
 function delAnterior() {
   if (!dias) return null;
   const ini = inicioPeriodo(), antIni = new Date(ini - (dias === 1 ? 864e5 : dias * 864e5));
-  return eventos.filter(e => e._t >= antIni && e._t < ini && (!filtroFuente || (e.fuente || 'directo') === filtroFuente));
+  return eventos.filter(e => e._t >= antIni && e._t < ini && (!filtroFuente || fte(e) === filtroFuente));
 }
 function resumen(ev) {
   const vistas = ev.filter(e => e.tipo === 'vista'), clics = ev.filter(esClic);
@@ -268,9 +274,11 @@ function resumen(ev) {
   const visClic = new Set(clics.map(e => e.vid)).size;
   const durs = salidas.map(e => e.dur || 0).filter(d => d > 0 && d < 3600).sort((a, b) => a - b);
   const sesConClic = new Set(clics.map(e => e.sid)).size;
+  const sesiones = new Set(vistas.map(e => e.sid)).size;
   return {
     vistas: vistas.length, visitantes: vis, clics: clics.length,
-    ctr: vistas.length ? clics.length / vistas.length : 0,
+    // % de visitas (sesiones) en las que se tocó al menos un botón: nunca pasa del 100 %
+    ctr: sesiones ? Math.min(1, sesConClic / sesiones) : 0,
     conversion: vis ? visClic / vis : 0,
     rebote: vistas.length ? 1 - sesConClic / new Set(vistas.map(e => e.sid)).size : 0,
     durMediana: durs.length ? durs[Math.floor(durs.length / 2)] : 0,
@@ -288,7 +296,7 @@ function pintar() {
   pintarKpis(r, ra);
   pintarDias(ev);
   pintarLinks(ev, r);
-  pintarTablaGrupo('#t-fuentes', ev, e => e.fuente || 'directo', 'Fuente');
+  pintarTablaGrupo('#t-fuentes', ev, fte, 'Fuente');
   pintarTablaGrupo('#t-campanias', ev.filter(e => e.utm_campaign), e => e.utm_campaign, 'Campaña', 'Sin campañas todavía: agregá ?utm_campaign=… al link.');
   pintarDisp(ev);
   pintarTablaGrupo('#t-nav', ev, e => `${e.so || '?'} · ${e.nav || '?'}`, 'Sistema · navegador');
@@ -305,7 +313,7 @@ function pintarKpis(r, ra) {
     ['Vistas', r.vistas, ra?.vistas, String],
     ['Visitantes únicos', r.visitantes, ra?.visitantes, String],
     ['Clics totales', r.clics, ra?.clics, String],
-    ['CTR de la página', r.ctr, ra?.ctr, pct],
+    ['Visitas con clic (CTR)', r.ctr, ra?.ctr, pct],
     ['Visitantes que tocaron algo', r.conversion, ra?.conversion, pct],
     ['Clics a WhatsApp', r.whatsapp, ra?.whatsapp, String],
     ['Clics en agendar reunión', r.agenda, ra?.agenda, String],
@@ -358,7 +366,8 @@ function pintarLinks(ev, r) {
   Object.keys(NOMBRES).forEach(k => filas[k] = { c: 0, u: new Set(), seg: [] });
   todos.forEach(e => { const f = filas[e.link] ??= { c: 0, u: new Set(), seg: [] }; f.c++; f.u.add(e.vid); if (e.dur) f.seg.push(e.dur); });
   const max = Math.max(1, ...Object.values(filas).map(f => f.c));
-  const orden = Object.entries(filas).sort((a, b) => b[1].c - a[1].c);
+  // Los botones sin clics en el período (por ejemplo, círculos que ya se sacaron de la página) no se muestran
+  const orden = Object.entries(filas).filter(([, f]) => f.c > 0).sort((a, b) => b[1].c - a[1].c);
   $('#t-links').innerHTML = `<table><thead><tr><th>Botón</th><th>Clics</th><th>Personas</th><th>CTR</th><th>% de los clics</th><th>Seg. hasta el clic</th></tr></thead><tbody>` +
     orden.map(([k, f]) => {
       const med = f.seg.length ? f.seg.sort((a, b) => a - b)[Math.floor(f.seg.length / 2)] + 's' : '—';
@@ -371,16 +380,16 @@ function pintarLinks(ev, r) {
 function pintarTablaGrupo(sel, ev, clave, titulo, msjVacio) {
   const g = {};
   ev.forEach(e => {
-    const k = clave(e) || '—'; g[k] ??= { v: 0, c: 0, u: new Set() };
-    if (e.tipo === 'vista') { g[k].v++; g[k].u.add(e.vid); }
-    if (esClic(e)) g[k].c++;
+    const k = clave(e) || '—'; g[k] ??= { v: 0, c: 0, u: new Set(), s: new Set(), sc: new Set() };
+    if (e.tipo === 'vista') { g[k].v++; g[k].u.add(e.vid); g[k].s.add(e.sid); }
+    if (esClic(e)) { g[k].c++; g[k].sc.add(e.sid); }
   });
   const orden = Object.entries(g).filter(([, f]) => f.v || f.c).sort((a, b) => b[1].v - a[1].v || b[1].c - a[1].c);
   if (!orden.length) { $(sel).innerHTML = `<div class="vacio">${msjVacio || 'Sin datos en este período.'}</div>`; return; }
   const max = Math.max(1, ...orden.map(([, f]) => f.v));
   $(sel).innerHTML = `<table><thead><tr><th>${titulo}</th><th>Vistas</th><th>Visit.</th><th>Clics</th><th>CTR</th></tr></thead><tbody>` +
     orden.slice(0, 15).map(([k, f]) => `<tr><td><span class="barrita" style="width:${Math.round(f.v / max * 50)}px"></span>${esc(k)}</td>
-      <td>${f.v}</td><td>${f.u.size}</td><td>${f.c}</td><td>${f.v ? (f.c / f.v * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('') +
+      <td>${f.v}</td><td>${f.u.size}</td><td>${f.c}</td><td>${f.s.size ? Math.min(100, f.sc.size / f.s.size * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('') +
     '</tbody></table>';
 }
 
@@ -434,7 +443,7 @@ function pintarFeed(ev) {
   $('#t-feed').innerHTML = `<table><thead><tr><th>Cuándo</th><th>Qué</th><th>Botón</th><th>Fuente</th><th>Dispositivo</th><th>Zona</th></tr></thead><tbody>` +
     ult.map(e => `<tr><td>${e._t.toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</td>
       <td><span class="chip ${e.tipo}">${e.tipo}${e.tipo === 'salida' ? ' · ' + (e.dur || 0) + 's' : ''}</span></td>
-      <td>${esc(NOMBRES[e.link] || e.link || '')}</td><td>${esc(e.fuente || '')}</td>
+      <td>${esc(NOMBRES[e.link] || e.link || '')}</td><td>${esc(fte(e))}</td>
       <td>${esc((e.disp || '') + ' · ' + (e.nav || ''))}</td><td>${esc(ubicacion(e.tz))}</td></tr>`).join('') + '</tbody></table>';
 }
 
