@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '2.7';
+export const VERSION_PANEL = '2.8';
 export const FECHA_PANEL = '02/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -156,11 +156,14 @@ function suscribirMaquinas() {
   const alError = e => { console.warn('maquinas', e.code); };
   if (!ids) {
     S.desuscribir.push(onSnapshot(collection(fb.db, 'vending_maquinas'), { includeMetadataChanges: true }, snap => {
-      S.maquinas = {}; snap.forEach(d => { S.maquinas[d.id] = { id: d.id, ...d.data() }; }); marcarSnapshot(snap); cargarTemperaturas();
+      // una HIELO-<MCN> cuya MCN el admin cargó en otra máquina queda oculta (movida_a)
+      S.maquinas = {}; snap.forEach(d => { if (!d.data().movida_a) S.maquinas[d.id] = { id: d.id, ...d.data() }; }); marcarSnapshot(snap); cargarTemperaturas();
     }, alError));
   } else for (const id of ids) {
     S.desuscribir.push(onSnapshot(doc(fb.db, 'vending_maquinas', id), { includeMetadataChanges: true }, d => {
-      S.maquinas[id] = d.exists() ? { id, ...d.data() } : { id, nombre: id }; marcarSnapshot(d); cargarTemperaturas();
+      if (d.exists() && d.data().movida_a) delete S.maquinas[id];
+      else S.maquinas[id] = d.exists() ? { id, ...d.data() } : { id, nombre: id };
+      marcarSnapshot(d); cargarTemperaturas();
     }, alError));
   }
 }
@@ -183,8 +186,9 @@ function suscribirPeriodo() {
   S.ventas.clear(); S.devoluciones.clear(); S.tramos.clear(); S.cierres.clear(); S.eventos.clear(); S.comandos.clear();
   const ids = misMaquinas();
   const grupos = ids ? ids.map(id => [where('maquina_id', '==', id)]) : [[]];
-  // eventos y comandos solo existen en las máquinas de hielo (id HIELO-<MCN>): a un cliente se le consultan solo esas
-  const escuchar = (col, campo, a, b, destino, { soloHielo = false } = {}) => (soloHielo && ids ? ids.filter(id => id.startsWith('HIELO-')).map(id => [where('maquina_id', '==', id)]) : grupos).forEach(g => {
+  // eventos y comandos solo existen en las máquinas de hielo (HIELO-<MCN> o una máquina a la que se le cargó la MCN);
+  // a un cliente se le consultan todas las suyas, porque al suscribir todavía no se sabe cuáles son de hielo
+  const escuchar = (col, campo, a, b, destino, { soloHielo = false } = {}) => grupos.forEach(g => {
     const q = query(collection(fb.db, col), ...g, where(campo, '>=', a), ...(b != null ? [where(campo, '<', b)] : []));
     subsPeriodo.push(onSnapshot(q, { includeMetadataChanges: true }, snap => {
       snap.docChanges().forEach(ch => { if (ch.type === 'removed') destino.delete(ch.doc.id); else destino.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
@@ -1122,6 +1126,9 @@ function formMaquina(id) {
       ${campo('nombre', 'Nombre visible (ej. Vending 1)', 'text', 'required')}${campo('modelo', 'Cómo cobra (ej. QR en la pantalla del ESP32)')}
       ${campo('programa', 'Programa de la máquina')}${campo('version', 'Versión del programa')}${campo('version_fecha', 'Fecha de esa versión')}
       ${campo('valor_pulso', 'Valor por pulso ($)', 'number', 'step="1"')}
+      ${String(id).startsWith('HIELO-') ? `<label>Número de máquina de hielo (MCN)<input value="${esc(m.mcn || '')}" readonly></label>`
+        : `<label>Número de máquina de hielo (MCN)<input name="mcn" value="${esc(m.mcn || '')}" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Ej. ABF7F4CAC80596A2" style="text-transform:uppercase"></label>
+      <p class="ayuda" style="grid-column:1/-1">Solo si la máquina tiene la placa PukuiCloud. El MCN está en la máquina, en Setting → Machine. Al guardarlo, en menos de un minuto el servidor empieza a traer las ventas, los eventos y el estado de la placa a esta máquina, y aparece la solapa Estado. Dejalo vacío si no tiene.</p>`}
       ${campo('cliente', 'Cliente')}${campo('sede', 'Ubicación')}${campo('direccion', 'Dirección')}${campo('ciudad', 'Ciudad')}
       ${campo('lat', 'Latitud (para el clima)', 'number', 'step="any"')}${campo('lon', 'Longitud', 'number', 'step="any"')}
       ${campo('precio_usd', 'Precio de compra (USD, para el retorno)', 'number', 'step="1"')}${campo('tipo_cambio', 'Tipo de cambio ($ por USD)', 'number', 'step="1"')}
@@ -1224,7 +1231,24 @@ document.addEventListener('submit', async e => {
     } else if (f.id === 'form-maquina') {
       const id = f.dataset.id || String(fd.get('id')).trim();
       const num = k => fd.get(k) === '' ? null : Number(fd.get(k));
-      await guardarMaquina(id, { nombre: fd.get('nombre'), modelo: fd.get('modelo'), programa: fd.get('programa'), version: fd.get('version'), version_fecha: fd.get('version_fecha'),
+      // MCN de la placa PukuiCloud (02/12/2026): el servidor de hielo la toma sola y trae sus datos a esta máquina
+      let extraMcn = {};
+      if (fd.has('mcn')) {
+        const ant = S.maquinas[id] || {}, mcn = String(fd.get('mcn') || '').replace(/\s+/g, '').toUpperCase();
+        if (mcn && !/^[A-Z0-9]{8,40}$/.test(mcn)) throw new Error('Revisá el MCN: son letras y números, sin espacios ni guiones (ej. ABF7F4CAC80596A2)');
+        if (mcn !== (ant.mcn || '')) {
+          const otra = Object.values(S.maquinas).find(x => x.id !== id && !x.id.startsWith('HIELO-') && x.mcn === mcn);
+          if (mcn && otra) throw new Error('Ese MCN ya está cargado en ' + (otra.nombre || otra.id) + '. Sacalo de esa máquina primero.');
+          const propia = mcn && S.maquinas['HIELO-' + mcn];
+          const nom = fd.get('nombre') || id;
+          const aviso = !mcn ? `Sacar el MCN ${ant.mcn} de ${nom}: el servidor deja de traer los datos de esa placa a esta máquina (lo ya traído queda). ¿Seguir?`
+            : propia ? `El MCN ${mcn} hoy es la máquina «${propia.nombre || propia.id}». Desde ahora sus ventas, eventos y estado nuevos van a ${nom}, y «${propia.nombre || propia.id}» deja de mostrarse (lo que ya tenía queda guardado). ¿Seguir?`
+            : `Cargar el MCN ${mcn} en ${nom}: el servidor empieza a traer las ventas, los eventos y el estado de esa placa a esta máquina. ¿Seguir?`;
+          if (!confirm(aviso)) return;
+          extraMcn = mcn ? { mcn, tipo: 'hielo', mcn_desde_ms: ahora() } : { mcn: null, tipo: null, mcn_desde_ms: null };
+        }
+      }
+      await guardarMaquina(id, { ...extraMcn, nombre: fd.get('nombre'), modelo: fd.get('modelo'), programa: fd.get('programa'), version: fd.get('version'), version_fecha: fd.get('version_fecha'),
         valor_pulso: num('valor_pulso'), cliente: fd.get('cliente'), sede: fd.get('sede'), direccion: fd.get('direccion'), ciudad: fd.get('ciudad'),
         lat: num('lat'), lon: num('lon'), precio_usd: num('precio_usd'), tipo_cambio: num('tipo_cambio'),
         instalada_ms: fd.get('instalada') ? C.diaDesdeTxt(fd.get('instalada')) : null, ocultar_precio: fd.get('ocultar_precio') === 'on' });
