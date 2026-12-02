@@ -251,14 +251,19 @@ async function enviarComando(maquina_id, datos) {
 // ======================= estado derivado =======================
 function periodoActual() { return C.periodo(S.periodo, ahora(), S.desdeTxt, S.hastaTxt); }
 function filtros() { return { ...S.f, maquina: S.elegida || '' }; }
-function ventasFiltradas() { const f = filtros(); return [...S.ventas.values()].filter(v => C.pasaFiltros(v, f, S.maquinas)); }
+// Máquina con MCN (PukuiCloud) y cobro por Mercado Pago: para la máquina el QR entra como monedas.
+// Cada cobro aprobado se empareja con una venta en monedas del mismo importe y se cuenta una sola vez.
+let cacheVentas = null;
+function todasVentas() { return cacheVentas ??= C.consolidarMaquinas([...S.ventas.values()], ahora()).ventas; }
+function ventaPorId(id) { return todasVentas().find(v => v.id === id) || S.ventas.get(id); }
+function ventasFiltradas() { const f = filtros(); return todasVentas().filter(v => C.pasaFiltros(v, f, S.maquinas)); }
 function enSeleccion(maqId) {
   if (S.elegida && maqId !== S.elegida) return false;
   if (!S.elegida && S.f.sede && (S.maquinas[maqId]?.sede || 'Sin sede') !== S.f.sede) return false;
   return true;
 }
 function devFiltradas() {
-  const vend = new Map([...S.ventas.values()].map(v => [v.venta_id + '|' + v.maquina_id, v]));
+  const vend = new Map(todasVentas().map(v => [v.venta_id + '|' + v.maquina_id, v]));
   return [...S.devoluciones.values()].filter(d => {
     if (!enSeleccion(d.maquina_id)) return false;
     const v = vend.get(d.venta_id + '|' + d.maquina_id);
@@ -282,7 +287,7 @@ function avisar(t) { const a = $('#aviso'); a.textContent = t; a.hidden = false;
 
 function render() {
   if (!S.rol) return;
-  S.detalles.clear();
+  S.detalles.clear(); cacheVentas = null;
   renderConexion();
   const varias = Object.keys(S.maquinas).length > 1 || S.rol === 'admin';
   $('#btn-cambiar').hidden = !varias || S.elegida === null;
@@ -324,10 +329,10 @@ function renderFiltros() {
   };
   const maqs = Object.values(S.maquinas);
   opciones('#f-sede', [...new Set(maqs.map(m => m.sede || 'Sin sede'))].sort().map(s => [s, s]), 'Todas las ubicaciones');
-  const prods = new Map(); for (const v of S.ventas.values()) if (!S.elegida || v.maquina_id === S.elegida) prods.set(v.producto_id + '|' + v.producto, v.producto + (v.producto_detalle ? ' · ' + v.producto_detalle.toLowerCase() : ''));
+  const prods = new Map(); for (const v of todasVentas()) if (!S.elegida || v.maquina_id === S.elegida) prods.set(v.producto_id + '|' + v.producto, v.producto + (v.producto_detalle ? ' · ' + v.producto_detalle.toLowerCase() : ''));
   opciones('#f-producto', [...prods].sort((a, b) => a[0].localeCompare(b[0])), 'Todos los productos');
   // solo los medios que aparecen en las ventas cargadas de la selección (más el elegido, para no perderlo)
-  const usados = new Set([...S.ventas.values()].filter(v => !S.elegida || v.maquina_id === S.elegida).map(v => v.medio));
+  const usados = new Set(todasVentas().filter(v => !S.elegida || v.maquina_id === S.elegida).map(v => v.medio));
   opciones('#f-medio', Object.entries(C.MEDIOS).filter(([k]) => usados.has(k) || k === S.f.medio), 'Todos los medios');
   $('#f-sede').hidden = !!S.elegida || maqs.length < 2;
 }
@@ -420,7 +425,7 @@ function vSelector() {
   const t0 = ahora(), hoy = C.periodo('hoy', t0);
   const maqs = Object.values(S.maquinas).sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id));
   const tarjetaMaq = m => {
-    const vs = [...S.ventas.values()].filter(v => v.maquina_id === m.id);
+    const vs = todasVentas().filter(v => v.maquina_id === m.id);
     const tot = C.totales(vs, [], hoy.desde, hoy.hasta, t0);
     return `<div class="sel-item"><button class="sel-maq" data-elegir="${esc(m.id)}">
       <span class="sel-n">Panel ${esc(m.nombre || m.id)}</span>
@@ -446,14 +451,15 @@ function vInicio() {
   const r = periodoActual(), t0 = ahora();
   const vs = ventasFiltradas(), devs = devFiltradas(), cs = cierresFiltrados();
   const a = C.totales(vs, devs, r.desde, r.hasta, t0), b = C.totales(vs, devs, r.prevDesde, r.prevHasta, t0);
-  const efA = C.efectivoEn(cs, [...S.ventas.values()], r.desde, r.hasta), efB = C.efectivoEn(cs, [...S.ventas.values()], r.prevDesde, r.prevHasta);
+  const efA = C.efectivoEn(cs, todasVentas(), r.desde, r.hasta), efB = C.efectivoEn(cs, todasVentas(), r.prevDesde, r.prevHasta);
   const factA = a.bruto + efA.total, factB = b.bruto + efB.total;
   const maqs = maquinasVisibles();
   const disp = dispGlobal(maqs, r.desde, r.hasta), dispPrev = dispGlobal(maqs, r.prevDesde, r.prevHasta);
   // las máquinas de hielo registran cada venta (también la de monedas y billetes) y pesan los kilos
   const hielos = maqs.filter(C.esHielo).length, soloHielo = hielos > 0 && hielos === maqs.length;
   const brutoHielo = a.lista.filter(v => v.origen === 'pukuicloud').reduce((s, v) => s + v.monto, 0);
-  const notaFact = soloHielo ? 'Monedas, billetes y tarjeta, registrados por la máquina'
+  const conQR = a.lista.some(v => v.consolidada || v.sin_registro_maquina);
+  const notaFact = soloHielo ? (conQR ? 'QR de Mercado Pago ' + pesos(a.lista.filter(v => v.origen !== 'pukuicloud').reduce((s, v) => s + v.monto, 0)) + ' · el resto, monedas, billetes y tarjeta' : 'Monedas, billetes y tarjeta, registrados por la máquina')
     : efA.total ? 'Electrónico ' + pesos(a.bruto - brutoHielo) + ' · efectivo ' + pesos(efA.total) + (brutoHielo ? ' · máquinas de hielo ' + pesos(brutoHielo) : '')
     : 'Cobros electrónicos' + (cs.length ? '' : ' · sin cierres de efectivo') + (brutoHielo ? ' · máquinas de hielo ' + pesos(brutoHielo) : '');
   let h = `<div class="kpis">
@@ -471,10 +477,10 @@ function vInicio() {
       <div><span class="ritmo-n">${rt.cadaMs ? 'cada ' + C.duracionTxt(rt.cadaMs) : '—'}</span><span class="muted">Una venta en promedio, contando de 7 a 24 h</span></div>
       <div><span class="ritmo-n">${pesos(r30.porDia)}</span><span class="muted">Promedio por día en los últimos 30 días (${numFmt.format(r30.ventasPorDia)} ventas por día)</span></div>
       <div><span class="ritmo-n">${pesos(r30.porDia * 30)}</span><span class="muted">Al mes, a ese ritmo${soloHielo ? '' : ' (electrónico)'}</span></div>
-    </div>`, { ayuda: soloHielo ? 'Ritmo de las ventas que registró la máquina (monedas, billetes y tarjeta).' : 'Ritmo de las ventas cobradas por Mercado Pago' + (hielos ? ' y de las que registran las máquinas de hielo' : '') + '. El efectivo de las vending se suma con los cierres de monedero y billetero.' });
+    </div>`, { ayuda: soloHielo ? 'Ritmo de las ventas que registró la máquina (monedas, billetes y tarjeta)' + (conQR ? ' y de los cobros por QR de Mercado Pago. Cada QR la máquina lo anota como monedas: se cuenta una sola vez.' : '.') : 'Ritmo de las ventas cobradas por Mercado Pago' + (hielos ? ' y de las que registran las máquinas de hielo' : '') + '. El efectivo de las vending se suma con los cierres de monedero y billetero.' });
   if (maqs.length > 1 || !S.elegida) h += tarjeta('Máquinas', maqs.length ? `<div class="maq-lista">${maqs.map(m => {
-    const ult = [...S.ventas.values()].filter(v => v.maquina_id === m.id && C.esComercial(v)).sort((x, y) => y.fecha_ms - x.fecha_ms)[0];
-    const tot = C.totales([...S.ventas.values()].filter(v => v.maquina_id === m.id), [], r.desde, r.hasta, t0);
+    const ult = todasVentas().filter(v => v.maquina_id === m.id && C.esComercial(v)).sort((x, y) => y.fecha_ms - x.fecha_ms)[0];
+    const tot = C.totales(todasVentas().filter(v => v.maquina_id === m.id), [], r.desde, r.hasta, t0);
     return `<button class="maq-f" data-elegir="${esc(m.id)}"><b>${esc(m.nombre || m.id)}</b>${chipConexion(m)}${C.esHielo(m) ? chipHielo(m) : ''}<span>${pesos(tot.bruto)} en ${tot.ventas} ventas</span><span class="muted">Última venta: ${ult ? C.fechaHoraTxt(ult.fecha_ms) : 'sin ventas recientes'}</span></button>`;
   }).join('')}</div>` : '<div class="vacio">Todavía no hay máquinas cargadas</div>');
   else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `${chipConexion(m)}<dl class="dl">${C.esHielo(m) ? `<dt>Estado</dt><dd>${chipHielo(m)} <button class="btn-link" data-tab="estado">Ver estado y control</button></dd>` : ''}${m.modelo ? `<dt>Cobro</dt><dd>${esc(m.modelo)}</dd>` : ''}<dt>Programa</dt><dd>${esc(m.programa || 'Sin dato')} ${esc(verTxt(m.version))}${m.version_fecha ? ' · ' + esc(m.version_fecha) : ''}</dd><dt>Último contacto</dt><dd>${m.tec?.ultimo_contacto_ms ? C.fechaHoraTxt(m.tec.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd></dl>`); }
@@ -669,7 +675,7 @@ function vCierres() {
       ${lista.map(c => `<tr><td>${C.fechaHoraTxt(c.ms)}</td>${!S.elegida ? `<td>${esc(nombreMaq(c.maquina_id))}</td>` : ''}<td>${C.fechaHoraTxt(c.desde_ms)}</td><td class="num">${pesos(c.billetes)}</td><td class="num">${pesos(c.monedas)}</td><td class="num"><b>${pesos((c.billetes || 0) + (c.monedas || 0))}</b></td><td>${esc(c.quien || '')}${c.nota ? `<br><span class="muted">${esc(c.nota)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`
       : '<div class="vacio">Todavía no hay cierres cargados.</div>'}`,
     { ancha: true, ayuda: 'Cuando vaciás la máquina, cargá cuánto había en el billetero y en el monedero. Ese efectivo se suma a la facturación del plazo desde el cierre anterior.' });
-  const ventasPorId = new Map([...S.ventas.values()].map(v => [v.venta_id + '|' + v.maquina_id, v]));
+  const ventasPorId = new Map(todasVentas().map(v => [v.venta_id + '|' + v.maquina_id, v]));
   h += tarjeta('Devoluciones del período', ci.devoluciones.length ? `<table class="tabla"><thead><tr><th>Fecha de la devolución</th><th>Venta original</th><th class="num">Monto</th><th>Tipo</th></tr></thead><tbody>${ci.devoluciones.sort((a, b) => b.ms - a.ms).map(d => {
     const v = ventasPorId.get(d.venta_id + '|' + d.maquina_id);
     return `<tr class="fila"${v ? ` data-venta="${esc(v.id)}"` : ''}><td>${C.fechaHoraTxt(d.ms)}</td><td>${v ? esc(v.producto) + ' · ' + C.fechaHoraTxt(v.fecha_ms) + ' · ' + pesos(v.monto) : esc(d.venta_id) + ' (fuera del período cargado)'}</td><td class="num">− ${pesos(d.monto)}</td><td>${d.total ? 'Total' : 'Parcial'}</td></tr>`;
@@ -688,7 +694,7 @@ function vMaquinas() {
   h += '<div class="grid">';
   for (const m of maqs) {
     const t = m.tec || {}, hielo = C.esHielo(m);
-    const suyas = [...S.ventas.values()].filter(v => v.maquina_id === m.id && !v.prueba).sort((a, b) => b.fecha_ms - a.fecha_ms);
+    const suyas = todasVentas().filter(v => v.maquina_id === m.id && !v.prueba).sort((a, b) => b.fecha_ms - a.fecha_ms);
     const ultCobrada = suyas.find(C.esComercial), ultEntrega = suyas.find(v => ['pulsos_confirmados', 'falla'].includes(v.estado_entrega));
     const disp = t.ultimo_contacto_ms != null ? C.disponibilidad(tramosDe(m.id), r.desde, r.hasta, t0, monitoreoDesde(m)) : null;
     const tr = C.tramosEn(tramosDe(m.id), r.desde, r.hasta, t0);
@@ -738,7 +744,7 @@ function detalleLista(titulo, lista) {
   abrirModal(`<h2>${esc(titulo)}</h2><p class="muted">${lista.length} registros · ${com.length} pagados · ${pesos(com.reduce((s, v) => s + v.monto, 0))} · ${numFmt.format(com.reduce((s, v) => s + (v.kg || 0), 0))} kg</p>${tablaVentas(lista, { max: 300 })}`);
 }
 function detalleVenta(id) {
-  const v = S.ventas.get(id); if (!v) return;
+  const v = ventaPorId(id); if (!v) return;
   const nombres = { orden_creada: 'Orden creada en Mercado Pago', en_terminal: 'Cobro visible en la Point', pagado: 'Pago confirmado', asignado: 'El ESP32 empezó a enviar los pulsos',
     entregado: 'Pulsos confirmados por el ESP32', falla_entrega: 'Tanda de pulsos incompleta', rechazado: 'Pago rechazado', cancelado: 'Cobro cancelado', vencido: 'El cobro venció sin pagarse', revision: 'Pago por confirmar' };
   const pasos = [...(v.pasos || [])];
@@ -752,16 +758,19 @@ function detalleVenta(id) {
     <h3>Registro separado</h3><dl class="dl">
       ${fila('Pago', esc(C.ESTADO_PAGO[v.estado_pago] || 'Sin dato'))}
       ${hie ? '' : fila('Pulsos del ESP32', esc(C.ESTADO_ENTREGA[v.estado_entrega] || 'Sin dato') + (v.pulsos_enviados != null ? ' · ' + v.pulsos_enviados + ' pulsos' : ''))}
-      ${fila('Entrega física de hielo', hie && v.kg != null ? numFmt.format(v.kg) + ' kg pesados por la máquina' : esc(C.ENTREGA_FISICA[v.entrega_fisica] || 'Sin medición'))}
+      ${fila('Entrega física de hielo', (hie || v.consolidada) && v.kg != null ? numFmt.format(v.kg) + ' kg pesados por la máquina' : esc(C.ENTREGA_FISICA[v.entrega_fisica] || 'Sin medición'))}
+      ${v.consolidada ? fila('Registro de la máquina', 'La máquina la anotó como venta en monedas a las ' + C.fechaHoraTxt(v.registro_maquina.fecha_ms, true)
+        + (v.registro_maquina.canal != null ? ' · canal ' + esc(v.registro_maquina.canal) : '') + ' · se cuenta una sola vez, como cobro de Mercado Pago') : ''}
+      ${v.sin_registro_maquina ? fila('Registro de la máquina', '<b>No apareció</b> una venta en monedas de la máquina con este importe en los 20 minutos siguientes al cobro') : ''}
     </dl>
     <h3>Datos</h3><dl class="dl">
       ${fila('Máquina', esc(nombreMaq(v.maquina_id)))}${fila('Venta', esc(v.venta_id))}${hie ? '' : fila('Orden Mercado Pago', esc(v.order_id || 'Sin dato')) + fila('Pago Mercado Pago', esc(v.pago_id || 'Sin dato'))}
       ${fila('Medio', esc(C.MEDIOS[v.medio] || 'Sin dato') + (v.cuotas ? ' · ' + v.cuotas + ' cuota' + (v.cuotas > 1 ? 's' : '') : ''))}
-      ${fila('Precio al momento', pesos(v.precio))}${fila(hie ? 'Kilos' : 'Kilos previstos', v.kg == null ? 'Sin dato' : numFmt.format(v.kg) + ' kg' + (hie ? ' <span class="muted">(balanza de la máquina)</span>' : v.kg_origen !== 'catalogo' ? ' <span class="muted">(inferido del nombre)</span>' : ''))}
+      ${fila('Precio al momento', pesos(v.precio))}${fila(hie || v.consolidada ? 'Kilos' : 'Kilos previstos', v.kg == null ? 'Sin dato' : numFmt.format(v.kg) + ' kg' + (hie || v.kg_origen === 'maquina' ? ' <span class="muted">(balanza de la máquina)</span>' : v.kg_origen !== 'catalogo' ? ' <span class="muted">(inferido del nombre)</span>' : ''))}
       ${fila(hie ? 'Bolsas' : 'Bolsas previstas', v.bolsas == null ? 'Sin dato' : v.bolsas + (!hie && v.bolsas_origen !== 'catalogo' ? ' <span class="muted">(inferido)</span>' : ''))}
       ${fila('Devuelto', v.devuelto ? pesos(v.devuelto) : '—')}${fila('Comisión / neto', v.comision != null ? pesos(v.comision) + ' / ' + pesos(v.neto) : 'Sin dato (falta la liquidación)')}
       ${v.motivo_falla ? fila('Detalle de la tanda', esc(v.motivo_falla)) : ''}
-      ${fila('Origen del registro', { importado: 'Historial importado (algunos pasos sin hora)', demo: 'Datos de muestra', firebase_qr: 'Firebase QR (Vending 1)', servidor: 'Servidor Point Smart', pukuicloud: 'Registro de la máquina de hielo (PukuiCloud)' }[v.origen] || 'Servidor de vending')}
+      ${fila('Origen del registro', v.consolidada ? 'Cobro QR de Mercado Pago + venta registrada por la máquina de hielo (PukuiCloud)' : C.esHielo(S.maquinas[v.maquina_id] || {}) && !hie ? 'Cobro QR de Mercado Pago' : { importado: 'Historial importado (algunos pasos sin hora)', demo: 'Datos de muestra', firebase_qr: 'Firebase QR (Vending 1)', servidor: 'Servidor Point Smart', pukuicloud: 'Registro de la máquina de hielo (PukuiCloud)' }[v.origen] || 'Servidor de vending')}
       ${(v.sin_dato || []).length ? fila('Campos sin dato', esc(v.sin_dato.join(', ').replace(/_/g, ' '))) : ''}
     </dl>`);
 }

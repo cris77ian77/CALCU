@@ -110,3 +110,41 @@ test('máquinas de hielo: el servidor publica cada 3 min y no cuenta como caído
   assert.equal(t.nCobro, 1); assert.equal(t.cobroMed, 30000);
   assert.equal(C.MEDIOS.billetes, 'Billetes');
 });
+
+test('máquina con MCN y Mercado Pago: 3 en monedas según la máquina y 2 por Mercado Pago -> 2 MP + 1 monedas', () => {
+  const t = AR('2026-12-01T12:00:00'), M = 'HIELO-X';
+  const maq = (id, ms, monto, extra = {}) => venta({ id, venta_id: id, maquina_id: M, origen: 'pukuicloud', medio: 'monedas', monto, fecha_ms: ms, pagado_ms: ms, canal: 2, kg: 4.1, estado_entrega: 'no_corresponde', ...extra });
+  const mp = (id, ms, monto, extra = {}) => venta({ id, venta_id: id, maquina_id: M, origen: 'firebase_qr', medio: 'qr', monto, fecha_ms: ms, pagado_ms: ms, resultado_ms: ms + 8000, canal: 2, kg: 4, ...extra });
+  const ventas = [
+    mp('MP1', t, 3000), maq('R1', t + 40000, 3000),                       // QR de $3.000 y la máquina lo anota 40 s después
+    mp('MP2', t + 3600000, 2000), maq('R2', t + 3600000 + 90000, 2000),    // otro QR de $2.000
+    maq('R3', t + 1800000, 3000),                                          // monedas de verdad (no hay QR cerca)
+    maq('R4', t + 7200000, 2000, { medio: 'billetes' }),                   // los billetes nunca se emparejan
+  ];
+  const r = C.consolidarMaquinas(ventas, t + 10 * 3600000);
+  assert.equal(r.emparejadas, 2);
+  const ids = r.ventas.map(v => v.id).sort();
+  assert.deepEqual(ids, ['MP1', 'MP2', 'R3', 'R4']);
+  const mp1 = r.ventas.find(v => v.id === 'MP1');
+  assert.equal(mp1.consolidada, true); assert.equal(mp1.kg, 4.1); assert.equal(mp1.kg_catalogo, 4); assert.equal(mp1.registro_maquina.id, 'R1');
+  const tot = C.totales(r.ventas, [], t - 1, t + 10 * 3600000, t + 10 * 3600000);
+  assert.deepEqual([tot.ventas, tot.bruto], [4, 3000 + 2000 + 3000 + 2000]);
+  // otras máquinas no se tocan
+  const solo = C.consolidarMaquinas([mp('A', t, 2000, { maquina_id: 'VENDING-1' })], t);
+  assert.equal(solo.ventas.length, 1); assert.equal(solo.emparejadas, 0);
+});
+
+test('consolidar: importe distinto o fuera de tiempo no se empareja; cobro sin registro pide atención', () => {
+  const t = AR('2026-12-01T12:00:00'), M = 'HIELO-X';
+  const maq = (id, ms, monto) => venta({ id, venta_id: id, maquina_id: M, origen: 'pukuicloud', medio: 'monedas', monto, fecha_ms: ms });
+  const mp = (id, ms, monto) => venta({ id, venta_id: id, maquina_id: M, origen: 'point', medio: 'debito', monto, fecha_ms: ms, pagado_ms: ms });
+  const r = C.consolidarMaquinas([mp('MP1', t, 2000), maq('R1', t + 60000, 3000), maq('R2', t + 25 * 60000, 2000), maq('R3', t - 5 * 60000, 2000)], t + 3600000);
+  assert.equal(r.emparejadas, 0);
+  assert.equal(r.ventas.length, 4);
+  const mp1 = r.ventas.find(v => v.id === 'MP1');
+  assert.equal(mp1.sin_registro_maquina, true);
+  assert.match(C.atencion(mp1, t + 3600000), /no registró/);
+  // dos registros posibles: se queda con el más cercano
+  const r2 = C.consolidarMaquinas([mp('MP1', t, 2000), maq('R1', t + 15 * 60000, 2000), maq('R2', t + 30000, 2000)], t + 3600000);
+  assert.deepEqual(r2.ventas.map(v => v.id).sort(), ['MP1', 'R1']);
+});

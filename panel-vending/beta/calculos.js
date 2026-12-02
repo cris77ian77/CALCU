@@ -100,7 +100,53 @@ export function atencion(v, ahora) {
   if (v.estado_entrega === 'falla') return 'Pago aprobado y entrega fallida' + (v.motivo_falla ? ' (' + v.motivo_falla + ')' : '');
   if ((v.estado_entrega === 'pendiente' || v.estado_entrega === 'en_curso') && v.pagado_ms && ahora - v.pagado_ms > MAX_ESPERA_PULSOS_MS)
     return 'Pago aprobado sin confirmación de pulsos';
+  if (v.sin_registro_maquina) return 'Cobrado por Mercado Pago y la máquina no registró la venta';
   return null;
+}
+
+// ---------- Consolidar una máquina de hielo (MCN) que además cobra con Mercado Pago ----------
+// El cobro de Mercado Pago (QR del ESP32 o Point) le da el crédito a la máquina por pulsos, y para la máquina
+// eso es igual que poner monedas: lo anota como una venta en "monedas". Para no contarla dos veces, cada cobro
+// de Mercado Pago aprobado se empareja con UNA venta en monedas de la máquina, del mismo importe, hecha entre
+// 2 minutos antes y 20 minutos después del cobro (la más cercana). Esa venta de la máquina deja de contarse y
+// le pasa al cobro lo que midió (kilos, canal, bolsa o granel). Las ventas en monedas que quedan sin pareja
+// son monedas de verdad. Ej.: 3 en monedas según la máquina y 2 cobros de Mercado Pago -> 2 de Mercado Pago y 1 en monedas.
+export const CONSOLIDAR = { antesMs: 2 * 60000, despuesMs: 20 * 60000 };
+const esRegistroMaquina = v => v.origen === 'pukuicloud';
+const refCobro = v => v.resultado_ms ?? v.pagado_ms ?? v.fecha_ms;
+export function consolidarMaquinas(ventas, ahora = Date.now(), { antesMs, despuesMs } = CONSOLIDAR) {
+  const porMaq = new Map();
+  for (const v of ventas) { const l = porMaq.get(v.maquina_id); if (l) l.push(v); else porMaq.set(v.maquina_id, [v]); }
+  const out = [];
+  let emparejadas = 0;
+  for (const lista of porMaq.values()) {
+    const registros = lista.filter(esRegistroMaquina);
+    const cobros = lista.filter(v => !esRegistroMaquina(v));
+    if (!registros.length || !cobros.length) { out.push(...lista); continue; }
+    const monedas = registros.filter(r => r.medio === 'monedas' && r.estado_pago === 'aprobado');
+    const usados = new Set(), reemplazo = new Map();
+    const candidatos = cobros.filter(c => c.estado_pago === 'aprobado' && c.estado_entrega !== 'prueba_sin_entrega').sort((a, b) => refCobro(a) - refCobro(b));
+    for (const c of candidatos) {
+      const t = refCobro(c);
+      let mejor = null, mejorDt = Infinity;
+      for (const r of monedas) {
+        if (usados.has(r.id) || Math.abs((r.monto || 0) - (c.monto || 0)) > 0.5) continue;
+        const dt = r.fecha_ms - t;
+        if (dt < -antesMs || dt > despuesMs) continue;
+        if (Math.abs(dt) < mejorDt) { mejor = r; mejorDt = Math.abs(dt); }
+      }
+      if (mejor) {
+        usados.add(mejor.id); emparejadas++;
+        reemplazo.set(c.id, { ...c, consolidada: true, registro_maquina: { id: mejor.id, venta_id: mejor.venta_id, fecha_ms: mejor.fecha_ms, canal: mejor.canal, kg: mejor.kg, tipo_venta: mejor.tipo_venta },
+          kg_catalogo: c.kg, kg: mejor.kg ?? c.kg, kg_origen: mejor.kg != null ? 'maquina' : c.kg_origen, canal: mejor.canal ?? c.canal,
+          tipo_venta: mejor.tipo_venta ?? c.tipo_venta, bolsas: mejor.bolsas ?? c.bolsas, entrega_fisica: 'medida' });
+      } else if (!c.prueba && t && ahora - t > despuesMs && c.estado_entrega === 'pulsos_confirmados') {
+        reemplazo.set(c.id, { ...c, sin_registro_maquina: true });
+      }
+    }
+    for (const v of lista) { if (usados.has(v.id)) continue; out.push(reemplazo.get(v.id) || v); }
+  }
+  return { ventas: out, emparejadas };
 }
 
 const r2 = n => Math.round(n * 100) / 100;

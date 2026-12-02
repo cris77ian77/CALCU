@@ -30,7 +30,7 @@ export function generarDemo(ahora = Date.now()) {
       ciudad: 'Funes', lat: -32.92, lon: -60.81, precio_usd: 23500, tipo_cambio: 1450, instalada_ms: hoy - 50 * DIA, ocultar_precio: true,
       tec: { equipo: 'esp32-demo-02', ultimo_contacto_ms: ahora - 14 * 60000, en_linea: false, umbral_s: 60, servidor_visto_ms: ahora - 20000,
         terminal_id: 'NEWLAND_N950__DEMO2', productos: CATALOGO.map(p => ({ ...p, precio: precio(p.id, ahora, cambio) })) } },
-    'HIELO-DEMO03': { id: 'HIELO-DEMO03', tipo: 'hielo', mcn: 'DEMO0000000003AB', nombre: 'Hielo 3 (muestra)', modelo: 'Hielo en bolsa · monedas, billetes y tarjeta', programa: 'PukuiCloud ICE',
+    'HIELO-DEMO03': { id: 'HIELO-DEMO03', tipo: 'hielo', mcn: 'DEMO0000000003AB', nombre: 'Hielo 3 (muestra)', modelo: 'Hielo en bolsa · monedas, billetes, tarjeta y QR de Mercado Pago', programa: 'PukuiCloud ICE',
       cliente: 'Cliente de muestra', sede: 'Roldán · estación de servicio', ciudad: 'Roldán', lat: -32.9, lon: -60.91, instalada_ms: hoy - 40 * DIA,
       tec: { equipo: 'DEMO0000000003AB', ultimo_contacto_ms: ahora - 40000, en_linea: true, umbral_s: 300, servidor_visto_ms: ahora - 60000, servidor_cada_s: 180 },
       hielo: { estado_valido: true, estado_ms: ahora - 40000, encendida: true, bloqueada: false, bolsas: 37,
@@ -131,6 +131,17 @@ export function generarDemo(ahora = Date.now()) {
   return { maquinas, ventas, devoluciones, tramos, temps, cierres, eventos: h.eventos, comandos: h.comandos };
 }
 
+function cobroQR(maq, vid, ms, monto, bolsa) {
+  const id = 'MP-' + vid;
+  return { id: maq.id + '_' + id, maquina_id: maq.id, venta_id: id, order_id: 'ORDDEMO' + vid, pago_id: 'PAGODEMO' + vid, medio: 'qr', cuotas: null,
+    comision: Math.round(monto * 0.0099), neto: monto - Math.round(monto * 0.0099),
+    producto_id: bolsa ? '1' : '2', producto: bolsa ? 'Hielo en bolsa' : 'Hielo a granel', producto_detalle: 'Canal ' + (bolsa ? 1 : 2),
+    precio: monto, monto, kg: bolsa ? 3 : 10, kg_origen: 'catalogo', bolsas: bolsa ? 1 : 0, bolsas_origen: 'catalogo', tipo_venta: bolsa ? 'bolsa' : 'granel',
+    prueba: false, estado_pago: 'aprobado', estado_entrega: 'pulsos_confirmados', creado_ms: ms - 20000, pagado_ms: ms, resultado_ms: ms + 6000, fecha_ms: ms,
+    devuelto: 0, devoluciones: [], origen: 'firebase_qr', sin_dato: [],
+    pasos: [{ tipo: 'orden_creada', ms: ms - 20000 }, { tipo: 'pagado', ms }, { tipo: 'entregado', ms: ms + 6000 }] };
+}
+
 // Máquina de hielo en bolsa de muestra: cada venta la registra la máquina (monedas, billetes o tarjeta) con los kilos pesados.
 function demoHielo(r, maq, ahora, temps) {
   const ventas = [], eventos = [];
@@ -145,16 +156,21 @@ function demoHielo(r, maq, ahora, temps) {
       const bolsa = r() < 0.8;
       const kg = bolsa ? Math.round((2.9 + r() * 0.25) * 100) / 100 : Math.round((9.7 + r() * 0.6) * 100) / 100;
       const monto = bolsa ? 2500 : 6000;
-      const medio = elegir(r, [['monedas', 15], ['billetes', 55], ['tarjeta_ic', 10], ['credito', 20]]);
+      const elegido = elegir(r, [['monedas', 15], ['billetes', 55], ['tarjeta_ic', 10], ['qr', 20]]);
+      // Cobro por QR de Mercado Pago: la máquina lo recibe como pulsos de monedas y lo anota como venta en monedas
+      const medio = elegido === 'qr' ? 'monedas' : elegido;
       const vid = ms.toString(36).toUpperCase() + '-D' + (++n);
+      if (elegido === 'qr') ventas.push(cobroQR(maq, vid, ms - 15000 - Math.floor(r() * 30000), monto, bolsa));
       ventas.push({ id: maq.id + '_' + vid, maquina_id: maq.id, venta_id: vid, order_id: null, pago_id: null, medio, cuotas: null, comision: null, neto: null,
         producto_id: bolsa ? '1' : '2', producto: bolsa ? 'Hielo en bolsa' : 'Hielo a granel', producto_detalle: 'Canal ' + (bolsa ? 1 : 2),
         canal: bolsa ? '1' : '2', precio: monto, monto, kg, kg_origen: 'maquina', bolsas: bolsa ? 1 : 0, bolsas_origen: 'maquina', tipo_venta: bolsa ? 'bolsa' : 'granel',
         prueba: false, estado_pago: 'aprobado', estado_entrega: 'no_corresponde', entrega_fisica: 'medida', creado_ms: ms, pagado_ms: ms, fecha_ms: ms,
-        devuelto: 0, devoluciones: [], origen: 'pukuicloud', equipo: maq.mcn, sin_dato: ['credito', 'tarjeta_ic'].includes(medio) ? ['comision_y_neto'] : [],
+        devuelto: 0, devoluciones: [], origen: 'pukuicloud', equipo: maq.mcn, sin_dato: medio === 'tarjeta_ic' ? ['comision_y_neto'] : [],
         pasos: [{ tipo: 'venta_maquina', ms, txt: 'Venta registrada por la máquina' }] });
     }
   }
+  // un cobro por QR de hace 3 horas que la máquina no anotó: el panel lo marca para revisar
+  ventas.push(cobroQR(maq, 'SINREG', ahora - 3 * 3600000, 2500, true));
   // historial: fabricación diaria, falta de hielo en las tardes de calor, bolsas y alguna falla
   const ev = (ms, codigo, txt, nivel) => eventos.push({ id: maq.id + '_' + ms + '_' + codigo, maquina_id: maq.id, ms, codigo, txt, nivel, origen: 'demo' });
   for (let d = Math.ceil((ahora - maq.instalada_ms) / DIA); d >= 0; d--) {
