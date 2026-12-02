@@ -72,7 +72,145 @@ export function pasaFiltros(v, f, maquinas) {
 }
 
 export const MEDIOS = { debito: 'Débito', credito: 'Crédito', prepaga: 'Prepaga', dinero_cuenta: 'Dinero en cuenta (QR o celular)',
-  qr: 'QR', otro: 'Otro medio', point_sin_dato: 'Point Smart · medio sin dato' };
+  qr: 'QR', otro: 'Otro medio', point_sin_dato: 'Point Smart · medio sin dato',
+  monedas: 'Monedas', billetes: 'Billetes', tarjeta_ic: 'Tarjeta IC' };   // las tres últimas: máquinas de hielo PukuiCloud
+// Máquinas de hielo en bolsa conectadas por el servidor polair-hielo (broker PukuiCloud): cobran ellas mismas
+// (monedas, billetes y tarjeta) y registran cada venta con los kilos que pesó la balanza.
+export const esHielo = m => !!m && m.tipo === 'hielo';
+export const NIVEL_EVENTO = { falla: 'Falla', aviso: 'Aviso', info: 'Información' };
+
+// ---------- producción de hielo (marcha y parada) a partir del historial de la máquina ----------
+// La máquina anota cuándo arranca a fabricar (041) y por qué para: depósito lleno (051) o una falla o protección.
+// Los demás eventos (venta, falta de hielo, bolsas, bloqueo) no cambian si fabrica o no.
+export const ESTADO_PRODUCCION = { marcha: 'En marcha', lleno: 'Parada · depósito lleno', falla: 'Parada · falla, protección o apagada', sin_dato: 'Sin dato' };
+const CODIGOS_PRODUCCION = { '041': 'marcha', '051': 'lleno', '081': 'falla', '091': 'falla', '101': 'falla', '111': 'falla', '121': 'falla', '131': 'falla', '010': 'falla' };
+export const estadoProduccionDeEvento = codigo => CODIGOS_PRODUCCION[String(codigo ?? '').trim()] || null;
+
+/** Tramos de marcha y parada de una máquina entre desde y hasta (hasta exclusivo; se corta en 'ahora').
+ *  eventos: los de esa máquina (pueden incluir anteriores a 'desde', sirven para saber cómo arrancó el período). */
+export function produccion(eventos, desde, hasta, ahora = Date.now()) {
+  const fin = Math.min(hasta, ahora);
+  const tot = { marcha: 0, lleno: 0, falla: 0, sin_dato: 0 };
+  if (fin <= desde) return { tramos: [], tot, ciclos: [], reposiciones: [], llenadoMedioMs: null, reposicionMediaMs: null, pctMarcha: null, actual: null };
+  const cambios = eventos.map(e => ({ ms: e.ms, estado: estadoProduccionDeEvento(e.codigo), txt: e.txt }))
+    .filter(c => c.estado && c.ms != null).sort((a, b) => a.ms - b.ms);
+  let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde;
+  for (const c of cambios) { if (c.ms > desde) break; estado = c.estado; motivo = c.txt; }
+  const tramos = [];
+  const cerrar = h => { if (h > ini) { tramos.push({ desde: ini, hasta: h, estado, motivo }); tot[estado] += h - ini; } };
+  for (const c of cambios) {
+    if (c.ms <= desde) continue;
+    if (c.ms >= fin) break;
+    if (c.estado === estado && estado === 'marcha') continue;     // otro "fabricando" sin parada en el medio: sigue igual
+    cerrar(c.ms);
+    estado = c.estado; motivo = c.txt; ini = c.ms;
+  }
+  cerrar(fin);
+  const ll = llenados(eventos, desde, fin);
+  const prom = l => l.length ? l.reduce((s, c) => s + c.dur, 0) / l.length : null;
+  const conDato = tot.marcha + tot.lleno + tot.falla;
+  return { tramos, tot, ciclos: ll.completos, reposiciones: ll.reposiciones, llenadoMedioMs: prom(ll.completos), reposicionMediaMs: prom(ll.reposiciones),
+    pctMarcha: conDato ? tot.marcha / conDato : null, actual: tramos.length ? tramos[tramos.length - 1].estado : estado };
+}
+
+/** Llenados del depósito que terminan entre desde y hasta.
+ *  - completo: desde vacío. Arranca con el primer «Fabricando hielo» después de «Falta hielo» (061) y termina con «Depósito lleno».
+ *    Las paradas por falla o protección del medio cuentan dentro del tiempo (y se informan aparte como pausa).
+ *  - reposición: vuelve a fabricar después de un «Depósito lleno» sin haberse vaciado (se vendieron algunas bolsas).
+ *  dur = tiempo de reloj de punta a punta · marcha = dur menos las pausas. */
+export function llenados(eventos, desde, hasta) {
+  const evs = eventos.filter(e => e.ms != null).map(e => ({ ms: e.ms, c: String(e.codigo ?? '').trim() })).sort((a, b) => a.ms - b.ms);
+  const completos = [], reposiciones = [];
+  let vacio = false, abierto = null, pausaDesde = null;
+  for (const e of evs) {
+    if (e.ms >= hasta) break;
+    const est = estadoProduccionDeEvento(e.c);
+    if (e.c === '061') { vacio = true; if (abierto) abierto.tipo = 'completo'; continue; }
+    if (est === 'marcha') {
+      if (!abierto) { abierto = { desde: e.ms, tipo: vacio ? 'completo' : 'reposicion', pausa: 0 }; vacio = false; }
+      else if (pausaDesde != null) { abierto.pausa += e.ms - pausaDesde; pausaDesde = null; }
+    } else if (est === 'falla') { if (abierto && pausaDesde == null) pausaDesde = e.ms; }
+    else if (est === 'lleno') {
+      if (abierto) {
+        const c = { desde: abierto.desde, hasta: e.ms, dur: e.ms - abierto.desde, pausa: abierto.pausa, marcha: e.ms - abierto.desde - abierto.pausa };
+        if (e.ms >= desde) (abierto.tipo === 'completo' ? completos : reposiciones).push(c);
+      }
+      abierto = null; pausaDesde = null; vacio = false;
+    }
+  }
+  return { completos, reposiciones };
+}
+
+// ---------- costos de la máquina de hielo: electricidad (modelo marcha / stand by) y bolsas ----------
+// Con las lecturas del medidor (kWh acumulados) y las horas en marcha y paradas de cada tramo entre lecturas
+// se ajusta E = kW_marcha · h_marcha + kW_standby · h_parada (mínimos cuadrados).
+//  - 2 o más tramos con distinta proporción de marcha: se calculan los dos consumos.
+//  - 1 solo tramo: hace falta el de stand by (cargado a mano); con él se despeja el de marcha.
+//  - Los valores cargados a mano en costos.kw_marcha / kw_standby mandan sobre el cálculo.
+export function tramosMedidor(lecturas, eventos) {
+  const ls = (lecturas || []).filter(l => l && l.ms != null && Number.isFinite(Number(l.kwh))).map(l => ({ ...l, kwh: Number(l.kwh) })).sort((a, b) => a.ms - b.ms);
+  const out = [];
+  for (let i = 1; i < ls.length; i++) {
+    const a = ls[i - 1], b = ls[i], p = produccion(eventos, a.ms, b.ms, b.ms);
+    const h = x => x / 3600000, dur = b.ms - a.ms;
+    const t = { desde: a.ms, hasta: b.ms, kwh: b.kwh - a.kwh, hMarcha: h(p.tot.marcha), hParada: h(p.tot.lleno + p.tot.falla), hSinDato: h(p.tot.sin_dato), horas: h(dur) };
+    t.valido = t.kwh >= 0 && dur > 0 && p.tot.sin_dato <= dur * 0.05;
+    t.motivo = t.kwh < 0 ? 'La lectura es menor que la anterior' : !t.valido ? 'Faltan eventos de la máquina en ese tramo' : '';
+    out.push(t);
+  }
+  return out;
+}
+export function modeloConsumo(costos, eventos) {
+  const c = costos || {}, tramos = tramosMedidor(c.lecturas, eventos), ok = tramos.filter(t => t.valido);
+  const man = k => (c[k] == null || c[k] === '' || !Number.isFinite(Number(c[k])) ? null : Number(c[k]));
+  let kwM = null, kwS = null, metodo = 'sin_datos', aviso = '';
+  const sMM = ok.reduce((s, t) => s + t.hMarcha ** 2, 0), sSS = ok.reduce((s, t) => s + t.hParada ** 2, 0), sMS = ok.reduce((s, t) => s + t.hMarcha * t.hParada, 0);
+  const sME = ok.reduce((s, t) => s + t.hMarcha * t.kwh, 0), sSE = ok.reduce((s, t) => s + t.hParada * t.kwh, 0);
+  const det = sMM * sSS - sMS * sMS;
+  if (ok.length >= 2 && det > 1e-6 * Math.max(1, sMM * sSS)) {
+    kwM = (sME * sSS - sSE * sMS) / det; kwS = (sSE * sMM - sME * sMS) / det; metodo = 'medido';
+    if (kwM < 0 || kwS < 0) { aviso = 'Las lecturas no cierran con un consumo positivo: revisá las fechas y los kWh.'; kwM = Math.max(0, kwM); kwS = Math.max(0, kwS); }
+  } else if (ok.length >= 1) {
+    const s = man('kw_standby');
+    if (s != null && sMM > 0) { kwS = s; kwM = Math.max(0, (sME - s * sMS) / sMM); metodo = 'medido_con_standby'; }
+    else if (sMM > 0 && sSS === 0) { kwM = sME / sMM; kwS = null; metodo = 'medido'; }
+    else aviso = 'Con un solo tramo de lecturas falta un dato: cargá el consumo en stand by o pasá otra lectura en un momento con distinta proporción de marcha.';
+  }
+  if (ok.length >= 2 && metodo === 'sin_datos') aviso = 'Los tramos tienen la misma proporción de marcha y parada: hace falta una lectura en otro momento (por ejemplo con el depósito lleno).';
+  const fuente = { marcha: man('kw_marcha') != null ? 'manual' : kwM != null ? 'medido' : null, standby: man('kw_standby') != null ? 'manual' : kwS != null ? 'medido' : null };
+  return { kwMarcha: man('kw_marcha') ?? kwM, kwStandby: man('kw_standby') ?? kwS, kwMarchaCalc: kwM, kwStandbyCalc: kwS, metodo, aviso, tramos, validos: ok.length, fuente };
+}
+/** Costos y ganancia de una máquina en un período. ventas: las ya consolidadas de esa máquina. */
+export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now()) {
+  const c = m.costos || {}, mod = modeloConsumo(c, eventos), p = produccion(eventos, desde, hasta, ahora);
+  const h = x => x / 3600000, hM = h(p.tot.marcha), hS = h(p.tot.lleno + p.tot.falla), hSin = h(p.tot.sin_dato);
+  const precio = Number(c.precio_kwh) || null, bolsaPrecio = c.costo_bolsa === '' || c.costo_bolsa == null ? null : Number(c.costo_bolsa);
+  const kwh = mod.kwMarcha != null ? mod.kwMarcha * hM + (mod.kwStandby ?? 0) * hS : null;
+  const vs = ventas.filter(v => esComercial(v) && enRango(v.fecha_ms, desde, hasta));
+  const bruto = vs.reduce((s, v) => s + (v.monto || 0), 0), devuelto = vs.reduce((s, v) => s + (v.devuelto || 0), 0);
+  const comision = vs.reduce((s, v) => s + (v.comision || 0), 0), kg = vs.reduce((s, v) => s + (v.kg || 0), 0);
+  const bolsas = vs.reduce((s, v) => s + (v.bolsas || 0), 0);
+  const costoElec = kwh != null && precio ? kwh * precio : null, costoBolsas = bolsaPrecio != null ? bolsas * bolsaPrecio : null;
+  const ingreso = bruto - devuelto - comision;
+  const costo = (costoElec ?? 0) + (costoBolsas ?? 0), completo = costoElec != null && costoBolsas != null;
+  return { modelo: mod, horas: { marcha: hM, parada: hS, sinDato: hSin }, kwh, precio, bolsaPrecio, costoElec, costoBolsas, costo, completo,
+    ventas: vs.length, bruto, devuelto, comision, ingreso, kg, bolsas, ganancia: ingreso - costo, margen: ingreso ? (ingreso - costo) / ingreso : null,
+    porKg: kg ? { costo: costo / kg, elec: costoElec != null ? costoElec / kg : null, precio: ingreso / kg, ganancia: (ingreso - costo) / kg } : null };
+}
+
+/** Parte los tramos por día (hora de Argentina) para dibujar una barra de 0 a 24 h por día. */
+export function produccionPorDia(tramos, desde, hasta) {
+  const dias = [];
+  for (let d = inicioDia(desde); d < hasta; d += DIA) {
+    const partes = [], tot = { marcha: 0, lleno: 0, falla: 0, sin_dato: 0 };
+    for (const t of tramos) {
+      const a = Math.max(t.desde, d), b = Math.min(t.hasta, d + DIA);
+      if (b > a) { partes.push({ ...t, desde: a, hasta: b, ini: (a - d) / DIA, ancho: (b - a) / DIA }); tot[t.estado] += b - a; }
+    }
+    dias.push({ dia: d, partes, tot });
+  }
+  return dias;
+}
 export const ESTADO_PAGO = { aprobado: 'Pagado', pendiente: 'Esperando pago', rechazado: 'No se pagó · rechazado', cancelado: 'No se pagó · cancelado',
   vencido: 'No se pagó · venció', revision: 'Pago por confirmar', error: 'No se pagó · no se inició' };
 export const ESTADO_ENTREGA = { pulsos_confirmados: 'Pulsos confirmados', en_curso: 'Enviando pulsos', pendiente: 'Pulsos sin confirmar',
@@ -95,7 +233,53 @@ export function atencion(v, ahora) {
   if (v.estado_entrega === 'falla') return 'Pago aprobado y entrega fallida' + (v.motivo_falla ? ' (' + v.motivo_falla + ')' : '');
   if ((v.estado_entrega === 'pendiente' || v.estado_entrega === 'en_curso') && v.pagado_ms && ahora - v.pagado_ms > MAX_ESPERA_PULSOS_MS)
     return 'Pago aprobado sin confirmación de pulsos';
+  if (v.sin_registro_maquina) return 'Cobrado por Mercado Pago y la máquina no registró la venta';
   return null;
+}
+
+// ---------- Consolidar una máquina de hielo (MCN) que además cobra con Mercado Pago ----------
+// El cobro de Mercado Pago (QR del ESP32 o Point) le da el crédito a la máquina por pulsos, y para la máquina
+// eso es igual que poner monedas: lo anota como una venta en "monedas". Para no contarla dos veces, cada cobro
+// de Mercado Pago aprobado se empareja con UNA venta en monedas de la máquina, del mismo importe, hecha entre
+// 2 minutos antes y 20 minutos después del cobro (la más cercana). Esa venta de la máquina deja de contarse y
+// le pasa al cobro lo que midió (kilos, canal, bolsa o granel). Las ventas en monedas que quedan sin pareja
+// son monedas de verdad. Ej.: 3 en monedas según la máquina y 2 cobros de Mercado Pago -> 2 de Mercado Pago y 1 en monedas.
+export const CONSOLIDAR = { antesMs: 2 * 60000, despuesMs: 20 * 60000 };
+const esRegistroMaquina = v => v.origen === 'pukuicloud';
+const refCobro = v => v.resultado_ms ?? v.pagado_ms ?? v.fecha_ms;
+export function consolidarMaquinas(ventas, ahora = Date.now(), { antesMs, despuesMs } = CONSOLIDAR) {
+  const porMaq = new Map();
+  for (const v of ventas) { const l = porMaq.get(v.maquina_id); if (l) l.push(v); else porMaq.set(v.maquina_id, [v]); }
+  const out = [];
+  let emparejadas = 0;
+  for (const lista of porMaq.values()) {
+    const registros = lista.filter(esRegistroMaquina);
+    const cobros = lista.filter(v => !esRegistroMaquina(v));
+    if (!registros.length || !cobros.length) { out.push(...lista); continue; }
+    const monedas = registros.filter(r => r.medio === 'monedas' && r.estado_pago === 'aprobado');
+    const usados = new Set(), reemplazo = new Map();
+    const candidatos = cobros.filter(c => c.estado_pago === 'aprobado' && c.estado_entrega !== 'prueba_sin_entrega').sort((a, b) => refCobro(a) - refCobro(b));
+    for (const c of candidatos) {
+      const t = refCobro(c);
+      let mejor = null, mejorDt = Infinity;
+      for (const r of monedas) {
+        if (usados.has(r.id) || Math.abs((r.monto || 0) - (c.monto || 0)) > 0.5) continue;
+        const dt = r.fecha_ms - t;
+        if (dt < -antesMs || dt > despuesMs) continue;
+        if (Math.abs(dt) < mejorDt) { mejor = r; mejorDt = Math.abs(dt); }
+      }
+      if (mejor) {
+        usados.add(mejor.id); emparejadas++;
+        reemplazo.set(c.id, { ...c, consolidada: true, registro_maquina: { id: mejor.id, venta_id: mejor.venta_id, fecha_ms: mejor.fecha_ms, canal: mejor.canal, kg: mejor.kg, tipo_venta: mejor.tipo_venta },
+          kg_catalogo: c.kg, kg: mejor.kg ?? c.kg, kg_origen: mejor.kg != null ? 'maquina' : c.kg_origen, canal: mejor.canal ?? c.canal,
+          tipo_venta: mejor.tipo_venta ?? c.tipo_venta, bolsas: mejor.bolsas ?? c.bolsas, entrega_fisica: 'medida' });
+      } else if (!c.prueba && t && ahora - t > despuesMs && c.estado_entrega === 'pulsos_confirmados') {
+        reemplazo.set(c.id, { ...c, sin_registro_maquina: true });
+      }
+    }
+    for (const v of lista) { if (usados.has(v.id)) continue; out.push(reemplazo.get(v.id) || v); }
+  }
+  return { ventas: out, emparejadas };
 }
 
 const r2 = n => Math.round(n * 100) / 100;
@@ -176,7 +360,7 @@ export function percentil(arr, p) {
   const a = [...arr].sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.floor(p * a.length))];
 }
 export function tiempos(vs) {
-  const cobro = vs.filter(v => v.pagado_ms && v.creado_ms).map(v => v.pagado_ms - v.creado_ms).filter(x => x >= 0);
+  const cobro = vs.filter(v => v.pagado_ms && v.creado_ms && v.origen !== 'pukuicloud').map(v => v.pagado_ms - v.creado_ms).filter(x => x >= 0);
   const pulsos = vs.filter(v => v.resultado_ms && v.pagado_ms).map(v => v.resultado_ms - v.pagado_ms).filter(x => x >= 0);
   return { cobroMed: percentil(cobro, 0.5), cobroP90: percentil(cobro, 0.9), nCobro: cobro.length,
     pulsosMed: percentil(pulsos, 0.5), pulsosP90: percentil(pulsos, 0.9), nPulsos: pulsos.length };
@@ -197,7 +381,9 @@ const SERVIDOR_VIEJO_MS = 3 * 60000;
 export function estadoConexion(maq, ahora) {
   const t = maq && maq.tec;
   if (!t || t.ultimo_contacto_ms == null) return { clave: 'sin_datos', txt: 'Sin datos de conexión' };
-  if (!t.servidor_visto_ms || ahora - t.servidor_visto_ms > SERVIDOR_VIEJO_MS)
+  // el servidor de las máquinas de hielo publica cada `servidor_cada_s`: se da por caído si faltan dos publicaciones
+  const viejo = Math.max(SERVIDOR_VIEJO_MS, (t.servidor_cada_s || 0) * 2000 + 60000);
+  if (!t.servidor_visto_ms || ahora - t.servidor_visto_ms > viejo)
     return { clave: 'sin_datos', txt: 'Sin datos del servidor desde ' + fechaHoraTxt(t.servidor_visto_ms) };
   const umbral = (t.umbral_s || 60) * 1000;
   const hace = ahora - t.ultimo_contacto_ms;

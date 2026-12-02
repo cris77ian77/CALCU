@@ -4,8 +4,8 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '2.2';
-export const FECHA_PANEL = '30/11/2026';
+export const VERSION_PANEL = '2.4';
+export const FECHA_PANEL = '02/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
 const $ = s => document.querySelector(s);
@@ -18,6 +18,7 @@ const ROLES_CIERRE = ['dueno', 'empleado', 'tecnico'];
 const S = {
   rol: null, email: null, uid: null, acceso: null, verDinero: true,
   maquinas: {}, ventas: new Map(), devoluciones: new Map(), tramos: new Map(), cierres: new Map(), accesos: [], temps: {},
+  eventos: new Map(), comandos: new Map(),   // máquinas de hielo: historial de la máquina y comandos enviados desde el panel
   periodo: 'hoy', desdeTxt: '', hastaTxt: '', f: { sede: '', maquina: '', producto: '', medio: '' },
   elegida: null,            // null = todavía no eligió; '' = todas; id = una máquina
   tab: 'inicio', serieVal: 'ventas', filtroLista: '',
@@ -28,6 +29,8 @@ const pesos = n => S.verDinero ? pesosFmt.format(Math.round(n || 0)) : '—';
 const ahora = () => Date.now();
 const verTxt = v => !v ? '' : (/^\d/.test(String(v)) ? 'v' : '') + v;
 const puedeCargarCierre = () => S.rol === 'admin' || S.rol === 'demo' || ROLES_CIERRE.includes(S.rol);
+// Comandos a las máquinas de hielo: admin y técnico. Pedir "actualizar ahora" lo puede cualquiera que vea la máquina.
+const puedeControlar = () => S.rol === 'admin' || S.rol === 'demo' || S.rol === 'tecnico';
 
 // ======================= arranque =======================
 activarTooltips(document.body);
@@ -44,6 +47,8 @@ async function iniciarDemo() {
   d.devoluciones.forEach(v => S.devoluciones.set(v.id, v));
   d.tramos.forEach(v => S.tramos.set(v.id, v));
   d.cierres.forEach(v => S.cierres.set(v.id, v));
+  (d.eventos || []).forEach(v => S.eventos.set(v.id, v));
+  (d.comandos || []).forEach(v => S.comandos.set(v.id, v));
   S.ultimaAct = ahora();
   $('#demo-banda').hidden = false;
   mostrarPanel();
@@ -175,20 +180,23 @@ function suscribirPeriodo() {
   if (DEMO) return;
   const { collection, query, where, onSnapshot } = fb.fs;
   const { desde, hasta } = rangoCarga();
-  S.ventas.clear(); S.devoluciones.clear(); S.tramos.clear(); S.cierres.clear();
+  S.ventas.clear(); S.devoluciones.clear(); S.tramos.clear(); S.cierres.clear(); S.eventos.clear(); S.comandos.clear();
   const ids = misMaquinas();
   const grupos = ids ? ids.map(id => [where('maquina_id', '==', id)]) : [[]];
-  const escuchar = (col, campo, a, b, destino) => grupos.forEach(g => {
+  // eventos y comandos solo existen en las máquinas de hielo (id HIELO-<MCN>): a un cliente se le consultan solo esas
+  const escuchar = (col, campo, a, b, destino, { soloHielo = false } = {}) => (soloHielo && ids ? ids.filter(id => id.startsWith('HIELO-')).map(id => [where('maquina_id', '==', id)]) : grupos).forEach(g => {
     const q = query(collection(fb.db, col), ...g, where(campo, '>=', a), ...(b != null ? [where(campo, '<', b)] : []));
     subsPeriodo.push(onSnapshot(q, { includeMetadataChanges: true }, snap => {
       snap.docChanges().forEach(ch => { if (ch.type === 'removed') destino.delete(ch.doc.id); else destino.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
       marcarSnapshot(snap);
-    }, e => { console.warn(col, e.code, e.message); avisar('No se pudo leer ' + col + ' (' + e.code + ').'); }));
+    }, e => { console.warn(col, e.code, e.message); if (!soloHielo) avisar('No se pudo leer ' + col + ' (' + e.code + ').'); }));
   });
   escuchar('vending_ventas', 'fecha_ms', desde, hasta, S.ventas);
   escuchar('vending_devoluciones', 'ms', desde, hasta, S.devoluciones);
   escuchar('vending_conexion', 'desde_ms', desde - 30 * C.DIA, null, S.tramos);
   escuchar('vending_cierres', 'ms', desde - 120 * C.DIA, null, S.cierres);   // incluye el cierre anterior para el formulario
+  escuchar('vending_eventos', 'ms', desde, null, S.eventos, { soloHielo: true });
+  escuchar('vending_comandos', 'ms', ahora() - 7 * C.DIA, null, S.comandos, { soloHielo: true });
 }
 
 // Temperatura máxima diaria de la sede (Open-Meteo, sin clave) para cruzar con las ventas.
@@ -231,18 +239,31 @@ async function guardarCierre(datos) {
   const { collection, addDoc } = fb.fs;
   await addDoc(collection(fb.db, 'vending_cierres'), { ...datos, quien: S.email, uid: S.uid, cargado_ms: ahora() });
 }
+// El comando queda en vending_comandos como "pendiente"; el servidor polair-hielo lo envía a la máquina y anota el resultado.
+async function enviarComando(maquina_id, datos) {
+  if (DEMO) return avisar('En la demo no se envían comandos a ninguna máquina.');
+  const { collection, addDoc } = fb.fs;
+  await addDoc(collection(fb.db, 'vending_comandos'), { maquina_id, ...datos, quien: S.email, uid: S.uid, ms: ahora(), estado: 'pendiente' });
+  if (S.rol === 'admin') auditar('comando_hielo', { maquina_id, ...datos }).catch(() => {});
+  avisar(datos.accion === 'actualizar' ? 'Pedido enviado: los datos se actualizan en unos segundos.' : 'Comando enviado. El resultado aparece en «Últimos comandos».');
+}
 
 // ======================= estado derivado =======================
 function periodoActual() { return C.periodo(S.periodo, ahora(), S.desdeTxt, S.hastaTxt); }
 function filtros() { return { ...S.f, maquina: S.elegida || '' }; }
-function ventasFiltradas() { const f = filtros(); return [...S.ventas.values()].filter(v => C.pasaFiltros(v, f, S.maquinas)); }
+// Máquina con MCN (PukuiCloud) y cobro por Mercado Pago: para la máquina el QR entra como monedas.
+// Cada cobro aprobado se empareja con una venta en monedas del mismo importe y se cuenta una sola vez.
+let cacheVentas = null;
+function todasVentas() { return cacheVentas ??= C.consolidarMaquinas([...S.ventas.values()], ahora()).ventas; }
+function ventaPorId(id) { return todasVentas().find(v => v.id === id) || S.ventas.get(id); }
+function ventasFiltradas() { const f = filtros(); return todasVentas().filter(v => C.pasaFiltros(v, f, S.maquinas)); }
 function enSeleccion(maqId) {
   if (S.elegida && maqId !== S.elegida) return false;
   if (!S.elegida && S.f.sede && (S.maquinas[maqId]?.sede || 'Sin sede') !== S.f.sede) return false;
   return true;
 }
 function devFiltradas() {
-  const vend = new Map([...S.ventas.values()].map(v => [v.venta_id + '|' + v.maquina_id, v]));
+  const vend = new Map(todasVentas().map(v => [v.venta_id + '|' + v.maquina_id, v]));
   return [...S.devoluciones.values()].filter(d => {
     if (!enSeleccion(d.maquina_id)) return false;
     const v = vend.get(d.venta_id + '|' + d.maquina_id);
@@ -266,7 +287,7 @@ function avisar(t) { const a = $('#aviso'); a.textContent = t; a.hidden = false;
 
 function render() {
   if (!S.rol) return;
-  S.detalles.clear();
+  S.detalles.clear(); cacheVentas = null;
   renderConexion();
   const varias = Object.keys(S.maquinas).length > 1 || S.rol === 'admin';
   $('#btn-cambiar').hidden = !varias || S.elegida === null;
@@ -278,9 +299,13 @@ function render() {
   $('#selector').hidden = true; $('#panel').hidden = false;
   $('#nombre-maq').textContent = S.elegida ? 'Panel ' + nombreMaq(S.elegida) : 'Panel · todas las máquinas';
   $('#tab-accesos').hidden = S.rol !== 'admin';
+  const conHielo = maquinasVisibles().some(C.esHielo);
+  $('#tab-estado').hidden = !conHielo; $('#tab-eventos').hidden = !conHielo; $('#tab-costos').hidden = !conHielo || !S.verDinero;
+  if ((S.tab === 'estado' || S.tab === 'eventos') && !conHielo) S.tab = 'inicio';
+  if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
   renderFiltros();
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-  const vistas = { inicio: vInicio, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
+  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
   $('#contenido').innerHTML = (vistas[S.tab] || vInicio)();
 }
 
@@ -305,9 +330,11 @@ function renderFiltros() {
   };
   const maqs = Object.values(S.maquinas);
   opciones('#f-sede', [...new Set(maqs.map(m => m.sede || 'Sin sede'))].sort().map(s => [s, s]), 'Todas las ubicaciones');
-  const prods = new Map(); for (const v of S.ventas.values()) if (!S.elegida || v.maquina_id === S.elegida) prods.set(v.producto_id + '|' + v.producto, v.producto + (v.producto_detalle ? ' · ' + v.producto_detalle.toLowerCase() : ''));
+  const prods = new Map(); for (const v of todasVentas()) if (!S.elegida || v.maquina_id === S.elegida) prods.set(v.producto_id + '|' + v.producto, v.producto + (v.producto_detalle ? ' · ' + v.producto_detalle.toLowerCase() : ''));
   opciones('#f-producto', [...prods].sort((a, b) => a[0].localeCompare(b[0])), 'Todos los productos');
-  opciones('#f-medio', Object.entries(C.MEDIOS), 'Todos los medios');
+  // solo los medios que aparecen en las ventas cargadas de la selección (más el elegido, para no perderlo)
+  const usados = new Set(todasVentas().filter(v => !S.elegida || v.maquina_id === S.elegida).map(v => v.medio));
+  opciones('#f-medio', Object.entries(C.MEDIOS).filter(([k]) => usados.has(k) || k === S.f.medio), 'Todos los medios');
   $('#f-sede').hidden = !!S.elegida || maqs.length < 2;
 }
 
@@ -324,11 +351,15 @@ function chipConexion(m) {
   const c = C.estadoConexion(m, ahora());
   return `<span class="chip c-${c.clave}">${c.clave === 'en_linea' ? '●' : c.clave === 'fuera' ? '○' : '–'} ${esc(c.txt)}</span>`;
 }
-function textoPulsos(v) { return v.estado_entrega === 'no_corresponde' ? '<span class="muted">—</span>' : `<span class="muted">${esc(C.ESTADO_ENTREGA[v.estado_entrega] || 'Sin dato')}</span>`; }
+function textoPulsos(v) {
+  if (v.origen === 'pukuicloud') return `<span class="muted">${v.kg != null ? numFmt.format(v.kg) + ' kg pesados' : 'Sin dato'}</span>`;
+  return v.estado_entrega === 'no_corresponde' ? '<span class="muted">—</span>' : `<span class="muted">${esc(C.ESTADO_ENTREGA[v.estado_entrega] || 'Sin dato')}</span>`;
+}
 function tablaVentas(lista, { max = 50, conMaquina = !S.elegida && Object.keys(S.maquinas).length > 1 } = {}) {
   if (!lista.length) return '<div class="vacio">Sin ventas para mostrar</div>';
   const ord = [...lista].sort((a, b) => b.fecha_ms - a.fecha_ms);
-  return `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Hora</th>${conMaquina ? '<th>Máquina</th>' : ''}<th>Producto</th><th class="num">Importe</th><th>Medio</th><th>Pago</th><th>Pulsos</th></tr></thead><tbody>
+  const hielo = ord.filter(v => v.origen === 'pukuicloud').length, colEntrega = !hielo ? 'Pulsos' : hielo === ord.length ? 'Entrega' : 'Pulsos / entrega';
+  return `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Hora</th>${conMaquina ? '<th>Máquina</th>' : ''}<th>Producto</th><th class="num">Importe</th><th>Medio</th><th>Pago</th><th>${colEntrega}</th></tr></thead><tbody>
   ${ord.slice(0, max).map(v => {
     const noPago = C.pagoSimple(v).clave === 'no';
     return `<tr class="fila${noPago ? ' tenue' : ''}" data-venta="${esc(v.id)}" tabindex="0">
@@ -338,6 +369,54 @@ function tablaVentas(lista, { max = 50, conMaquina = !S.elegida && Object.keys(S
       <td>${esc(C.MEDIOS[v.medio] || 'Sin dato')}</td><td>${chipPago(v)}</td><td>${textoPulsos(v)}</td></tr>`;
   }).join('')}</tbody></table></div>${ord.length > max ? `<div class="muted pie">Mostrando ${max} de ${ord.length}. La exportación incluye todas.</div>` : ''}`;
 }
+// ---------- máquinas de hielo ----------
+const ESTADO_HIELO_VIEJO_MS = 15 * 60000;
+// Resumen del estado que informó la máquina: "Funcionando" o lo que le pasa, sin marcas de urgencia.
+function resumenHielo(m) {
+  const h = m.hielo;
+  if (!h || !h.estado_valido) return { clave: 'sin', txt: 'Estado sin leer todavía', partes: [] };
+  const fallas = (h.alertas || []).filter(a => a.tipo === 'falla'), avisos = (h.alertas || []).filter(a => a.tipo !== 'falla');
+  const viejo = ahora() - (h.estado_ms || 0) > ESTADO_HIELO_VIEJO_MS;
+  const partes = [...fallas, ...avisos].map(a => a.label);
+  return { clave: fallas.length ? 'falla' : avisos.length ? 'aviso' : 'ok', txt: partes.length ? partes.join(' · ') : 'Funcionando', partes, viejo };
+}
+function chipHielo(m) {
+  const r = resumenHielo(m);
+  return `<span class="chip h-${r.clave}">${esc(r.txt)}</span>${r.viejo ? ` <span class="muted">(leído el ${C.fechaHoraTxt(m.hielo.estado_ms)})</span>` : ''}`;
+}
+const CONFIG_HIELO = { p1: 'Fecha del sistema', p2: 'Hora del sistema', p3: 'Encendido del cartel', p4: 'Apagado del cartel', p5: 'Bolsas cargadas',
+  p8: 'Retardo de caída de bolsa (s)', p9: 'Tiempo de sellado (s)', p11: 'Valor del pulso de moneda', p12: 'Valor del pulso de billete',
+  p13: 'Descuento previo de tarjeta IC', p14: 'Valor del vuelto', p15: 'Canal / cantidad de hielo', p16: 'Precio / peso (AD)' };
+// Mismo orden que la pantalla "Remote Control" de la app de la máquina (rojo = apagar y bloquear).
+const CONTROLES_HIELO = [
+  { dato: '1', txt: 'Encender' }, { dato: '2', txt: 'Apagar', pregunta: true, rojo: true },
+  { dato: '3', txt: 'Reiniciar el sistema de venta', pregunta: true }, { dato: '4', txt: 'Bloquear la máquina', pregunta: true, rojo: true },
+  { dato: '5', txt: 'Desbloquear la máquina' }, { dato: '6', txt: 'Reiniciar la fabricación de hielo', pregunta: true },
+  { dato: '7', txt: 'Abrir la puerta de carga de hielo', pregunta: true },
+];
+// Mismo orden que la pantalla "Device Status" de la app. Cada dígito: [texto si 1, clase si 1, texto si 0, clase si 0].
+const SI = ['Sí', 'on', 'No', 'off'], FALLA = ['Falla', 'alarma', 'Normal', 'off'], AVISO = ['Sí', 'aviso', 'No', 'off'];
+const ESTADO_APP_HIELO = [
+  ['S1', 'Encendida', ['Encendida', 'on', 'Apagada', 'alarma']], ['S2', 'Venta detenida', ['Detenida', 'aviso', 'No', 'off']],
+  ['S3', 'En uso (vendiendo)', SI], ['S4', 'Fabricando hielo', SI], ['S5', 'Depósito de hielo lleno', SI],
+  ['S6', 'Falta hielo', AVISO], ['S7', 'Falta bolsa o error de bolsa', AVISO], ['S8', 'Presión de empaque', FALLA],
+  ['S9', 'Error de fabricación de hielo', FALLA], ['S10', 'Demora en la carga de agua', FALLA], ['S11', 'Error de nivel de agua', FALLA],
+  ['S12', 'Error de alta presión', FALLA], ['S13', 'Error de baja presión', FALLA], ['S14', 'Bloqueo', ['Bloqueada', 'aviso', 'Desbloqueada', 'off']],
+  ['S15', 'Rociado', SI], ['S16', 'Puerta', ['Cerrada', 'off', 'Abierta', 'aviso']], ['S17', 'Balanza', FALLA],
+];
+// Mismo orden que la pantalla "Function Settings" de la app.
+function filasAjustesHielo(c) {
+  const c1 = (c.canales || [])[0] || {};
+  return [['Encendido de la luz', c.luz_on], ['Apagado de la luz', c.luz_off], ['Pulso de moneda', c.pulso_moneda], ['Pulso de billete', c.pulso_billete],
+    ['Descuento previo tarjeta IC', c.tarjeta_ic], ['Valor del vuelto', c.vuelto], ['Retardo de caída de bolsa', c.retardo_bolsa], ['Tiempo de sellado', c.sellado],
+    ['Canal / cantidad (kg)', c1.canal != null ? c1.canal + '/' + c1.cantidad : null], ['Precio / peso (AD)', c1.canal != null ? c1.precio + '/' + c1.peso_ad : null],
+    ['Cantidad de bolsas', c.bolsas]];
+}
+const ESTADO_COMANDO = { pendiente: 'Esperando al servidor', enviando: 'Enviado a la máquina', ok: 'Confirmado por la máquina', error: 'La máquina respondió con error',
+  sin_respuesta: 'La máquina no confirmó', vencido: 'No se envió (llegó tarde)', rechazado: 'Rechazado por el servidor' };
+const textoComando = c => c.accion === 'control' ? (CONTROLES_HIELO.find(x => x.dato === c.dato)?.txt || 'Control ' + c.dato)
+  : c.accion === 'remoto' ? 'Entregar hielo sin cobro (canal ' + c.canal + ')' : c.accion === 'actualizar' ? 'Actualizar los datos' : c.accion;
+
 function tarjeta(titulo, cuerpo, { ayuda = '', ancha = false, extra = '' } = {}) {
   return `<section class="card${ancha ? ' ancha' : ''}"><div class="card-h"><h2>${esc(titulo)}</h2>${extra}</div>${ayuda ? `<p class="ayuda">${ayuda}</p>` : ''}${cuerpo}</section>`;
 }
@@ -347,15 +426,15 @@ function vSelector() {
   const t0 = ahora(), hoy = C.periodo('hoy', t0);
   const maqs = Object.values(S.maquinas).sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id));
   const tarjetaMaq = m => {
-    const vs = [...S.ventas.values()].filter(v => v.maquina_id === m.id);
+    const vs = todasVentas().filter(v => v.maquina_id === m.id);
     const tot = C.totales(vs, [], hoy.desde, hoy.hasta, t0);
     return `<div class="sel-item"><button class="sel-maq" data-elegir="${esc(m.id)}">
       <span class="sel-n">Panel ${esc(m.nombre || m.id)}</span>
       <span class="muted">${esc(m.modelo || '')}</span>
       <span>Ubicación: <b>${esc(m.sede || 'Sin cargar')}</b></span><span>Cliente: <b>${esc(m.cliente || 'Sin cargar')}</b></span>
-      ${chipConexion(m)}
+      ${chipConexion(m)}${C.esHielo(m) ? `<span>${chipHielo(m)}</span>` : ''}
       <span>Hoy: <b>${pesos(tot.bruto)}</b> en ${tot.ventas} ventas</span>
-      ${m.programa ? `<span class="muted">${esc(m.programa)} ${esc(verTxt(m.version) || 's/d')}</span>` : ''}</button>
+      ${m.programa ? `<span class="muted">${esc(m.programa)} ${esc(verTxt(m.version) || (C.esHielo(m) ? '' : 's/d'))}</span>` : ''}</button>
       ${S.rol === 'admin' ? `<button class="btn btn-renombrar" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button>` : ''}</div>`;
   };
   return `<h2>Elegí la máquina</h2>
@@ -364,7 +443,7 @@ function vSelector() {
     ${S.rol === 'admin' ? `<div class="sel-acc"><button class="btn primario" data-ir-accesos>Accesos: quién puede entrar</button> <span class="muted">Dale acceso a otras personas con su email y elegí qué máquinas ven.</span></div>` : ''}
     ${S.rol === 'admin' ? `<div class="sel-prueba"><h3>Panel de prueba</h3>
       <a class="sel-maq sel-demo" href="./?demo" target="_blank" rel="noopener"><span class="sel-n">Panel de prueba</span>
-        <span class="muted">Dos máquinas con datos de muestra, para mostrar a interesados. No mezcla nada con las ventas reales.</span>
+        <span class="muted">Dos vending y una máquina de hielo en bolsa con datos de muestra, para mostrar a interesados. No mezcla nada con las ventas reales.</span>
         <span class="chip prueba">Datos de muestra</span></a></div>` : ''}`;
 }
 
@@ -373,16 +452,23 @@ function vInicio() {
   const r = periodoActual(), t0 = ahora();
   const vs = ventasFiltradas(), devs = devFiltradas(), cs = cierresFiltrados();
   const a = C.totales(vs, devs, r.desde, r.hasta, t0), b = C.totales(vs, devs, r.prevDesde, r.prevHasta, t0);
-  const efA = C.efectivoEn(cs, [...S.ventas.values()], r.desde, r.hasta), efB = C.efectivoEn(cs, [...S.ventas.values()], r.prevDesde, r.prevHasta);
+  const efA = C.efectivoEn(cs, todasVentas(), r.desde, r.hasta), efB = C.efectivoEn(cs, todasVentas(), r.prevDesde, r.prevHasta);
   const factA = a.bruto + efA.total, factB = b.bruto + efB.total;
   const maqs = maquinasVisibles();
   const disp = dispGlobal(maqs, r.desde, r.hasta), dispPrev = dispGlobal(maqs, r.prevDesde, r.prevHasta);
+  // las máquinas de hielo registran cada venta (también la de monedas y billetes) y pesan los kilos
+  const hielos = maqs.filter(C.esHielo).length, soloHielo = hielos > 0 && hielos === maqs.length;
+  const brutoHielo = a.lista.filter(v => v.origen === 'pukuicloud').reduce((s, v) => s + v.monto, 0);
+  const conQR = a.lista.some(v => v.consolidada || v.sin_registro_maquina);
+  const notaFact = soloHielo ? (conQR ? 'QR de Mercado Pago ' + pesos(a.lista.filter(v => v.origen !== 'pukuicloud').reduce((s, v) => s + v.monto, 0)) + ' · el resto, monedas, billetes y tarjeta' : 'Monedas, billetes y tarjeta, registrados por la máquina')
+    : efA.total ? 'Electrónico ' + pesos(a.bruto - brutoHielo) + ' · efectivo ' + pesos(efA.total) + (brutoHielo ? ' · máquinas de hielo ' + pesos(brutoHielo) : '')
+    : 'Cobros electrónicos' + (cs.length ? '' : ' · sin cierres de efectivo') + (brutoHielo ? ' · máquinas de hielo ' + pesos(brutoHielo) : '');
   let h = `<div class="kpis">
-    ${kpi('Facturación', pesos(factA), factA, factB, det('Ventas cobradas', a.lista), efA.total ? 'Electrónico ' + pesos(a.bruto) + ' · efectivo ' + pesos(efA.total) : 'Cobros electrónicos' + (cs.length ? '' : ' · sin cierres de efectivo'))}
-    ${kpi('Ventas cobradas', numFmt.format(a.ventas), a.ventas, b.ventas, det('Ventas cobradas', a.lista), 'Electrónicas')}
+    ${kpi('Facturación', pesos(factA), factA, factB, det('Ventas cobradas', a.lista), notaFact)}
+    ${kpi('Ventas cobradas', numFmt.format(a.ventas), a.ventas, b.ventas, det('Ventas cobradas', a.lista), soloHielo ? 'Todas las formas de pago' : 'Electrónicas' + (hielos ? ' y de las máquinas de hielo' : ''))}
     ${kpi('Ticket promedio', pesos(a.ticket), a.ticket, b.ticket, det('Ventas cobradas (ticket)', a.lista))}
-    ${kpi('Kilos vendidos', numFmt.format(a.kg) + ' kg', a.kg, b.kg, det('Kilos vendidos según catálogo', a.lista), 'Según catálogo')}
-    ${kpi('Bolsas previstas', numFmt.format(a.bolsas), a.bolsas, b.bolsas, det('Ventas en bolsa', a.lista.filter(v => v.bolsas > 0)), 'Una por venta de 2 y 4 kg')}
+    ${kpi('Kilos vendidos', numFmt.format(a.kg) + ' kg', a.kg, b.kg, det('Kilos vendidos', a.lista), soloHielo ? 'Pesados por la máquina' : hielos ? 'Según catálogo o pesados' : 'Según catálogo')}
+    ${kpi('Bolsas' + (soloHielo ? '' : ' previstas'), numFmt.format(a.bolsas), a.bolsas, b.bolsas, det('Ventas en bolsa', a.lista.filter(v => v.bolsas > 0)), soloHielo ? 'Una por venta en bolsa' : 'Una por venta de 2 y 4 kg')}
     ${kpi('Disponibilidad', disp ? pctFmt.format(disp.pct) : 'Sin datos', disp?.pct ?? 0, dispPrev ? dispPrev.pct : undefined, null, disp ? 'Sin conexión ' + C.duracionTxt(disp.fueraMs) : 'Sin datos de conexión')}
   </div>`;
   const rt = C.ritmo(vs, r, t0);
@@ -391,17 +477,19 @@ function vInicio() {
       <div><span class="ritmo-n">${rt.ultima ? 'hace ' + C.duracionTxt(rt.haceMs) : '—'}</span><span class="muted">${rt.ultima ? 'Última venta: ' + esc(rt.ultima.producto) + ' · ' + pesos(rt.ultima.monto) + ' · ' + C.fechaHoraTxt(rt.ultima.fecha_ms) : 'Sin ventas en el período'}</span></div>
       <div><span class="ritmo-n">${rt.cadaMs ? 'cada ' + C.duracionTxt(rt.cadaMs) : '—'}</span><span class="muted">Una venta en promedio, contando de 7 a 24 h</span></div>
       <div><span class="ritmo-n">${pesos(r30.porDia)}</span><span class="muted">Promedio por día en los últimos 30 días (${numFmt.format(r30.ventasPorDia)} ventas por día)</span></div>
-      <div><span class="ritmo-n">${pesos(r30.porDia * 30)}</span><span class="muted">Al mes, a ese ritmo (electrónico)</span></div>
-    </div>`, { ayuda: 'Ritmo de las ventas cobradas por Mercado Pago. El efectivo se suma con los cierres de monedero y billetero.' });
+      <div><span class="ritmo-n">${pesos(r30.porDia * 30)}</span><span class="muted">Al mes, a ese ritmo${soloHielo ? '' : ' (electrónico)'}</span></div>
+    </div>`, { ayuda: soloHielo ? 'Ritmo de las ventas que registró la máquina (monedas, billetes y tarjeta)' + (conQR ? ' y de los cobros por QR de Mercado Pago. Cada QR la máquina lo anota como monedas: se cuenta una sola vez.' : '.') : 'Ritmo de las ventas cobradas por Mercado Pago' + (hielos ? ' y de las que registran las máquinas de hielo' : '') + '. El efectivo de las vending se suma con los cierres de monedero y billetero.' });
   if (maqs.length > 1 || !S.elegida) h += tarjeta('Máquinas', maqs.length ? `<div class="maq-lista">${maqs.map(m => {
-    const ult = [...S.ventas.values()].filter(v => v.maquina_id === m.id && C.esComercial(v)).sort((x, y) => y.fecha_ms - x.fecha_ms)[0];
-    const tot = C.totales([...S.ventas.values()].filter(v => v.maquina_id === m.id), [], r.desde, r.hasta, t0);
-    return `<button class="maq-f" data-elegir="${esc(m.id)}"><b>${esc(m.nombre || m.id)}</b>${chipConexion(m)}<span>${pesos(tot.bruto)} en ${tot.ventas} ventas</span><span class="muted">Última venta: ${ult ? C.fechaHoraTxt(ult.fecha_ms) : 'sin ventas recientes'}</span></button>`;
+    const ult = todasVentas().filter(v => v.maquina_id === m.id && C.esComercial(v)).sort((x, y) => y.fecha_ms - x.fecha_ms)[0];
+    const tot = C.totales(todasVentas().filter(v => v.maquina_id === m.id), [], r.desde, r.hasta, t0);
+    return `<button class="maq-f" data-elegir="${esc(m.id)}"><b>${esc(m.nombre || m.id)}</b>${chipConexion(m)}${C.esHielo(m) ? chipHielo(m) : ''}<span>${pesos(tot.bruto)} en ${tot.ventas} ventas</span><span class="muted">Última venta: ${ult ? C.fechaHoraTxt(ult.fecha_ms) : 'sin ventas recientes'}</span></button>`;
   }).join('')}</div>` : '<div class="vacio">Todavía no hay máquinas cargadas</div>');
-  else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `${chipConexion(m)}<dl class="dl">${m.modelo ? `<dt>Cobro</dt><dd>${esc(m.modelo)}</dd>` : ''}<dt>Programa</dt><dd>${esc(m.programa || 'Sin dato')} ${esc(verTxt(m.version))}${m.version_fecha ? ' · ' + esc(m.version_fecha) : ''}</dd><dt>Último contacto</dt><dd>${m.tec?.ultimo_contacto_ms ? C.fechaHoraTxt(m.tec.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd></dl>`); }
+  else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `${chipConexion(m)}<dl class="dl">${C.esHielo(m) ? `<dt>Estado</dt><dd>${chipHielo(m)} <button class="btn-link" data-tab="estado">Ver estado y control</button></dd>` : ''}${m.modelo ? `<dt>Cobro</dt><dd>${esc(m.modelo)}</dd>` : ''}<dt>Programa</dt><dd>${esc(m.programa || 'Sin dato')} ${esc(verTxt(m.version))}${m.version_fecha ? ' · ' + esc(m.version_fecha) : ''}</dd><dt>Último contacto</dt><dd>${m.tec?.ultimo_contacto_ms ? C.fechaHoraTxt(m.tec.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd></dl>`); }
   h += '</div>';
   const enPeriodo = vs.filter(v => !v.prueba && C.enRango(v.fecha_ms, r.desde, r.hasta));
-  h += tarjeta('Ventas en vivo', tablaVentas(enPeriodo, { max: 30 }), { ancha: true, ayuda: 'Se actualiza sola cuando el servidor confirma un pago. Tocá una fila para ver los pasos del pago y de los pulsos.' });
+  h += tarjeta('Ventas en vivo', tablaVentas(enPeriodo, { max: 30 }), { ancha: true, ayuda: soloHielo
+    ? 'Se actualiza sola: el servidor trae las ventas que registró la máquina cada 10 minutos. Tocá una fila para ver el detalle.'
+    : 'Se actualiza sola cuando el servidor confirma un pago. Tocá una fila para ver los pasos del pago y de los pulsos.' });
   return h;
 }
 function dispGlobal(maqs, a, b) {
@@ -409,6 +497,211 @@ function dispGlobal(maqs, a, b) {
   if (!xs.length) return null;
   const obs = xs.reduce((s, x) => s + x.observadoMs, 0), fuera = xs.reduce((s, x) => s + x.fueraMs, 0);
   return { pct: obs ? 1 - fuera / obs : 1, fueraMs: fuera };
+}
+
+// ---------- ESTADO (máquinas de hielo) ----------
+function vEstado() {
+  const r = periodoActual();
+  const maqs = maquinasVisibles().filter(C.esHielo);
+  let h = '<div class="grid">';
+  const filaApp = (etq, val, clase = '', color = 'verde') => `<div class="app-fila ${color}"><span class="et">${etq}</span><span class="val ${clase}">${val}</span></div>`;
+  for (const m of maqs) {
+    const hl = m.hielo || {}, res = resumenHielo(m), t = m.tec || {}, val = hl.valores || {};
+    const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
+    // cabecera: conexión, resumen y actualizar
+    h += tarjeta(m.nombre || m.id, `<p>${chipConexion(m)} ${chipHielo(m)}</p>
+      <dl class="dl ficha"><dt>Estado leído</dt><dd>${hl.estado_ms ? C.fechaHoraTxt(hl.estado_ms, true) : 'Todavía no'}</dd>
+        <dt>Último contacto</dt><dd>${t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd></dl>
+      <button class="btn" data-actualizar="${esc(m.id)}">↻ Actualizar ahora</button>`,
+      { ancha: true, ayuda: res.clave === 'sin' ? 'El servidor todavía no recibió el estado de esta máquina. Aparece solo cuando la máquina responde.' : '' });
+    // 1) Estado del equipo (como "Device Status")
+    const filasEstado = ESTADO_APP_HIELO.map(([k, etq, [t1, c1, t0, c0]]) => {
+      const v = val[k];
+      return v == null ? filaApp(esc(etq), 'Sin dato', 'off') : filaApp(esc(etq), v ? t1 : t0, v ? c1 : c0);
+    }).join('') + filaApp('Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', 'num');
+    h += tarjeta('Estado del equipo' + titulo, `<div class="app-filas">${filasEstado}</div>`,
+      { ayuda: 'Lo mismo que muestra la app de la máquina en «Device Status». Verde: activo · rojo: falla · ámbar: aviso.' });
+    // 2) Control remoto (como "Remote Control")
+    let ctrl;
+    if (puedeControlar()) {
+      const filaCmd = c => `<div class="app-fila verde"><span class="et">${esc(c.txt)}</span><button class="val btn-app${c.rojo ? ' rojo' : ''}" data-comando="${c.dato}" data-maq="${esc(m.id)}">${c.rojo ? '■' : '▶'}</button></div>`;
+      const remoto = S.rol === 'admin' || S.rol === 'demo' ? `<div class="app-fila verde remoto"><span class="et">Hielo remoto (sin cobro)</span>
+        <span class="val par"><label>Canal <input type="number" id="canal-${esc(m.id)}" min="1" max="12" value="1"></label><button class="btn-app" data-remoto="${esc(m.id)}">▶</button></span></div>` : '';
+      ctrl = `<div class="app-filas">${CONTROLES_HIELO.filter(c => c.dato !== '7').map(filaCmd).join('')}${remoto}${filaCmd(CONTROLES_HIELO.find(c => c.dato === '7'))}</div>
+        <p class="ayuda">Cada orden la envía el servidor a la máquina y queda registrada con tu usuario. Las que pueden cortar la venta piden confirmación.</p>`;
+    } else ctrl = '<p class="ayuda">Los comandos a la máquina los envía Polair o el técnico. Podés pedir que se actualicen los datos con «Actualizar ahora».</p>';
+    const cmds = [...S.comandos.values()].filter(c => c.maquina_id === m.id).sort((a, b) => b.ms - a.ms).slice(0, 8);
+    if (cmds.length) ctrl += `<h3>Últimos comandos</h3><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Orden</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c =>
+      `<tr><td>${C.fechaHoraTxt(c.ms, true)}</td><td>${esc(textoComando(c))}</td><td>${esc(c.quien || '')}</td><td><span class="chip cmd-${esc(c.estado)}">${esc(ESTADO_COMANDO[c.estado] || c.estado)}</span>${c.detalle ? `<br><span class="muted">${esc(c.detalle)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+    h += tarjeta('Control remoto' + titulo, ctrl);
+    // 3) Ajustes de funcionamiento (como "Function Settings")
+    const cf = hl.config || {};
+    let aj;
+    if (cf.formato === 'ice') {
+      const canales = (cf.canales || []).filter(c => c.peso_ad || Number(c.precio) || Number(c.cantidad));
+      aj = `<div class="app-filas">${filasAjustesHielo(cf).map(([etq, v]) => filaApp(esc(etq), v == null || v === '' ? 'Sin dato' : esc(String(v)), 'dato', 'azul')).join('')}</div>
+        ${canales.length ? `<details class="canales"><summary>Ver los ${canales.length} canales con precio</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Canal</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>${canales.map(c =>
+          `<tr><td>${c.canal}</td><td class="num">${esc(c.cantidad)}</td><td class="num">${esc(c.precio)}</td><td class="num">${c.peso_ad}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+        <p class="ayuda">Leídos el ${C.fechaHoraTxt(hl.config_ms)}${cf.reloj ? ' · reloj de la máquina: ' + esc(cf.reloj) : ''}. Por ahora se cambian desde la app de la máquina («Sync to device»).</p>`;
+    } else if (Object.keys(cf).length) {
+      aj = `<div class="app-filas">${Object.entries(cf).sort((a, b) => +a[0].slice(1) - +b[0].slice(1)).map(([k, v]) => filaApp(esc(CONFIG_HIELO[k] || k), esc(String(v)), 'dato', 'azul')).join('')}</div>`;
+    } else aj = '<div class="vacio">Todavía no se leyeron los ajustes de la máquina</div>';
+    h += tarjeta('Ajustes de funcionamiento' + titulo, aj, { ayuda: 'Lo mismo que muestra la app de la máquina en «Function Settings».' });
+  }
+  h += `<p class="muted" style="grid-column:1/-1">El historial de la máquina y los tiempos de marcha y parada están en la pestaña <button class="btn-link" data-tab="eventos">Eventos</button>.</p>`;
+  return h + '</div>';
+}
+
+// ---------- COSTOS (máquinas de hielo): electricidad (marcha y stand by) + bolsas → costo del hielo y ganancia real ----------
+function vCostos() {
+  const r = periodoActual(), t0 = ahora();
+  const maqs = maquinasVisibles().filter(C.esHielo);
+  const kw = x => x == null ? 'Sin dato' : x.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' kW';
+  const kwhTxt = x => x == null ? 'Sin dato' : numFmt.format(Math.round(x * 10) / 10) + ' kWh';
+  const hTxt = x => numFmt.format(Math.round(x * 10) / 10) + ' h';
+  const FUENTE = { medido: 'calculado con el medidor', manual: 'cargado a mano' };
+  const editable = S.rol === 'admin' || S.rol === 'demo';
+  let h = '<div class="grid">';
+  for (const m of maqs) {
+    const evs = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+    const vs = todasVentas().filter(v => v.maquina_id === m.id);
+    const c = C.costosHielo(m, vs, evs, r.desde, r.hasta, t0), mod = c.modelo, cf = m.costos || {};
+    const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
+    const boton = editable ? `<button class="btn" data-costos="${esc(m.id)}">Cargar lecturas y precios</button>` : '';
+    const faltan = [!c.precio && 'el precio del kWh', c.bolsaPrecio == null && 'el costo de la bolsa', c.kwh == null && 'el consumo de la máquina (lecturas del medidor)'].filter(Boolean);
+    const avisos = [faltan.length ? 'Falta cargar ' + faltan.join(', ').replace(/, ([^,]*)$/, ' y $1') + '.' : '',
+      c.horas.sinDato > 0.05 ? `${hTxt(c.horas.sinDato)} del período sin eventos de la máquina: esas horas no se cuentan en la electricidad.` : ''].filter(Boolean);
+    // 1) resultado
+    const caja = (cls, et, val, sub) => `<div class="prod-kpi ${cls}"><span>${et}</span><b>${val}</b><span>${sub}</span></div>`;
+    h += tarjeta('Costo del hielo y ganancia real' + titulo, `
+      ${avisos.map(a => `<p class="aviso-c">${esc(a)}</p>`).join('')}
+      <div class="prod-kpis">
+        ${caja('ciclo', 'Ingreso', pesos(c.ingreso), `${c.ventas} ventas · ${numFmt.format(Math.round(c.kg))} kg${c.comision || c.devuelto ? ' · descontadas comisiones y devoluciones' : ''}`)}
+        ${caja('lleno', 'Electricidad', c.costoElec != null ? pesos(c.costoElec) : 'Sin dato', `${kwhTxt(c.kwh)}${c.precio ? ' a ' + pesos(c.precio) + '/kWh' : ''}`)}
+        ${caja('lleno', 'Bolsas', c.costoBolsas != null ? pesos(c.costoBolsas) : 'Sin dato', `${numFmt.format(c.bolsas)} bolsas${c.bolsaPrecio != null ? ' a ' + pesos(c.bolsaPrecio) : ''}`)}
+        ${caja('falla', 'Costo total', pesos(c.costo), c.completo ? 'electricidad + bolsas' : 'incompleto: faltan datos')}
+        ${caja('marcha', 'Ganancia real', pesos(c.ganancia), c.margen != null ? pctFmt.format(c.margen) + ' del ingreso' : '—')}
+      </div>
+      ${c.porKg ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Por kilo vendido</th><th class="num">$ / kg</th></tr></thead><tbody>
+        <tr><td>Precio cobrado</td><td class="num">${pesos(c.porKg.precio)}</td></tr>
+        <tr><td>Electricidad</td><td class="num">${c.porKg.elec != null ? pesos(c.porKg.elec) : 'Sin dato'}</td></tr>
+        <tr><td>Costo total</td><td class="num">${pesos(c.porKg.costo)}</td></tr>
+        <tr><td><b>Ganancia</b></td><td class="num"><b>${pesos(c.porKg.ganancia)}</b></td></tr></tbody></table></div>` : ''}
+      ${boton}`, { ancha: true, extra: '',
+      ayuda: 'Ingreso = lo cobrado menos comisiones de Mercado Pago y devoluciones. Electricidad = horas en marcha × consumo en marcha + horas paradas × consumo en stand by, por el precio del kWh. Bolsas = bolsas vendidas × costo de la bolsa.' });
+    // 2) modelo de consumo
+    const tablaT = mod.tramos.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th class="num">kWh medidos</th><th class="num">Marcha</th><th class="num">Parada</th><th class="num">kWh del modelo</th><th>Nota</th></tr></thead><tbody>${mod.tramos.map(t => {
+      const est = mod.kwMarcha != null ? mod.kwMarcha * t.hMarcha + (mod.kwStandby ?? 0) * t.hParada : null;
+      return `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${C.fechaHoraTxt(t.hasta)}</td><td class="num">${numFmt.format(Math.round(t.kwh * 10) / 10)}</td><td class="num">${hTxt(t.hMarcha)}</td><td class="num">${hTxt(t.hParada)}</td>
+        <td class="num">${est != null && t.valido ? numFmt.format(Math.round(est * 10) / 10) : '—'}</td><td>${esc(t.motivo || '')}</td></tr>`; }).join('')}</tbody></table></div>`
+      : '<div class="vacio">Todavía no hay dos lecturas del medidor</div>';
+    h += tarjeta('Consumo eléctrico de la máquina' + titulo, `
+      ${mod.aviso ? `<p class="aviso-c">${esc(mod.aviso)}</p>` : ''}
+      <div class="app-filas">
+        <div class="app-fila azul"><span class="et">En producción (fabricando)</span><span class="val dato">${kw(mod.kwMarcha)}${mod.fuente.marcha ? ' · ' + FUENTE[mod.fuente.marcha] : ''}</span></div>
+        <div class="app-fila azul"><span class="et">En stand by (parada)</span><span class="val dato">${kw(mod.kwStandby)}${mod.fuente.standby ? ' · ' + FUENTE[mod.fuente.standby] : ''}</span></div>
+        <div class="app-fila azul"><span class="et">Precio del kWh</span><span class="val dato">${c.precio ? pesos(c.precio) : 'Sin dato'}</span></div>
+        <div class="app-fila azul"><span class="et">Costo de la bolsa</span><span class="val dato">${c.bolsaPrecio != null ? pesos(c.bolsaPrecio) : 'Sin dato'}</span></div>
+      </div>
+      <h3>Lecturas del medidor</h3>${tablaT}${boton}`, { ancha: true,
+      ayuda: 'Con dos lecturas del medidor y las horas en marcha y paradas que anotó la máquina entre medio se calcula el consumo. Con un solo tramo hace falta el consumo en stand by; con dos o más tramos en momentos distintos (uno con mucha fabricación y otro con el depósito lleno) se calculan los dos.' });
+    // 3) por día
+    const dias = [];
+    for (let d = C.inicioDia(r.desde); d < Math.min(r.hasta, t0); d += C.DIA) {
+      const x = C.costosHielo(m, vs, evs, d, d + C.DIA, t0);
+      if (x.ventas || x.horas.marcha) dias.push([d, x]);
+    }
+    if (dias.length > 1) h += tarjeta('Día por día' + titulo, `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Día</th><th class="num">Marcha</th><th class="num">kWh</th><th class="num">Electricidad</th><th class="num">Bolsas</th><th class="num">Ingreso</th><th class="num">Ganancia</th></tr></thead><tbody>${dias.reverse().map(([d, x]) =>
+      `<tr><td>${C.fechaTxt(d)}</td><td class="num">${hTxt(x.horas.marcha)}</td><td class="num">${x.kwh != null ? numFmt.format(Math.round(x.kwh)) : '—'}</td><td class="num">${x.costoElec != null ? pesos(x.costoElec) : '—'}</td>
+        <td class="num">${x.costoBolsas != null ? pesos(x.costoBolsas) : x.bolsas}</td><td class="num">${pesos(x.ingreso)}</td><td class="num"><b>${pesos(x.ganancia)}</b></td></tr>`).join('')}</tbody></table></div>`, { ancha: true });
+  }
+  return h + '</div>';
+}
+function formCostos(id) {
+  const m = S.maquinas[id] || {}, c = m.costos || {}, v = k => c[k] ?? '';
+  const ls = (c.lecturas || []).slice().sort((a, b) => b.ms - a.ms);
+  abrirModal(`<h2>Costos · ${esc(m.nombre || id)}</h2>
+    <form id="form-costos" class="form" data-id="${esc(id)}">
+      <label>Precio del kWh ($)<input name="precio_kwh" inputmode="decimal" value="${esc(v('precio_kwh'))}" placeholder="Ej. 180"></label>
+      <label>Costo de una bolsa ($)<input name="costo_bolsa" inputmode="decimal" value="${esc(v('costo_bolsa'))}" placeholder="Ej. 45"></label>
+      <h3 style="grid-column:1/-1">Nueva lectura del medidor</h3>
+      <label>Fecha y hora<input name="l_ms" type="datetime-local" value=""></label>
+      <label>kWh que marca el medidor<input name="l_kwh" inputmode="decimal" placeholder="Ej. 12345,6"></label>
+      <label style="grid-column:1/-1">Nota (opcional)<input name="l_nota" maxlength="120" placeholder="Ej. depósito lleno, máquina parada"></label>
+      ${ls.length ? `<div style="grid-column:1/-1"><h3>Lecturas cargadas</h3>${ls.map(l => `<label class="check"><input type="checkbox" name="borrar" value="${l.ms}"> Borrar ${C.fechaHoraTxt(l.ms)} · ${numFmt.format(l.kwh)} kWh${l.nota ? ' · ' + esc(l.nota) : ''}</label>`).join('')}</div>` : ''}
+      <details style="grid-column:1/-1"><summary>Cargar el consumo a mano (opcional)</summary>
+        <p class="ayuda">Si lo dejás vacío se calcula con las lecturas. Con una sola pareja de lecturas hace falta el de stand by.</p>
+        <label>En producción (kW)<input name="kw_marcha" inputmode="decimal" value="${esc(v('kw_marcha'))}"></label>
+        <label>En stand by (kW)<input name="kw_standby" inputmode="decimal" value="${esc(v('kw_standby'))}"></label>
+      </details>
+      <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
+}
+
+// ---------- EVENTOS (máquinas de hielo): marcha y parada de la producción + historial ----------
+function vEventos() {
+  const r = periodoActual(), t0 = ahora();
+  const maqs = maquinasVisibles().filter(C.esHielo);
+  let h = '<div class="grid">';
+  const hs = ms => {                                     // 3 h 25 min
+    const m = Math.round(ms / 60000);
+    if (m >= 1440) return numFmt.format(Math.round(m / 60)) + ' h';
+    return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+  };
+  const detalleLlenado = p => {
+    const c = p.ciclos, rep = p.reposiciones.length ? ` · ${p.reposiciones.length} reposicion${p.reposiciones.length > 1 ? 'es' : ''} de ${hs(p.reposicionMediaMs)} en promedio` : '';
+    if (!c.length) return 'Sin llenados desde vacío en el período' + rep;
+    if (c.length === 1) return `De ${C.horaTxt(c[0].desde)} a ${C.horaTxt(c[0].hasta)}${c[0].pausa ? ' · incluye ' + hs(c[0].pausa) + ' parada por falla o protección' : ''}${rep}`;
+    const pausa = c.reduce((s, x) => s + x.pausa, 0) / c.length;
+    return `Promedio de ${c.length} llenados${pausa >= 60000 ? ' · incluye ' + hs(pausa) + ' de paradas en promedio' : ''}${rep}`;
+  };
+  for (const m of maqs) {
+    const evsM = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+    const p = C.produccion(evsM, r.desde, r.hasta, t0);
+    const titulo = 'Producción de hielo' + (maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '');
+    if (!p.tramos.length || p.tot.sin_dato === p.tramos.reduce((s, t) => s + t.hasta - t.desde, 0)) {
+      h += tarjeta(titulo, '<div class="vacio">Sin eventos de fabricación de la máquina en el período</div>', { ancha: true });
+      continue;
+    }
+    const conDato = p.tot.marcha + p.tot.lleno + p.tot.falla;
+    const pct = x => conDato ? ' · ' + pctFmt.format(x / conDato) : '';
+    const v = (m.hielo || {}).valores || {};
+    const ahoraTxt = v.S4 == null ? '' : `<p class="sub">Ahora, según el estado de la máquina: <b>${v.S4 ? 'fabricando hielo' : v.S5 ? 'depósito lleno, sin fabricar' : 'sin fabricar'}</b>${(m.hielo || {}).estado_ms ? ' · leído ' + C.fechaHoraTxt(m.hielo.estado_ms) : ''}</p>`;
+    const kpis = `<div class="prod-kpis">
+      <div class="prod-kpi marcha"><span>En marcha</span><b>${hs(p.tot.marcha)}</b><span>${pct(p.tot.marcha).slice(3) || '—'} del tiempo con datos</span></div>
+      <div class="prod-kpi lleno"><span>Parada · depósito lleno</span><b>${hs(p.tot.lleno)}</b><span>${pct(p.tot.lleno).slice(3) || '—'}</span></div>
+      <div class="prod-kpi falla"><span>${esc(C.ESTADO_PRODUCCION.falla)}</span><b>${hs(p.tot.falla)}</b><span>${pct(p.tot.falla).slice(3) || '—'}</span></div>
+      <div class="prod-kpi ciclo"><span>Llenado del depósito desde vacío</span><b>${p.llenadoMedioMs ? hs(p.llenadoMedioMs) : '—'}</b><span>${detalleLlenado(p)}</span></div>
+    </div>`;
+    const dias = C.produccionPorDia(p.tramos, r.desde, Math.min(r.hasta, t0));
+    const filas = dias.map(d => {
+      const segs = d.partes.filter(x => x.estado !== 'sin_dato').map(x => `<s class="${x.estado}" style="left:${(x.ini * 100).toFixed(3)}%;width:${(x.ancho * 100).toFixed(3)}%"
+        title="${esc(C.ESTADO_PRODUCCION[x.estado])} · ${C.horaTxt(x.desde)} a ${x.hasta >= d.dia + C.DIA ? '24:00' : C.horaTxt(x.hasta)} (${hs(x.hasta - x.desde)})${x.motivo ? ' · ' + esc(x.motivo) : ''}"></s>`).join('');
+      const marcaAhora = t0 >= d.dia && t0 < d.dia + C.DIA ? `<i class="ahora" style="left:${((t0 - d.dia) / C.DIA * 100).toFixed(3)}%" title="Ahora"></i>` : '';
+      const p0 = C.partesAR(d.dia);
+      return `<div class="prod-dia"><span class="d">${C.DIAS_SEM[p0.dow]} ${String(p0.d).padStart(2, '0')}/${String(p0.m).padStart(2, '0')}</span>
+        <div class="prod-barra">${segs}${marcaAhora}</div><span class="h" title="Horas en marcha ese día">${d.tot.marcha ? hs(d.tot.marcha) : '—'}</span></div>`;
+    }).join('');
+    const escala = `<div class="prod-escala"><i></i><div>${[0, 6, 12, 18, 24].map(x => `<span style="left:${x / 24 * 100}%">${x} h</span>`).join('')}</div><i></i></div>`;
+    const ley = `<div class="prod-ley">${['marcha', 'lleno', 'falla', 'sin_dato'].map(k => `<span><i class="${k}"></i>${esc(C.ESTADO_PRODUCCION[k])}</span>`).join('')}</div>`;
+    const lista = p.tramos.filter(t => t.estado !== 'sin_dato').slice().reverse().slice(0, 60);
+    const tabla = `<details class="canales"><summary>Ver los ${p.tramos.filter(t => t.estado !== 'sin_dato').length} tramos</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th>Duración</th><th>Estado</th><th>Motivo</th></tr></thead><tbody>${lista.map(t =>
+      `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${t.hasta >= t0 - 60000 ? 'sigue' : C.fechaHoraTxt(t.hasta)}</td><td>${hs(t.hasta - t.desde)}</td><td>${esc(C.ESTADO_PRODUCCION[t.estado])}</td><td>${esc(t.motivo || '')}</td></tr>`).join('')}</tbody></table></div></details>`;
+    const lls = [...p.ciclos.map(c => ({ ...c, tipo: 'Desde vacío' })), ...p.reposiciones.map(c => ({ ...c, tipo: 'Reposición' }))].sort((a, b) => b.desde - a.desde);
+    const tablaLl = lls.length ? `<details class="canales"><summary>Ver los ${lls.length} llenados del depósito</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Empezó</th><th>Se llenó</th><th>Tipo</th><th>Tiempo total</th><th>Fabricando</th><th>Paradas</th></tr></thead><tbody>${lls.slice(0, 60).map(c =>
+      `<tr><td>${C.fechaHoraTxt(c.desde)}</td><td>${C.fechaHoraTxt(c.hasta)}</td><td>${c.tipo}</td><td>${hs(c.dur)}</td><td>${hs(c.marcha)}</td><td>${c.pausa ? hs(c.pausa) : '—'}</td></tr>`).join('')}</tbody></table></div></details>` : '';
+    h += tarjeta(titulo, ahoraTxt + kpis + ley + escala + `<div class="prod-dias">${filas}</div>` + tablaLl + tabla, { ancha: true,
+      ayuda: 'Armado con el historial de la máquina: arranca cuando anota «Fabricando hielo» y para cuando anota «Depósito de hielo lleno» o una falla o protección (alta o baja presión, agua, fabricación). Pasá el dedo o el mouse por la barra para ver cada tramo. El llenado desde vacío cuenta desde que arranca a fabricar después de «Falta hielo» hasta «Depósito lleno», con las paradas del medio incluidas; si vuelve a fabricar después de vender algunas bolsas, es una reposición.' });
+  }
+  // historial
+  const ids = new Set(maqs.map(m => m.id));
+  const evs = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && C.enRango(e.ms, r.desde, r.hasta)).sort((a, b) => b.ms - a.ms);
+  const cuenta = k => evs.filter(e => e.nivel === k).length;
+  h += tarjeta('Historial de la máquina', evs.length ? `<p class="sub">${cuenta('falla')} fallas · ${cuenta('aviso')} avisos · ${cuenta('info')} registros informativos en el período</p>
+    <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th>${maqs.length > 1 ? '<th>Máquina</th>' : ''}<th>Qué pasó</th><th>Tipo</th></tr></thead><tbody>${evs.slice(0, 200).map(e =>
+      `<tr><td>${C.fechaHoraTxt(e.ms)}</td>${maqs.length > 1 ? `<td>${esc(nombreMaq(e.maquina_id))}</td>` : ''}<td>${esc(e.txt)}</td><td><span class="chip h-${e.nivel === 'falla' ? 'falla' : e.nivel === 'aviso' ? 'aviso' : 'info'}">${esc(C.NIVEL_EVENTO[e.nivel] || e.nivel)}</span></td></tr>`).join('')}</tbody></table></div>
+    ${evs.length > 200 ? `<div class="muted pie">Mostrando 200 de ${evs.length}.</div>` : ''}` : '<div class="vacio">Sin registros de la máquina en el período</div>',
+    { ancha: true, ayuda: 'Lo que la máquina anotó en su historial (encendido, falta de hielo o de bolsas, fallas). El servidor lo trae cada 5 minutos.' });
+  return h + '</div>';
 }
 
 // ---------- VENTAS ----------
@@ -432,7 +725,8 @@ function vVentas() {
     <p class="ayuda">«No se pagó» son cobros que la persona canceló, dejó vencer o que la tarjeta rechazó. No entra dinero ni se entrega hielo.</p>`);
   const medios = C.agrupar(com, v => v.medio, v => C.MEDIOS[v.medio] || 'Sin dato');
   h += tarjeta('Medio de pago', ranking(medios.map(m => ({ nombre: m.nombre, valor: m.ventas, txt: m.ventas + ' · ' + pesos(m.monto), det: det('Pagos con ' + m.nombre, m.lista) }))),
-    { ayuda: 'En la Vending 1 todo se cobra con el QR de la pantalla. En la Vending 2, si Mercado Pago no informa el medio real se muestra «Point Smart · medio sin dato».' });
+    { ayuda: 'En la Vending 1 todo se cobra con el QR de la pantalla. En la Vending 2, si Mercado Pago no informa el medio real se muestra «Point Smart · medio sin dato».'
+      + (maquinasVisibles().some(C.esHielo) ? ' Las máquinas de hielo informan monedas, billetes, tarjeta IC o crédito.' : '') });
   const prods = C.agrupar(com, v => v.producto_id + '|' + v.producto, v => v.producto + ' ' + (v.producto_detalle || '').toLowerCase());
   h += tarjeta('Ranking de productos', ranking(prods.map(p => ({ nombre: p.nombre, valor: p.ventas, txt: p.ventas + ' u · ' + pesos(p.monto) + ' · ' + numFmt.format(p.kg) + ' kg', det: det('Ventas de ' + p.nombre, p.lista) }))));
   if (!S.elegida && Object.keys(S.maquinas).length > 1) {
@@ -448,7 +742,7 @@ function vVentas() {
       { nombre: 'En bolsa', valor: kgB, txt: numFmt.format(kgB) + ' kg', clase: 's1' },
       { nombre: 'A granel', valor: kgG, txt: numFmt.format(kgG) + ' kg', clase: 's2' }])}`);
   const tm = C.tiempos(com);
-  h += tarjeta('Tiempos', `<dl class="dl apilada">
+  if (!maquinasVisibles().every(C.esHielo)) h += tarjeta('Tiempos', `<dl class="dl apilada">
       <dt>Desde que se pide hasta que se cobra</dt><dd>${C.duracionTxt(tm.cobroMed)} <span class="muted">mediana · el 90 % en menos de ${C.duracionTxt(tm.cobroP90)} (${tm.nCobro} ventas)</span></dd>
       <dt>Desde el pago hasta que el ESP32 confirma los pulsos</dt><dd>${C.duracionTxt(tm.pulsosMed)} <span class="muted">mediana · el 90 % en menos de ${C.duracionTxt(tm.pulsosP90)} (${tm.nPulsos} ventas)</span></dd></dl>`,
     { ayuda: 'Solo ventas con las dos marcas de tiempo.' });
@@ -519,12 +813,14 @@ function vCierres() {
       ayuda: 'La venta electrónica se registra el día del cobro y la devolución el día en que ocurrió. El efectivo de cada cierre se reparte en los días desde el cierre anterior, según las ventas electrónicas de cada día. Tocá un día para ver sus ventas.' });
   // cierres de efectivo
   const lista = [...S.cierres.values()].filter(c => enSeleccion(c.maquina_id)).sort((a, b) => b.ms - a.ms);
-  h += tarjeta('Cierres de monedero y billetero', `${puedeCargarCierre() ? '<button class="btn primario" data-nuevo-cierre>+ Registrar cierre</button>' : ''}
+  const conCierre = maquinasVisibles().filter(m => !C.esHielo(m));
+  if (!conCierre.length) h += tarjeta('Efectivo', '<p class="ayuda">Esta máquina de hielo registra cada venta, también las de monedas y billetes, así que el efectivo ya está sumado venta por venta. No hace falta cargar cierres de monedero y billetero.</p>', { ancha: true });
+  else h += tarjeta('Cierres de monedero y billetero', `${puedeCargarCierre() ? '<button class="btn primario" data-nuevo-cierre>+ Registrar cierre</button>' : ''}
     ${lista.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Fecha del cierre</th>${!S.elegida ? '<th>Máquina</th>' : ''}<th>Desde</th><th class="num">Billetes</th><th class="num">Monedas</th><th class="num">Total</th><th>Cargó</th></tr></thead><tbody>
       ${lista.map(c => `<tr><td>${C.fechaHoraTxt(c.ms)}</td>${!S.elegida ? `<td>${esc(nombreMaq(c.maquina_id))}</td>` : ''}<td>${C.fechaHoraTxt(c.desde_ms)}</td><td class="num">${pesos(c.billetes)}</td><td class="num">${pesos(c.monedas)}</td><td class="num"><b>${pesos((c.billetes || 0) + (c.monedas || 0))}</b></td><td>${esc(c.quien || '')}${c.nota ? `<br><span class="muted">${esc(c.nota)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`
       : '<div class="vacio">Todavía no hay cierres cargados.</div>'}`,
     { ancha: true, ayuda: 'Cuando vaciás la máquina, cargá cuánto había en el billetero y en el monedero. Ese efectivo se suma a la facturación del plazo desde el cierre anterior.' });
-  const ventasPorId = new Map([...S.ventas.values()].map(v => [v.venta_id + '|' + v.maquina_id, v]));
+  const ventasPorId = new Map(todasVentas().map(v => [v.venta_id + '|' + v.maquina_id, v]));
   h += tarjeta('Devoluciones del período', ci.devoluciones.length ? `<table class="tabla"><thead><tr><th>Fecha de la devolución</th><th>Venta original</th><th class="num">Monto</th><th>Tipo</th></tr></thead><tbody>${ci.devoluciones.sort((a, b) => b.ms - a.ms).map(d => {
     const v = ventasPorId.get(d.venta_id + '|' + d.maquina_id);
     return `<tr class="fila"${v ? ` data-venta="${esc(v.id)}"` : ''}><td>${C.fechaHoraTxt(d.ms)}</td><td>${v ? esc(v.producto) + ' · ' + C.fechaHoraTxt(v.fecha_ms) + ' · ' + pesos(v.monto) : esc(d.venta_id) + ' (fuera del período cargado)'}</td><td class="num">− ${pesos(d.monto)}</td><td>${d.total ? 'Total' : 'Parcial'}</td></tr>`;
@@ -542,8 +838,8 @@ function vMaquinas() {
   let h = S.rol === 'admin' && !S.elegida ? '<div class="barra-acc"><button class="btn" data-editar-maquina="">+ Agregar máquina</button></div>' : '';
   h += '<div class="grid">';
   for (const m of maqs) {
-    const t = m.tec || {};
-    const suyas = [...S.ventas.values()].filter(v => v.maquina_id === m.id && !v.prueba).sort((a, b) => b.fecha_ms - a.fecha_ms);
+    const t = m.tec || {}, hielo = C.esHielo(m);
+    const suyas = todasVentas().filter(v => v.maquina_id === m.id && !v.prueba).sort((a, b) => b.fecha_ms - a.fecha_ms);
     const ultCobrada = suyas.find(C.esComercial), ultEntrega = suyas.find(v => ['pulsos_confirmados', 'falla'].includes(v.estado_entrega));
     const disp = t.ultimo_contacto_ms != null ? C.disponibilidad(tramosDe(m.id), r.desde, r.hasta, t0, monitoreoDesde(m)) : null;
     const tr = C.tramosEn(tramosDe(m.id), r.desde, r.hasta, t0);
@@ -556,11 +852,11 @@ function vMaquinas() {
         ${fila('Programa de la máquina', `<b>${esc(m.programa || 'Sin dato')}</b>${m.version ? ' ' + esc(verTxt(m.version)) : ''}${m.version_fecha ? ' <span class="muted">(' + esc(m.version_fecha) + ')</span>' : ''}`)}
         ${m.valor_pulso ? fila('Valor por pulso', pesos(m.valor_pulso)) : ''}
         ${fila('Cliente', esc(m.cliente || 'Sin dato'))}${fila('Ubicación', esc([m.sede, m.direccion, m.ciudad].filter(Boolean).join(' · ') || 'Sin dato'))}
-        ${fila('Identificador', esc(m.id))}${fila('ESP32', esc(t.equipo || m.equipo || 'Sin dato'))}${t.terminal_id || m.terminal_id ? fila('Terminal Point', esc(t.terminal_id || m.terminal_id)) : ''}
+        ${fila('Identificador', esc(m.id))}${hielo ? fila('Número de máquina (MCN)', esc(m.mcn || t.equipo || 'Sin dato')) : fila('ESP32', esc(t.equipo || m.equipo || 'Sin dato'))}${t.terminal_id || m.terminal_id ? fila('Terminal Point', esc(t.terminal_id || m.terminal_id)) : ''}
         ${fila('Último contacto', t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión')}
         ${fila('Última venta cobrada', ultCobrada ? C.fechaHoraTxt(ultCobrada.fecha_ms) + ' · ' + esc(ultCobrada.producto) + ' · ' + pesos(ultCobrada.monto) : 'Sin ventas en los datos cargados')}
-        ${fila('Últimos pulsos', ultEntrega ? esc(C.ESTADO_ENTREGA[ultEntrega.estado_entrega]) + ' · ' + C.fechaHoraTxt(ultEntrega.resultado_ms ?? ultEntrega.fecha_ms) : 'Sin dato')}
-        ${fila('Entrega física de hielo', '<span class="muted">Sin medición (la máquina todavía no tiene sensor)</span>')}
+        ${hielo ? fila('Estado', chipHielo(m)) : fila('Últimos pulsos', ultEntrega ? esc(C.ESTADO_ENTREGA[ultEntrega.estado_entrega]) + ' · ' + C.fechaHoraTxt(ultEntrega.resultado_ms ?? ultEntrega.fecha_ms) : 'Sin dato')}
+        ${fila('Entrega física de hielo', hielo ? 'Pesada por la balanza de la máquina en cada venta' : '<span class="muted">Sin medición (la máquina todavía no tiene sensor)</span>')}
         ${fila('Disponibilidad del período', disp ? `<b>${pctFmt.format(disp.pct)}</b> <span class="muted">sin conexión ${C.duracionTxt(disp.fueraMs)}</span>` : 'Sin datos de conexión')}
         ${fila('Instalada', m.instalada_ms ? C.fechaTxt(m.instalada_ms) : 'Sin dato')}
       </dl>
@@ -568,8 +864,8 @@ function vMaquinas() {
       <h3>Desconexiones del período</h3>
       ${tr.length ? `<table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th class="num">Duración</th></tr></thead><tbody>${tr.slice(0, 15).map(x => `<tr><td>${C.fechaHoraTxt(x.desde_ms)}</td><td>${x.hasta_ms ? C.fechaHoraTxt(x.hasta_ms) : 'Sigue sin conexión'}</td><td class="num">${C.duracionTxt(x.dur)}${x.nota ? `<br><span class="muted">${esc(x.nota)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`
         : `<div class="muted">${t.ultimo_contacto_ms ? 'Sin desconexiones en el período' : 'Sin datos de conexión: esta máquina todavía no informa su conexión al panel.'}</div>`}
-      <h3>Catálogo vigente</h3>
-      ${(t.productos || m.productos || []).length ? `<table class="tabla"><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Kg</th><th class="num">Bolsas</th></tr></thead><tbody>${(t.productos || m.productos).map(p => `<tr><td>${esc(p.nombre)} <span class="muted">${esc(p.detalle || '')}</span></td><td class="num">${pesos(p.precio)}</td><td class="num">${p.kg ?? 'Sin dato'}</td><td class="num">${p.bolsas ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table><p class="ayuda">Cada venta guarda el precio, los kilos y las bolsas que correspondían cuando se cobró.</p>` : '<div class="vacio">Sin dato</div>'}
+      ${hielo ? `<h3>Precios y cantidades</h3><p class="muted">Se configuran en la pantalla de la máquina. Los valores leídos están en la pestaña <button class="btn-link" data-tab="estado">Estado</button>; cada venta guarda el importe y los kilos que registró la máquina.</p>` : `<h3>Catálogo vigente</h3>
+      ${(t.productos || m.productos || []).length ? `<table class="tabla"><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Kg</th><th class="num">Bolsas</th></tr></thead><tbody>${(t.productos || m.productos).map(p => `<tr><td>${esc(p.nombre)} <span class="muted">${esc(p.detalle || '')}</span></td><td class="num">${pesos(p.precio)}</td><td class="num">${p.kg ?? 'Sin dato'}</td><td class="num">${p.bolsas ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table><p class="ayuda">Cada venta guarda el precio, los kilos y las bolsas que correspondían cuando se cobró.</p>` : '<div class="vacio">Sin dato</div>'}`}
       ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button></div>` : ''}`);
   }
   return h + '</div>';
@@ -593,30 +889,33 @@ function detalleLista(titulo, lista) {
   abrirModal(`<h2>${esc(titulo)}</h2><p class="muted">${lista.length} registros · ${com.length} pagados · ${pesos(com.reduce((s, v) => s + v.monto, 0))} · ${numFmt.format(com.reduce((s, v) => s + (v.kg || 0), 0))} kg</p>${tablaVentas(lista, { max: 300 })}`);
 }
 function detalleVenta(id) {
-  const v = S.ventas.get(id); if (!v) return;
+  const v = ventaPorId(id); if (!v) return;
   const nombres = { orden_creada: 'Orden creada en Mercado Pago', en_terminal: 'Cobro visible en la Point', pagado: 'Pago confirmado', asignado: 'El ESP32 empezó a enviar los pulsos',
     entregado: 'Pulsos confirmados por el ESP32', falla_entrega: 'Tanda de pulsos incompleta', rechazado: 'Pago rechazado', cancelado: 'Cobro cancelado', vencido: 'El cobro venció sin pagarse', revision: 'Pago por confirmar' };
   const pasos = [...(v.pasos || [])];
   if (!pasos.length) { if (v.creado_ms) pasos.push({ tipo: 'orden_creada', ms: v.creado_ms }); if (v.pagado_ms) pasos.push({ tipo: 'pagado', ms: v.pagado_ms }); }
   for (const d of v.devoluciones || []) pasos.push({ tipo: 'devolucion', ms: d.ms, txt: 'Devolución de ' + pesos(d.monto) });
   pasos.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0));
-  const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
+  const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`, hie = v.origen === 'pukuicloud';
   abrirModal(`<h2>${esc(v.producto)} ${esc(v.producto_detalle || '')} · ${pesos(v.monto)}</h2>
     <p>${chipPago(v)} ${v.prueba ? '<span class="chip prueba">Cobro de prueba</span>' : ''}</p>
     <h3>Pasos</h3><ol class="crono">${pasos.map(p => `<li><b>${C.fechaHoraTxt(p.ms, true)}</b> ${esc(p.txt || nombres[p.tipo] || p.tipo)}</li>`).join('')}</ol>
     <h3>Registro separado</h3><dl class="dl">
       ${fila('Pago', esc(C.ESTADO_PAGO[v.estado_pago] || 'Sin dato'))}
-      ${fila('Pulsos del ESP32', esc(C.ESTADO_ENTREGA[v.estado_entrega] || 'Sin dato') + (v.pulsos_enviados != null ? ' · ' + v.pulsos_enviados + ' pulsos' : ''))}
-      ${fila('Entrega física de hielo', esc(C.ENTREGA_FISICA[v.entrega_fisica] || 'Sin medición'))}
+      ${hie ? '' : fila('Pulsos del ESP32', esc(C.ESTADO_ENTREGA[v.estado_entrega] || 'Sin dato') + (v.pulsos_enviados != null ? ' · ' + v.pulsos_enviados + ' pulsos' : ''))}
+      ${fila('Entrega física de hielo', (hie || v.consolidada) && v.kg != null ? numFmt.format(v.kg) + ' kg pesados por la máquina' : esc(C.ENTREGA_FISICA[v.entrega_fisica] || 'Sin medición'))}
+      ${v.consolidada ? fila('Registro de la máquina', 'La máquina la anotó como venta en monedas a las ' + C.fechaHoraTxt(v.registro_maquina.fecha_ms, true)
+        + (v.registro_maquina.canal != null ? ' · canal ' + esc(v.registro_maquina.canal) : '') + ' · se cuenta una sola vez, como cobro de Mercado Pago') : ''}
+      ${v.sin_registro_maquina ? fila('Registro de la máquina', '<b>No apareció</b> una venta en monedas de la máquina con este importe en los 20 minutos siguientes al cobro') : ''}
     </dl>
     <h3>Datos</h3><dl class="dl">
-      ${fila('Máquina', esc(nombreMaq(v.maquina_id)))}${fila('Venta', esc(v.venta_id))}${fila('Orden Mercado Pago', esc(v.order_id || 'Sin dato'))}${fila('Pago Mercado Pago', esc(v.pago_id || 'Sin dato'))}
+      ${fila('Máquina', esc(nombreMaq(v.maquina_id)))}${fila('Venta', esc(v.venta_id))}${hie ? '' : fila('Orden Mercado Pago', esc(v.order_id || 'Sin dato')) + fila('Pago Mercado Pago', esc(v.pago_id || 'Sin dato'))}
       ${fila('Medio', esc(C.MEDIOS[v.medio] || 'Sin dato') + (v.cuotas ? ' · ' + v.cuotas + ' cuota' + (v.cuotas > 1 ? 's' : '') : ''))}
-      ${fila('Precio al momento', pesos(v.precio))}${fila('Kilos previstos', v.kg == null ? 'Sin dato' : numFmt.format(v.kg) + ' kg' + (v.kg_origen !== 'catalogo' ? ' <span class="muted">(inferido del nombre)</span>' : ''))}
-      ${fila('Bolsas previstas', v.bolsas == null ? 'Sin dato' : v.bolsas + (v.bolsas_origen !== 'catalogo' ? ' <span class="muted">(inferido)</span>' : ''))}
+      ${fila('Precio al momento', pesos(v.precio))}${fila(hie || v.consolidada ? 'Kilos' : 'Kilos previstos', v.kg == null ? 'Sin dato' : numFmt.format(v.kg) + ' kg' + (hie || v.kg_origen === 'maquina' ? ' <span class="muted">(balanza de la máquina)</span>' : v.kg_origen !== 'catalogo' ? ' <span class="muted">(inferido del nombre)</span>' : ''))}
+      ${fila(hie ? 'Bolsas' : 'Bolsas previstas', v.bolsas == null ? 'Sin dato' : v.bolsas + (!hie && v.bolsas_origen !== 'catalogo' ? ' <span class="muted">(inferido)</span>' : ''))}
       ${fila('Devuelto', v.devuelto ? pesos(v.devuelto) : '—')}${fila('Comisión / neto', v.comision != null ? pesos(v.comision) + ' / ' + pesos(v.neto) : 'Sin dato (falta la liquidación)')}
       ${v.motivo_falla ? fila('Detalle de la tanda', esc(v.motivo_falla)) : ''}
-      ${fila('Origen del registro', { importado: 'Historial importado (algunos pasos sin hora)', demo: 'Datos de muestra', firebase_qr: 'Firebase QR (Vending 1)', servidor: 'Servidor Point Smart' }[v.origen] || 'Servidor de vending')}
+      ${fila('Origen del registro', v.consolidada ? 'Cobro QR de Mercado Pago + venta registrada por la máquina de hielo (PukuiCloud)' : C.esHielo(S.maquinas[v.maquina_id] || {}) && !hie ? 'Cobro QR de Mercado Pago' : { importado: 'Historial importado (algunos pasos sin hora)', demo: 'Datos de muestra', firebase_qr: 'Firebase QR (Vending 1)', servidor: 'Servidor Point Smart', pukuicloud: 'Registro de la máquina de hielo (PukuiCloud)' }[v.origen] || 'Servidor de vending')}
       ${(v.sin_dato || []).length ? fila('Campos sin dato', esc(v.sin_dato.join(', ').replace(/_/g, ' '))) : ''}
     </dl>`);
 }
@@ -663,7 +962,7 @@ const aLocal = ms => { const p = C.partesAR(ms), z = n => String(n).padStart(2, 
 const deLocal = txt => { const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(txt || ''); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) + 3 * 3600000 : null; };
 function ultimoCierre(maqId, antesDe = Infinity) { return [...S.cierres.values()].filter(c => c.maquina_id === maqId && c.ms < antesDe).sort((a, b) => b.ms - a.ms)[0]; }
 function formCierre() {
-  const ids = (misMaquinas() || Object.keys(S.maquinas)).filter(id => !S.elegida || id === S.elegida);
+  const ids = (misMaquinas() || Object.keys(S.maquinas)).filter(id => (!S.elegida || id === S.elegida) && !C.esHielo(S.maquinas[id]));
   const id0 = S.elegida || ids[0], ult = ultimoCierre(id0);
   abrirModal(`<h2>Registrar cierre de monedero y billetero</h2>
     <form id="form-cierre" class="form">
@@ -681,12 +980,26 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
   try {
     if (DEMO) throw new Error('En la demo no se guardan cambios');
-    if (f.id === 'form-renombrar') {
+    if (f.id === 'form-costos') {
+      const id = f.dataset.id, ant = S.maquinas[id]?.costos || {};
+      const num = k => { const v = String(fd.get(k) ?? '').trim().replace(',', '.'); if (v === '') return null; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error('Revisá el valor de ' + k.replace(/_/g, ' ')); return n; };
+      const borrar = new Set(fd.getAll('borrar').map(Number));
+      const lecturas = (ant.lecturas || []).filter(l => !borrar.has(l.ms));
+      const ms = deLocal(fd.get('l_ms')), kwh = num('l_kwh');
+      if (kwh != null || fd.get('l_ms')) {
+        if (ms == null || kwh == null) throw new Error('Para agregar una lectura cargá la fecha, la hora y los kWh del medidor');
+        if (ms > ahora() + 5 * 60000) throw new Error('La lectura no puede ser futura');
+        if (lecturas.some(l => l.ms === ms)) throw new Error('Ya hay una lectura con esa fecha y hora');
+        lecturas.push({ ms, kwh, nota: String(fd.get('l_nota') || '').trim().slice(0, 120), quien: S.email, cargado_ms: ahora() });
+      }
+      lecturas.sort((a, b) => a.ms - b.ms);
+      await guardarMaquina(id, { costos: { precio_kwh: num('precio_kwh'), costo_bolsa: num('costo_bolsa'), kw_marcha: num('kw_marcha'), kw_standby: num('kw_standby'), lecturas } });
+    } else if (f.id === 'form-renombrar') {
       const nombre = String(fd.get('nombre') || '').trim();
       if (!nombre) throw new Error('Poné un nombre');
       await guardarMaquina(f.dataset.id, { nombre, sede: String(fd.get('sede') || '').trim(), cliente: String(fd.get('cliente') || '').trim() });
@@ -755,6 +1068,7 @@ async function exportar(tipo) {
 }
 
 // ======================= eventos de la interfaz =======================
+function errComando(er) { avisar(er.code === 'permission-denied' ? 'Tu acceso no permite enviar esa orden.' : 'No se pudo enviar: ' + (er.message || er)); }
 function elegir(id) {
   S.elegida = id; localStorage.setItem('panelVendingMaquina', id);
   const u = new URL(location.href); u.searchParams.set('m', id); history.replaceState(null, '', u);
@@ -773,8 +1087,21 @@ function alHacerClick(e) {
   if (b.dataset.nuevoCierre !== undefined) return formCierre();
   if (b.dataset.renombrar) return formRenombrar(b.dataset.renombrar);
   if (b.dataset.editarMaquina !== undefined) return formMaquina(b.dataset.editarMaquina);
+  if (b.dataset.costos) return formCostos(b.dataset.costos);
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);
   if (b.dataset.quitarAcceso) { if (confirm('¿Quitar el acceso de ' + b.dataset.quitarAcceso + '? Deja de ver el panel.')) borrarAcceso(b.dataset.quitarAcceso).then(() => { $('#modal').close(); avisar('Acceso quitado'); }).catch(er => avisar(er.message)); return; }
+  if (b.dataset.actualizar) return enviarComando(b.dataset.actualizar, { accion: 'actualizar' }).catch(errComando);
+  if (b.dataset.comando) {
+    const c = CONTROLES_HIELO.find(x => x.dato === b.dataset.comando);
+    if (!c || !confirm(`${c.txt}: ${nombreMaq(b.dataset.maq)}.${c.pregunta ? '\nLa máquina lo hace en el momento, aunque haya alguien comprando.' : ''}\n¿Enviar la orden?`)) return;
+    return enviarComando(b.dataset.maq, { accion: 'control', dato: c.dato }).catch(errComando);
+  }
+  if (b.dataset.remoto) {
+    const canal = Math.round(Number(document.getElementById('canal-' + b.dataset.remoto)?.value));
+    if (!(canal >= 1 && canal <= 12)) return avisar('Elegí un canal del 1 al 12.');
+    if (!confirm(`Entregar hielo SIN COBRO por el canal ${canal} de ${nombreMaq(b.dataset.remoto)}. Sirve para probar la entrega. ¿Enviar?`)) return;
+    return enviarComando(b.dataset.remoto, { accion: 'remoto', canal }).catch(errComando);
+  }
   if (b.dataset.venta) return detalleVenta(b.dataset.venta);
   if (b.dataset.det) { const d = S.detalles.get(b.dataset.det); if (d) detalleLista(d.titulo, d.lista); }
 }

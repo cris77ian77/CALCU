@@ -124,7 +124,55 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .p-rechazado, .p-error, .p-revision, .e-falla { background: var(--critico-bg); color: var(--critico); }
 .c-fuera { background: var(--serio-bg); color: var(--serio); }
 .chip.prueba { background: #ece6fb; color: #4b3aa0; }
+/* máquinas de hielo: estado que informa la máquina y resultado de los comandos */
+.h-ok, .cmd-ok { background: var(--bueno-bg); color: var(--bueno); }
+.h-aviso, .cmd-enviando, .cmd-pendiente { background: var(--aviso-bg); color: var(--aviso); }
+.h-falla, .cmd-error, .cmd-sin_respuesta { background: var(--serio-bg); color: var(--serio); }
+.h-sin, .h-info, .cmd-vencido, .cmd-rechazado { background: var(--neutro-bg); color: var(--tinta2); }
+.ctrl-hielo { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.ctrl-hielo .remoto { display: inline-flex; gap: 6px; align-items: center; margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--borde); font-size: .8rem; }
+.ctrl-hielo input { width: 56px; border: 1px solid var(--borde); border-radius: 8px; padding: 5px 7px; font: inherit; background: var(--sup); color: var(--tinta); }
+/* Pantallas de la máquina de hielo con la forma de la app: barra con el nombre + caja con el valor o el botón */
+.app-filas { display: flex; flex-direction: column; gap: 5px; margin: 6px 0; }
+.app-fila { display: grid; grid-template-columns: 1fr minmax(104px, 34%); gap: 6px; }
+.app-fila .et { background: #138f4e; color: #fff; border-radius: 6px; padding: 8px 12px; font-size: .86rem; font-weight: 500; display: flex; align-items: center; }
+.app-fila.azul .et { background: #0b6fd6; }
+.app-fila .val { border: 1px solid var(--borde); border-radius: 6px; padding: 7px 10px; font-size: .86rem; display: flex; align-items: center; justify-content: center; background: var(--sup); color: var(--tinta); text-align: center; }
+.app-fila .val.dato, .app-fila .val.num { justify-content: flex-start; font-variant-numeric: tabular-nums; }
+.app-fila .val.on { background: var(--bueno-bg); color: var(--bueno); font-weight: 600; border-color: transparent; }
+.app-fila .val.off { background: var(--neutro-bg); color: var(--muted); border-color: transparent; }
+.app-fila .val.aviso { background: var(--aviso-bg); color: var(--aviso); font-weight: 600; border-color: transparent; }
+.app-fila .val.alarma { background: var(--critico-bg); color: var(--critico); font-weight: 700; border-color: transparent; }
+.btn-app { cursor: pointer; background: #4caf50; color: #fff; border: 0; border-radius: 6px; font-size: 1rem; min-height: 36px; }
+.btn-app:hover { filter: brightness(1.08); } .btn-app.rojo, .app-fila .val.btn-app.rojo { background: #d9534f; }
+.app-fila .val.btn-app { background: #4caf50; color: #fff; border: 0; padding: 0; }
+.app-fila .val.btn-app.rojo { background: #d9534f; }
+.app-fila .val.par { gap: 6px; padding: 4px 6px; } .app-fila .val.par .btn-app { flex: 1; padding: 0 10px; }
+.app-fila .val.par input { width: 52px; border: 1px solid var(--borde); border-radius: 6px; padding: 5px 6px; font: inherit; background: var(--sup); color: var(--tinta); }
+details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { cursor: pointer; color: var(--marca2); }
+.btn-link { border: 0; background: none; padding: 0; color: var(--marca2); text-decoration: underline; cursor: pointer; font-size: inherit; }
 .txt-alerta { color: var(--critico); font-size: .74rem; font-weight: 600; }
+/* Producción de hielo: una barra de 0 a 24 h por día con los tramos de marcha y parada */
+:root { --pr-marcha: #f28c1e; --pr-lleno: #1f6fd1; --pr-falla: #d93636; --pr-sin: var(--vacio-celda); }   /* marcha naranja · lleno azul · falla rojo */
+.prod-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 4px 0 12px; }
+.prod-kpi { border: 1px solid var(--borde); border-radius: 10px; padding: 9px 12px; display: flex; flex-direction: column; gap: 2px; border-left-width: 5px; }
+.prod-kpi b { font-size: 1.15rem; font-variant-numeric: tabular-nums; } .prod-kpi span { font-size: .78rem; color: var(--muted); }
+.prod-kpi.marcha { border-left-color: var(--pr-marcha); } .prod-kpi.lleno { border-left-color: var(--pr-lleno); }
+.prod-kpi.falla { border-left-color: var(--pr-falla); } .prod-kpi.ciclo { border-left-color: var(--base); }
+.prod-ley { display: flex; flex-wrap: wrap; gap: 12px; font-size: .78rem; color: var(--tinta2); margin: 2px 0 8px; }
+.prod-ley i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+.prod-dias { display: flex; flex-direction: column; gap: 5px; }
+.prod-dia { display: grid; grid-template-columns: 74px 1fr 76px; gap: 8px; align-items: center; font-size: .78rem; }
+.prod-dia .d { color: var(--tinta2); font-variant-numeric: tabular-nums; } .prod-dia .h { text-align: right; font-variant-numeric: tabular-nums; color: var(--tinta2); white-space: nowrap; }
+.prod-barra { position: relative; height: 20px; border-radius: 5px; background: var(--pr-sin); overflow: hidden; }
+.prod-barra s { position: absolute; top: 0; bottom: 0; text-decoration: none; }
+.prod-barra s.marcha, .prod-ley i.marcha { background: var(--pr-marcha); } .prod-barra s.lleno, .prod-ley i.lleno { background: var(--pr-lleno); }
+.prod-barra s.falla, .prod-ley i.falla { background: var(--pr-falla); } .prod-barra s.sin_dato, .prod-ley i.sin_dato { background: var(--pr-sin); border: 1px solid var(--borde); }
+.prod-barra .ahora { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--tinta); }
+.prod-escala { display: grid; grid-template-columns: 74px 1fr 76px; gap: 8px; font-size: .7rem; color: var(--muted); }
+.prod-escala div { position: relative; height: 14px; } .prod-escala div span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.aviso-c { background: var(--aviso-bg); color: var(--aviso); border-radius: 8px; padding: 7px 10px; font-size: .84rem; margin: 4px 0 10px; }
+.prod-escala div span:first-child { transform: none; } .prod-escala div span:last-child { transform: translateX(-100%); }
 .estados { display: flex; flex-wrap: wrap; gap: 6px; }
 .estado-f { display: flex; gap: 6px; align-items: center; border: 1px solid var(--borde); background: var(--sup); border-radius: 10px; padding: 6px 10px; cursor: pointer; }
 .alertas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -220,6 +268,9 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <div id="panel" hidden>
   <nav class="tabs">
     <button data-tab="inicio" class="on">Inicio</button>
+<button data-tab="estado" id="tab-estado" hidden>Estado</button>
+<button data-tab="eventos" id="tab-eventos" hidden>Eventos</button>
+<button data-tab="costos" id="tab-costos" hidden>Costos</button>
     <button data-tab="ventas">Ventas</button>
     <button data-tab="horarios">Horarios</button>
     <button data-tab="cierres">Cierres</button>

@@ -95,3 +95,110 @@ test('disponibilidad y tramos sin conexión', () => {
   assert.equal(C.estadoConexion({ tec: { ultimo_contacto_ms: ahora - 5000, en_linea: true, servidor_visto_ms: ahora - 1000, umbral_s: 60 } }, ahora).clave, 'en_linea');
   assert.equal(C.estadoConexion({ tec: { ultimo_contacto_ms: ahora - 600000, en_linea: false, servidor_visto_ms: ahora - 1000, umbral_s: 60 } }, ahora).clave, 'fuera');
 });
+
+test('máquinas de hielo: el servidor publica cada 3 min y no cuenta como caído', () => {
+  const ahora = AR('2026-12-01T12:00:00');
+  const hielo = { tipo: 'hielo', tec: { ultimo_contacto_ms: ahora - 50000, en_linea: true, servidor_visto_ms: ahora - 5 * 60000, umbral_s: 300, servidor_cada_s: 180 } };
+  assert.equal(C.esHielo(hielo), true);
+  assert.equal(C.esHielo({ tec: {} }), false);
+  assert.equal(C.estadoConexion(hielo, ahora).clave, 'en_linea');                     // 5 min < 2 x 3 min + 1 min
+  assert.equal(C.estadoConexion({ ...hielo, tec: { ...hielo.tec, servidor_visto_ms: ahora - 8 * 60000 } }, ahora).clave, 'sin_datos');
+  // una vending común sigue igual: 5 min sin el servidor = sin datos
+  assert.equal(C.estadoConexion({ tec: { ...hielo.tec, servidor_cada_s: undefined } }, ahora).clave, 'sin_datos');
+  // las ventas de la máquina de hielo no entran en los tiempos de cobro (pedido y cobro son el mismo instante)
+  const t = C.tiempos([venta({ creado_ms: 1, pagado_ms: 1, origen: 'pukuicloud' }), venta({ creado_ms: 1000, pagado_ms: 31000 })]);
+  assert.equal(t.nCobro, 1); assert.equal(t.cobroMed, 30000);
+  assert.equal(C.MEDIOS.billetes, 'Billetes');
+});
+
+test('máquina con MCN y Mercado Pago: 3 en monedas según la máquina y 2 por Mercado Pago -> 2 MP + 1 monedas', () => {
+  const t = AR('2026-12-01T12:00:00'), M = 'HIELO-X';
+  const maq = (id, ms, monto, extra = {}) => venta({ id, venta_id: id, maquina_id: M, origen: 'pukuicloud', medio: 'monedas', monto, fecha_ms: ms, pagado_ms: ms, canal: 2, kg: 4.1, estado_entrega: 'no_corresponde', ...extra });
+  const mp = (id, ms, monto, extra = {}) => venta({ id, venta_id: id, maquina_id: M, origen: 'firebase_qr', medio: 'qr', monto, fecha_ms: ms, pagado_ms: ms, resultado_ms: ms + 8000, canal: 2, kg: 4, ...extra });
+  const ventas = [
+    mp('MP1', t, 3000), maq('R1', t + 40000, 3000),                       // QR de $3.000 y la máquina lo anota 40 s después
+    mp('MP2', t + 3600000, 2000), maq('R2', t + 3600000 + 90000, 2000),    // otro QR de $2.000
+    maq('R3', t + 1800000, 3000),                                          // monedas de verdad (no hay QR cerca)
+    maq('R4', t + 7200000, 2000, { medio: 'billetes' }),                   // los billetes nunca se emparejan
+  ];
+  const r = C.consolidarMaquinas(ventas, t + 10 * 3600000);
+  assert.equal(r.emparejadas, 2);
+  const ids = r.ventas.map(v => v.id).sort();
+  assert.deepEqual(ids, ['MP1', 'MP2', 'R3', 'R4']);
+  const mp1 = r.ventas.find(v => v.id === 'MP1');
+  assert.equal(mp1.consolidada, true); assert.equal(mp1.kg, 4.1); assert.equal(mp1.kg_catalogo, 4); assert.equal(mp1.registro_maquina.id, 'R1');
+  const tot = C.totales(r.ventas, [], t - 1, t + 10 * 3600000, t + 10 * 3600000);
+  assert.deepEqual([tot.ventas, tot.bruto], [4, 3000 + 2000 + 3000 + 2000]);
+  // otras máquinas no se tocan
+  const solo = C.consolidarMaquinas([mp('A', t, 2000, { maquina_id: 'VENDING-1' })], t);
+  assert.equal(solo.ventas.length, 1); assert.equal(solo.emparejadas, 0);
+});
+
+test('producción: marcha y parada con los eventos reales de la máquina del 01/12', () => {
+  const ev = (h, codigo, txt) => ({ ms: AR('2026-12-01T' + h + ':00'), codigo, txt });
+  const evs = [ev('11:34', '021', 'Venta detenida'), ev('11:34', '061', 'Falta hielo'), ev('11:36', '041', 'Fabricando hielo'), ev('12:11', '031', 'Vendiendo'),
+    ev('13:42', '121', 'Protección por alta presión'), ev('14:27', '041', 'Fabricando hielo'), ev('16:39', '051', 'Depósito de hielo lleno'),
+    ev('20:57', '041', 'Fabricando hielo'), ev('21:18', '051', 'Depósito de hielo lleno')];
+  const desde = AR('2026-12-01T00:00:00'), hasta = desde + C.DIA;
+  const p = C.produccion(evs, desde, hasta, hasta + 3600000);
+  const H = 3600000, M = 60000;
+  assert.deepEqual(p.tramos.map(t => t.estado), ['sin_dato', 'marcha', 'falla', 'marcha', 'lleno', 'marcha', 'lleno']);
+  assert.equal(p.tot.marcha, (2 * H + 6 * M) + (2 * H + 12 * M) + 21 * M);
+  assert.equal(p.tot.falla, 45 * M);
+  assert.equal(p.tot.lleno, (4 * H + 18 * M) + (2 * H + 42 * M));
+  assert.equal(p.tot.sin_dato, 11 * H + 36 * M);
+  // llenado desde vacío: «Falta hielo» 11:34, arranca 11:36, protección 13:42 a 14:27 (pausa), lleno 16:39
+  assert.equal(p.ciclos.length, 1);
+  assert.deepEqual(p.ciclos[0], { desde: AR('2026-12-01T11:36:00'), hasta: AR('2026-12-01T16:39:00'), dur: 5 * H + 3 * M, pausa: 45 * M, marcha: 4 * H + 18 * M });
+  assert.equal(p.llenadoMedioMs, 5 * H + 3 * M);
+  // 20:57 → 21:18 es una reposición (volvió a fabricar después de vender, sin vaciarse)
+  assert.deepEqual(p.reposiciones.map(c => c.dur), [21 * M]);
+  assert.equal(p.actual, 'lleno');
+  // el día siguiente arranca con el estado que dejó el último evento
+  const p2 = C.produccion(evs, hasta, hasta + C.DIA, hasta + 2 * H);
+  assert.deepEqual(p2.tramos.map(t => [t.estado, t.hasta - t.desde]), [['lleno', 2 * H]]);
+  // por día: una barra que suma 24 h
+  const dias = C.produccionPorDia(p.tramos, desde, hasta);
+  assert.equal(dias.length, 1);
+  assert.equal(Math.round(dias[0].partes.reduce((s, x) => s + x.ancho, 0) * 1000), 1000);
+});
+
+test('costos: consumo en marcha y stand by desde las lecturas del medidor', () => {
+  const H = 3600000, t0 = AR('2026-12-01T00:00:00');
+  // marcha de 0 a 4 h, lleno de 4 a 10 h, marcha de 10 a 12 h, lleno de 12 a 24 h
+  const evs = [{ ms: t0, codigo: '041' }, { ms: t0 + 4 * H, codigo: '051' }, { ms: t0 + 10 * H, codigo: '041' }, { ms: t0 + 12 * H, codigo: '051' }];
+  const kw = { M: 2, S: 0.2 }, kwhEn = ms => {          // medidor simulado
+    const p = C.produccion(evs, t0, ms, ms); return 1000 + (p.tot.marcha * kw.M + (p.tot.lleno + p.tot.falla) * kw.S) / H;
+  };
+  const lect = [t0, t0 + 8 * H, t0 + 24 * H].map(ms => ({ ms, kwh: kwhEn(ms) }));
+  const m = C.modeloConsumo({ lecturas: lect }, evs);
+  assert.equal(m.metodo, 'medido'); assert.equal(m.validos, 2);
+  assert.ok(Math.abs(m.kwMarcha - 2) < 1e-9 && Math.abs(m.kwStandby - 0.2) < 1e-9);
+  // un solo tramo: sin stand by no se puede; con stand by cargado se despeja la marcha
+  assert.equal(C.modeloConsumo({ lecturas: lect.slice(0, 2) }, evs).kwMarcha, null);
+  const m1 = C.modeloConsumo({ lecturas: lect.slice(0, 2), kw_standby: 0.2 }, evs);
+  assert.equal(m1.metodo, 'medido_con_standby'); assert.ok(Math.abs(m1.kwMarcha - 2) < 1e-9);
+  // costos del día: 6 h marcha · 2 kW + 18 h parada · 0,2 kW = 15,6 kWh
+  const ventas = [venta({ id: 'a', maquina_id: 'H', fecha_ms: t0 + 5 * H, monto: 3000, kg: 3, bolsas: 1, comision: 30 }), venta({ id: 'b', maquina_id: 'H', fecha_ms: t0 + 6 * H, monto: 3000, kg: 3, bolsas: 1 })];
+  const c = C.costosHielo({ costos: { lecturas: lect, precio_kwh: 100, costo_bolsa: 50 } }, ventas, evs, t0, t0 + 24 * H, t0 + 30 * H);
+  assert.ok(Math.abs(c.kwh - 15.6) < 1e-9);
+  assert.ok(Math.abs(c.costoElec - 1560) < 1e-6);
+  assert.equal(c.costoBolsas, 100); assert.equal(c.ingreso, 5970);
+  assert.ok(Math.abs(c.ganancia - (5970 - 1660)) < 1e-6);
+  assert.ok(Math.abs(c.porKg.costo - 1660 / 6) < 1e-6);
+});
+
+test('consolidar: importe distinto o fuera de tiempo no se empareja; cobro sin registro pide atención', () => {
+  const t = AR('2026-12-01T12:00:00'), M = 'HIELO-X';
+  const maq = (id, ms, monto) => venta({ id, venta_id: id, maquina_id: M, origen: 'pukuicloud', medio: 'monedas', monto, fecha_ms: ms });
+  const mp = (id, ms, monto) => venta({ id, venta_id: id, maquina_id: M, origen: 'point', medio: 'debito', monto, fecha_ms: ms, pagado_ms: ms });
+  const r = C.consolidarMaquinas([mp('MP1', t, 2000), maq('R1', t + 60000, 3000), maq('R2', t + 25 * 60000, 2000), maq('R3', t - 5 * 60000, 2000)], t + 3600000);
+  assert.equal(r.emparejadas, 0);
+  assert.equal(r.ventas.length, 4);
+  const mp1 = r.ventas.find(v => v.id === 'MP1');
+  assert.equal(mp1.sin_registro_maquina, true);
+  assert.match(C.atencion(mp1, t + 3600000), /no registró/);
+  // dos registros posibles: se queda con el más cercano
+  const r2 = C.consolidarMaquinas([mp('MP1', t, 2000), maq('R1', t + 15 * 60000, 2000), maq('R2', t + 30000, 2000)], t + 3600000);
+  assert.deepEqual(r2.ventas.map(v => v.id).sort(), ['MP1', 'R1']);
+});

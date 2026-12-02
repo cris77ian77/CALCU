@@ -1,6 +1,6 @@
 // Datos de MUESTRA para la demo pública del panel. No son ventas reales.
 // Se generan con una semilla fija para que la demo se vea igual cada vez.
-import { DIA, inicioDia, partesAR } from './calculos.js';
+import { DIA, inicioDia, partesAR, produccion } from './calculos.js';
 
 function azar(semilla) {
   let a = semilla >>> 0;
@@ -30,6 +30,16 @@ export function generarDemo(ahora = Date.now()) {
       ciudad: 'Funes', lat: -32.92, lon: -60.81, precio_usd: 23500, tipo_cambio: 1450, instalada_ms: hoy - 50 * DIA, ocultar_precio: true,
       tec: { equipo: 'esp32-demo-02', ultimo_contacto_ms: ahora - 14 * 60000, en_linea: false, umbral_s: 60, servidor_visto_ms: ahora - 20000,
         terminal_id: 'NEWLAND_N950__DEMO2', productos: CATALOGO.map(p => ({ ...p, precio: precio(p.id, ahora, cambio) })) } },
+    'HIELO-DEMO03': { id: 'HIELO-DEMO03', tipo: 'hielo', mcn: 'DEMO0000000003AB', nombre: 'Hielo 3 (muestra)', modelo: 'Hielo en bolsa · monedas, billetes, tarjeta y QR de Mercado Pago', programa: 'PukuiCloud ICE',
+      cliente: 'Cliente de muestra', sede: 'Roldán · estación de servicio', ciudad: 'Roldán', lat: -32.9, lon: -60.91, instalada_ms: hoy - 40 * DIA,
+      tec: { equipo: 'DEMO0000000003AB', ultimo_contacto_ms: ahora - 40000, en_linea: true, umbral_s: 300, servidor_visto_ms: ahora - 60000, servidor_cada_s: 180 },
+      hielo: { estado_valido: true, estado_ms: ahora - 40000, encendida: true, bloqueada: false, bolsas: 37,
+        alertas: [{ key: 'S6', label: 'Falta hielo', tipo: 'aviso' }], activos: ['Fabricando hielo'],
+        valores: { S1: 1, S2: 0, S3: 0, S4: 1, S5: 0, S6: 1, S7: 0, S8: 0, S9: 0, S10: 0, S11: 0, S12: 0, S13: 0, S14: 0, S15: 0, S16: 1, S17: 0 },
+        config: { formato: 'ice', reloj: '', luz_on: '19:00', luz_off: '07:00', ph0: 1, retardo_bolsa: 380, sellado: 42, bolsas: 37,
+          pulso_moneda: '100.00', pulso_billete: '1000.00', tarjeta_ic: '0.00', vuelto: '100.00',
+          canales: [[2, 2000, 2740], [4, 3000, 5480], [5, 4000, 6850], [7, 5000, 9590]].map(([kg, precio, ad], i) => ({ canal: i + 1, peso_ad: ad, precio: precio.toFixed(2), cantidad: kg.toFixed(2) }))
+            .concat(Array.from({ length: 8 }, (_, i) => ({ canal: i + 5, peso_ad: 0, precio: '0.00', cantidad: '0.00' }))) }, config_ms: ahora - 3 * 3600000 } },
   };
   const temps = {};
   for (let d = dias; d >= 0; d--) {
@@ -45,6 +55,7 @@ export function generarDemo(ahora = Date.now()) {
   const ventas = [], devoluciones = [];
   let n = 0;
   for (const maq of Object.values(maquinas)) {
+    if (maq.tipo === 'hielo') continue;                   // la de hielo se genera aparte (cobra ella misma y pesa)
     const factor = maq.id === 'DEMO-01' ? 1 : 0.7;
     for (let t = Math.max(hoy - dias * DIA, maq.instalada_ms); t < ahora; t += 3600000) {
       const p = partesAR(t), dia = inicioDia(t);
@@ -107,6 +118,7 @@ export function generarDemo(ahora = Date.now()) {
   // cierres de monedero y billetero: uno por semana en cada máquina
   const cierres = [];
   for (const maq of Object.values(maquinas)) {
+    if (maq.tipo === 'hielo') continue;
     let desde = maq.instalada_ms + 10 * 3600000;
     for (let c = desde + 7 * DIA; c < ahora - DIA; c += 7 * DIA) {
       const billetes = Math.round((18000 + r() * 22000) / 100) * 100, monedas = Math.round(1500 + r() * 3500);
@@ -114,5 +126,93 @@ export function generarDemo(ahora = Date.now()) {
       desde = c;
     }
   }
-  return { maquinas, ventas, devoluciones, tramos, temps, cierres };
+  const h = demoHielo(r, maquinas['HIELO-DEMO03'], ahora, temps);
+  ventas.push(...h.ventas);
+  // medidor de muestra: 2,1 kW fabricando y 0,15 kW en stand by, con algo de ruido en cada lectura
+  const ini = ahora - 12 * DIA + 3 * 3600000;
+  const lecturas = [ini, ahora - 7 * DIA, ahora - 3 * DIA + 5 * 3600000, ahora - 2 * 3600000].map((ms, i) => {
+    const p = produccion(h.eventos, ini, ms, ms);
+    return { ms, kwh: Math.round((8000 + (p.tot.marcha * 2.1 + (p.tot.lleno + p.tot.falla) * 0.15) / 3600000 + (i ? (r() - 0.5) * 0.6 : 0)) * 10) / 10, nota: i === 0 ? 'Primera lectura' : '' };
+  });
+  maquinas['HIELO-DEMO03'].costos = { precio_kwh: 165, costo_bolsa: 48, lecturas };
+  return { maquinas, ventas, devoluciones, tramos, temps, cierres, eventos: h.eventos, comandos: h.comandos };
+}
+
+function cobroQR(maq, vid, ms, monto, bolsa) {
+  const id = 'MP-' + vid;
+  return { id: maq.id + '_' + id, maquina_id: maq.id, venta_id: id, order_id: 'ORDDEMO' + vid, pago_id: 'PAGODEMO' + vid, medio: 'qr', cuotas: null,
+    comision: Math.round(monto * 0.0099), neto: monto - Math.round(monto * 0.0099),
+    producto_id: bolsa ? '1' : '2', producto: bolsa ? 'Hielo en bolsa' : 'Hielo a granel', producto_detalle: 'Canal ' + (bolsa ? 1 : 2),
+    precio: monto, monto, kg: bolsa ? 3 : 10, kg_origen: 'catalogo', bolsas: bolsa ? 1 : 0, bolsas_origen: 'catalogo', tipo_venta: bolsa ? 'bolsa' : 'granel',
+    prueba: false, estado_pago: 'aprobado', estado_entrega: 'pulsos_confirmados', creado_ms: ms - 20000, pagado_ms: ms, resultado_ms: ms + 6000, fecha_ms: ms,
+    devuelto: 0, devoluciones: [], origen: 'firebase_qr', sin_dato: [],
+    pasos: [{ tipo: 'orden_creada', ms: ms - 20000 }, { tipo: 'pagado', ms }, { tipo: 'entregado', ms: ms + 6000 }] };
+}
+
+// Máquina de hielo en bolsa de muestra: cada venta la registra la máquina (monedas, billetes o tarjeta) con los kilos pesados.
+function demoHielo(r, maq, ahora, temps) {
+  const ventas = [], eventos = [];
+  let n = 0;
+  for (let t = maq.instalada_ms; t < ahora; t += 3600000) {
+    const p = partesAR(t), dia = inicioDia(t);
+    const lam = RITMO[p.h] * (p.dow >= 5 ? 1.6 : 1) * (0.6 + Math.max(0, (temps[dia] ?? 27) - 20) / 12) * 0.9;
+    const cuantas = Math.floor(lam + r() * 1.2 - 0.3);
+    for (let k = 0; k < cuantas; k++) {
+      const ms = t + Math.floor(r() * 3600000);
+      if (ms > ahora - 60000) continue;
+      const bolsa = r() < 0.8;
+      const kg = bolsa ? Math.round((2.9 + r() * 0.25) * 100) / 100 : Math.round((9.7 + r() * 0.6) * 100) / 100;
+      const monto = bolsa ? 2500 : 6000;
+      const elegido = elegir(r, [['monedas', 15], ['billetes', 55], ['tarjeta_ic', 10], ['qr', 20]]);
+      // Cobro por QR de Mercado Pago: la máquina lo recibe como pulsos de monedas y lo anota como venta en monedas
+      const medio = elegido === 'qr' ? 'monedas' : elegido;
+      const vid = ms.toString(36).toUpperCase() + '-D' + (++n);
+      if (elegido === 'qr') ventas.push(cobroQR(maq, vid, ms - 15000 - Math.floor(r() * 30000), monto, bolsa));
+      ventas.push({ id: maq.id + '_' + vid, maquina_id: maq.id, venta_id: vid, order_id: null, pago_id: null, medio, cuotas: null, comision: null, neto: null,
+        producto_id: bolsa ? '1' : '2', producto: bolsa ? 'Hielo en bolsa' : 'Hielo a granel', producto_detalle: 'Canal ' + (bolsa ? 1 : 2),
+        canal: bolsa ? '1' : '2', precio: monto, monto, kg, kg_origen: 'maquina', bolsas: bolsa ? 1 : 0, bolsas_origen: 'maquina', tipo_venta: bolsa ? 'bolsa' : 'granel',
+        prueba: false, estado_pago: 'aprobado', estado_entrega: 'no_corresponde', entrega_fisica: 'medida', creado_ms: ms, pagado_ms: ms, fecha_ms: ms,
+        devuelto: 0, devoluciones: [], origen: 'pukuicloud', equipo: maq.mcn, sin_dato: medio === 'tarjeta_ic' ? ['comision_y_neto'] : [],
+        pasos: [{ tipo: 'venta_maquina', ms, txt: 'Venta registrada por la máquina' }] });
+    }
+  }
+  // un cobro por QR de hace 3 horas que la máquina no anotó: el panel lo marca para revisar
+  ventas.push(cobroQR(maq, 'SINREG', ahora - 3 * 3600000, 2500, true));
+  // historial: fabricación diaria, falta de hielo en las tardes de calor, bolsas y alguna falla
+  const ev = (ms, codigo, txt, nivel) => eventos.push({ id: maq.id + '_' + ms + '_' + codigo, maquina_id: maq.id, ms, codigo, txt, nivel, origen: 'demo' });
+  // producción: fabrica hasta llenar el depósito (más rápido de noche), para, y vuelve a arrancar cuando se vende;
+  // de vez en cuando salta la protección por alta presión en las tardes de calor
+  for (let t = maq.instalada_ms + 6 * 3600000, primera = true; t < ahora; primera = false) {
+    // a veces se vacía del todo antes de volver a fabricar (llenado desde vacío: tarda bastante más)
+    const vacio = primera || r() < 0.18;
+    if (vacio) ev(t - 120000, '061', 'Falta hielo', 'aviso');
+    ev(t, '041', 'Fabricando hielo', 'info');
+    const calor = Math.max(0, (temps[inicioDia(t)] ?? 27) - 24) / 8, hora = partesAR(t).h;
+    const llenar = (vacio ? 5.5 + r() * 2 : 1.2 + r() * 1.4 + calor) * 3600000 * (hora < 8 ? 0.8 : 1.1);
+    if (r() < 0.08 + calor * 0.06 && hora >= 12 && hora < 20) {
+      const corte = t + llenar * (0.3 + r() * 0.4);
+      if (corte >= ahora) break;
+      ev(corte, '121', 'Protección por alta presión', 'falla');
+      t = corte + (25 + r() * 40) * 60000;
+      continue;
+    }
+    if (t + llenar >= ahora) break;
+    ev(t + llenar, '051', 'Depósito de hielo lleno', 'info');
+    const venta = hora >= 9 && hora < 21 ? 0.7 + r() * 1.6 : 3 + r() * 4;   // de noche casi no se vende: tarda más en volver a fabricar
+    t += llenar + venta * 3600000;
+  }
+  for (let d = Math.ceil((ahora - maq.instalada_ms) / DIA); d >= 0; d--) {
+    const dia = inicioDia(ahora) - d * DIA;
+    if ((temps[dia] ?? 27) > 29 && dia + 17 * 3600000 < ahora) { ev(dia + 17 * 3600000, '061', 'Falta hielo', 'aviso'); if (dia + 18.5 * 3600000 < ahora) ev(dia + 18.5 * 3600000, '060', 'Falta hielo (se normalizó)', 'info'); }
+    if (d % 9 === 4 && dia + 11 * 3600000 < ahora) ev(dia + 11 * 3600000, '071', 'Faltan bolsas o falla de bolsa', 'aviso');
+  }
+  ev(ahora - 12 * DIA + 3 * 3600000, '101', 'Demora en la carga de agua', 'falla');
+  ev(ahora - 12 * DIA + 3.5 * 3600000, '100', 'Demora en la carga de agua (se normalizó)', 'info');
+  ev(ahora - 25 * 60000, '061', 'Falta hielo', 'aviso');
+  const comandos = [
+    { id: 'demo-cmd-1', maquina_id: maq.id, accion: 'control', dato: '4', quien: 'tecnico@muestra.com', ms: ahora - 2 * DIA, estado: 'ok', detalle: 'La máquina confirmó' },
+    { id: 'demo-cmd-2', maquina_id: maq.id, accion: 'control', dato: '5', quien: 'tecnico@muestra.com', ms: ahora - 2 * DIA + 1800000, estado: 'ok', detalle: 'La máquina confirmó' },
+    { id: 'demo-cmd-3', maquina_id: maq.id, accion: 'actualizar', quien: 'encargado@muestra.com', ms: ahora - 3600000, estado: 'ok', detalle: 'Datos actualizados' },
+  ];
+  return { ventas, eventos, comandos };
 }
