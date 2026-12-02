@@ -32,7 +32,7 @@ export function generarDemo(ahora = Date.now()) {
         terminal_id: 'NEWLAND_N950__DEMO2', productos: CATALOGO.map(p => ({ ...p, precio: precio(p.id, ahora, cambio) })) } },
     'HIELO-DEMO03': { id: 'HIELO-DEMO03', tipo: 'hielo', mcn: 'DEMO0000000003AB', nombre: 'Hielo 3 (muestra)', modelo: 'Hielo en bolsa · monedas, billetes, tarjeta y QR de Mercado Pago', programa: 'PukuiCloud ICE',
       cliente: 'Cliente de muestra', sede: 'Roldán · estación de servicio', ciudad: 'Roldán', lat: -32.9, lon: -60.91, instalada_ms: hoy - 40 * DIA,
-      stock: { capacidad_kg: 100, produccion_kg_dia: 640, derretimiento_kg_h: 4 },
+      stock: { capacidad_kg: 100, produccion_kg_dia: 640, derretimiento_kg_h: 4, derretimiento_kg_h_c: 0.15, ciudad: 'Rosario (muestra)', lat: -32.95, lon: -60.66 },
       tec: { equipo: 'DEMO0000000003AB', ultimo_contacto_ms: ahora - 40000, en_linea: true, umbral_s: 300, servidor_visto_ms: ahora - 60000, servidor_cada_s: 180 },
       hielo: { estado_valido: true, estado_ms: ahora - 40000, encendida: true, bloqueada: false, bolsas: 37,
         alertas: [{ key: 'S6', label: 'Falta hielo', tipo: 'aviso' }], activos: ['Fabricando hielo'],
@@ -47,6 +47,11 @@ export function generarDemo(ahora = Date.now()) {
     const t = hoy - d * DIA;
     temps[t] = Math.round((27 + 5 * Math.sin(d / 6) + (r() - 0.5) * 6) * 10) / 10;
   }
+  // temperatura de cada hora: la máxima del día a las 15 h y 9 °C menos a las 3 h
+  const tempHora = ms => {
+    const h = Math.floor(ms / 3600000) * 3600000, max = temps[inicioDia(h)] ?? 27;
+    return Math.round((max - 9 * (1 - (1 + Math.cos(2 * Math.PI * (partesAR(h).h - 15) / 24)) / 2)) * 10) / 10;
+  };
   const tramos = [
     { maquina_id: 'DEMO-01', desde_ms: hoy - 9 * DIA + 15.2 * 3600000, hasta_ms: hoy - 9 * DIA + 16.1 * 3600000 },
     { maquina_id: 'DEMO-02', desde_ms: hoy - 4 * DIA + 3 * 3600000, hasta_ms: hoy - 4 * DIA + 3.4 * 3600000 },
@@ -127,7 +132,7 @@ export function generarDemo(ahora = Date.now()) {
       desde = c;
     }
   }
-  const h = demoHielo(r, maquinas['HIELO-DEMO03'], ahora, temps);
+  const h = demoHielo(r, maquinas['HIELO-DEMO03'], ahora, temps, tempHora);
   ventas.push(...h.ventas);
   // medidor de muestra: 2,1 kW fabricando y 0,15 kW en stand by, con algo de ruido en cada lectura
   const ini = ahora - 12 * DIA + 3 * 3600000;
@@ -136,7 +141,7 @@ export function generarDemo(ahora = Date.now()) {
     return { ms, kwh: Math.round((8000 + (p.tot.marcha * 2.1 + (p.tot.lleno + p.tot.falla) * 0.15) / 3600000 + (i ? (r() - 0.5) * 0.6 : 0)) * 10) / 10, nota: i === 0 ? 'Primera lectura' : '' };
   });
   maquinas['HIELO-DEMO03'].costos = { precio_kwh: 165, costo_bolsa: 48, lecturas };
-  return { maquinas, ventas, devoluciones, tramos, temps, cierres, eventos: h.eventos, comandos: h.comandos };
+  return { maquinas, ventas, devoluciones, tramos, temps, tempHora, cierres, eventos: h.eventos, comandos: h.comandos };
 }
 
 function cobroQR(maq, vid, ms, monto, bolsa) {
@@ -151,7 +156,7 @@ function cobroQR(maq, vid, ms, monto, bolsa) {
 }
 
 // Máquina de hielo en bolsa de muestra: cada venta la registra la máquina (monedas, billetes o tarjeta) con los kilos pesados.
-function demoHielo(r, maq, ahora, temps) {
+function demoHielo(r, maq, ahora, temps, tempHora) {
   const ventas = [], eventos = [];
   let n = 0;
   for (let t = maq.instalada_ms; t < ahora; t += 3600000) {
@@ -181,10 +186,10 @@ function demoHielo(r, maq, ahora, temps) {
   ventas.push(cobroQR(maq, 'SINREG', ahora - 3 * 3600000, 2500, true));
   // historial: fabricación diaria, falta de hielo en las tardes de calor, bolsas y alguna falla
   const ev = (ms, codigo, txt, nivel) => eventos.push({ id: maq.id + '_' + ms + '_' + codigo, maquina_id: maq.id, ms, codigo, txt, nivel, origen: 'demo' });
-  // producción simulada con el depósito de verdad (100 kg): fabrica ~27 kg/h (menos con calor), se derriten 4 kg/h,
+  // producción simulada con el depósito de verdad (100 kg): fabrica ~27 kg/h (menos con calor), se derriten 0,15 kg/h por °C,
   // las ventas sacan los kilos pesados. Avisa «lleno» al llegar a 100 kg, vuelve a fabricar cuando baja 12 kg,
   // y avisa «falta hielo» si las ventas lo vacían. Alguna protección por alta presión en las tardes de calor.
-  const CAP = 100, DERR = 4, PASO = 2 * 60000;
+  const CAP = 100, K_DERR = 0.15, PASO = 2 * 60000;
   const vk = ventas.filter(v => v.kg_origen === 'maquina').sort((a, b) => a.fecha_ms - b.fecha_ms);
   let s = 0, est = 'marcha', vuelve = 0, iv = 0, vacioAvisado = true, aguaHecha = false;
   const t0 = maq.instalada_ms + 6 * 3600000, falloAgua = ahora - 12 * DIA + 3 * 3600000;
@@ -193,7 +198,7 @@ function demoHielo(r, maq, ahora, temps) {
     const calor = Math.max(0, (temps[inicioDia(t)] ?? 27) - 24) / 8, hora = partesAR(t).h, dt = PASO / 3600000;
     while (iv < vk.length && vk[iv].fecha_ms < t) { if (vk[iv].fecha_ms >= t0) s -= vk[iv].kg; iv++; }
     if (est === 'marcha') s += 27 * (1 - 0.15 * Math.min(1, calor)) * (0.93 + r() * 0.14) * dt;
-    s -= DERR * dt;
+    s -= K_DERR * Math.max(0, tempHora(t)) * dt;
     if (s <= 0) { s = 0; if (!vacioAvisado) { ev(t, '061', 'Falta hielo', 'aviso'); vacioAvisado = true; } }
     else if (s > 15) vacioAvisado = false;
     if (est === 'marcha' && s >= CAP) { s = CAP; est = 'lleno'; ev(t, '051', 'Depósito de hielo lleno', 'info'); }

@@ -234,3 +234,35 @@ test('stock de hielo: balance con los eventos reales del 01/12 y valores por def
   // sin avisos no hay modelo
   assert.equal(C.stockHielo(par, [ev('11:36', '041', 'Fabricando hielo')], [], desde, hasta, ahora).sinAncla, true);
 });
+
+test('stock de hielo: derretimiento por grado con la temperatura de cada hora', () => {
+  const ev = (h, codigo) => ({ ms: AR('2026-12-01T' + h + ':00'), codigo });
+  const evs = [ev('16:39', '051'), ev('20:57', '041'), ev('21:18', '051')];
+  const desde = AR('2026-12-01T00:00:00'), hasta = desde + C.DIA, ahora = AR('2026-12-01T23:30:00');
+  const base = { capacidad_kg: 75, produccion_kg_dia: 450, derretimiento_kg_h: 1 };
+  // sin ubicación o sin k: se usa el fijo aunque haya temperatura
+  const fijo = C.parametrosStock({ stock: base }), T25 = () => 25;
+  assert.equal(fijo.derretimiento_kg_h_c, null); assert.equal(fijo.fuente.derretimiento_kg_h_c, 'sin_cargar');
+  assert.equal(C.usaTemperatura(C.parametrosStock({ stock: { ...base, derretimiento_kg_h_c: 0.04 } }), T25), false);
+  const par = C.parametrosStock({ stock: { ...base, derretimiento_kg_h_c: 0.04, ciudad: 'Rosario', lat: -32.95, lon: -60.66 } });
+  assert.deepEqual(par.ubicacion, { ciudad: 'Rosario', lat: -32.95, lon: -60.66 });
+  assert.equal(C.usaTemperatura(par, T25), true); assert.equal(C.usaTemperatura(par, null), false);
+  // con 25 °C fijos y k = 0,04 es lo mismo que 1 kg/h fijo
+  const a = C.stockHielo(fijo, evs, [], desde, hasta, ahora), b = C.stockHielo(par, evs, [], desde, hasta, ahora, null, T25);
+  assert.ok(Math.abs(a.actual.kg - b.actual.kg) < 1e-9 && Math.abs(a.correcciones[0].modelado - b.correcciones[0].modelado) < 1e-9);
+  assert.equal(b.conTemp, true); assert.ok(Math.abs(b.actual.derretimiento_kg_h - 1) < 1e-12);
+  // temperatura que cambia hora por hora: 30 °C hasta las 19 h y 10 °C después (hora de Argentina)
+  const T = ms => ms < AR('2026-12-01T19:00:00') ? 30 : 10;
+  // 16:39 → 20:57: 2 h 21 min a 1,2 kg/h + 1 h 57 min a 0,4 kg/h = 2,82 + 0,78 = 3,6 kg derretidos
+  assert.ok(Math.abs(C.derretidoEntre(par, T, AR('2026-12-01T16:39:00'), AR('2026-12-01T20:57:00')) - 3.6) < 1e-9);
+  const c = C.stockHielo(par, evs, [], desde, hasta, ahora, null, T);
+  // en el lleno de 21:18 el modelo estimaba 75 − 3,6 (parada) + 21 min × (18,75 − 0,4) = 77,8225 (sin tope)
+  assert.ok(Math.abs(c.correcciones[0].modelado - (75 - 3.6 + 0.35 * 18.35)) < 1e-9, String(c.correcciones[0].modelado));
+  // ahora (23:30): 2 h 12 min a 0,4 kg/h desde el lleno de 21:18
+  assert.ok(Math.abs(c.actual.kg - (75 - 2.2 * 0.4)) < 1e-9);
+  // sin dato de temperatura en una hora: esa hora va con el fijo
+  assert.equal(C.derretimientoEn(par, () => null, ahora), 1);
+  // Open-Meteo con timeformat=unixtime
+  const om = C.tempHoraDesdeOpenMeteo({ hourly: { time: [1796180400, 1796184000], temperature_2m: [22.5, null] } });
+  assert.equal(om.temp(1796180400 * 1000 + 1800000), 22.5); assert.equal(om.temp(1796184000 * 1000), null);
+});

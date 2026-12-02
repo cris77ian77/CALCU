@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '2.5';
+export const VERSION_PANEL = '2.6';
 export const FECHA_PANEL = '02/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -17,7 +17,7 @@ const ROLES_CIERRE = ['dueno', 'empleado', 'tecnico'];
 
 const S = {
   rol: null, email: null, uid: null, acceso: null, verDinero: true,
-  maquinas: {}, ventas: new Map(), devoluciones: new Map(), tramos: new Map(), cierres: new Map(), accesos: [], temps: {},
+  maquinas: {}, ventas: new Map(), devoluciones: new Map(), tramos: new Map(), cierres: new Map(), accesos: [], temps: {}, tempHora: {}, tempHoraDemo: null,
   eventos: new Map(), comandos: new Map(),   // máquinas de hielo: historial de la máquina y comandos enviados desde el panel
   periodo: 'hoy', desdeTxt: '', hastaTxt: '', f: { sede: '', maquina: '', producto: '', medio: '' },
   elegida: null,            // null = todavía no eligió; '' = todas; id = una máquina
@@ -42,7 +42,7 @@ setInterval(() => { if (S.rol) render(); }, 30000);   // refresca tiempos relati
 async function iniciarDemo() {
   const { generarDemo } = await import('./demo.js');
   const d = generarDemo();
-  S.rol = 'demo'; S.maquinas = d.maquinas; S.temps = d.temps;
+  S.rol = 'demo'; S.maquinas = d.maquinas; S.temps = d.temps; S.tempHoraDemo = d.tempHora || null;
   d.ventas.forEach(v => S.ventas.set(v.id, v));
   d.devoluciones.forEach(v => S.devoluciones.set(v.id, v));
   d.tramos.forEach(v => S.tramos.set(v.id, v));
@@ -213,6 +213,22 @@ async function cargarTemperaturas() {
     (j.daily?.time || []).forEach((t, i) => { const d = C.diaDesdeTxt(t); if (d != null && j.daily.temperature_2m_max[i] != null) S.temps[d] = j.daily.temperature_2m_max[i]; });
     pedirRender();
   } catch { /* sin clima: la tarjeta lo indica */ }
+}
+
+// Temperatura hora por hora en la ciudad de una máquina de hielo (Open-Meteo, últimos 92 días), para el derretimiento
+// por grado del stock. Devuelve temp(ms) → °C, o null mientras no llegó (el stock usa el derretimiento fijo).
+// Se vuelve a pedir cada hora; si falla, se reintenta a los 10 minutos.
+function tempDe(par) {
+  if (!par.ubicacion || par.derretimiento_kg_h_c == null) return null;
+  if (DEMO) return S.tempHoraDemo;
+  const { lat, lon } = par.ubicacion, clave = lat.toFixed(3) + ',' + lon.toFixed(3), x = S.tempHora[clave];
+  const espera = x ? (x.temp ? 60 : 10) * 60000 : 0;
+  if (x && ahora() - x.pedido < espera) return x.temp;
+  S.tempHora[clave] = { pedido: ahora(), temp: x?.temp || null };
+  fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m&past_days=92&forecast_days=1&timeformat=unixtime&timezone=GMT`)
+    .then(r => r.json()).then(j => { const t = C.tempHoraDesdeOpenMeteo(j); if (t.mapa.size) { S.tempHora[clave].temp = t.temp; pedirRender(); } })
+    .catch(() => { /* sin temperatura: se usa el derretimiento fijo */ });
+  return x?.temp || null;
 }
 
 // ======================= escrituras (con auditoría) =======================
@@ -588,6 +604,7 @@ function vEstado() {
 
 // ---------- STOCK (máquinas de hielo): hielo estimado en el depósito ----------
 // Balance de kilos que se corrige con los avisos de la máquina (lleno = capacidad, falta hielo = 0). Ver C.stockHielo.
+const kFmt = x => x.toLocaleString('es-AR', { maximumFractionDigits: 4 });   // derretimiento por grado (0,042)
 const kgTxt = (x, dec = 0) => x == null ? 'Sin dato' : x.toLocaleString('es-AR', { maximumFractionDigits: dec, minimumFractionDigits: 0 }) + ' kg';
 function horasTxt(h) {
   if (h == null || !Number.isFinite(h)) return '—';
@@ -608,7 +625,11 @@ function vStock() {
     // del estado actual se usa solo «depósito lleno» (sensor de lleno). «Falta hielo» puede seguir prendido mientras
     // se llena desde vacío: para el vacío vale el aviso 061 del historial, que marca el momento exacto.
     const estado = hl.estado_ms ? { ms: hl.estado_ms, lleno: val.S5 === 1 } : null;
-    const st = C.stockHielo(par, evs, vs, r.desde, r.hasta, t0, estado);
+    const temp = tempDe(par), conTemp = C.usaTemperatura(par, temp);
+    const st = C.stockHielo(par, evs, vs, r.desde, r.hasta, t0, estado, temp);
+    const mAhora = C.derretimientoEn(par, temp, t0), Tahora = conTemp ? temp(t0) : null;
+    const lugar = par.ubicacion ? (par.ubicacion.ciudad || 'la ubicación cargada') : '';
+    const mTxt = conTemp && Tahora != null ? `con ${numFmt.format(Tahora)} °C en ${lugar}` : 'fijo';
     const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
     const rit = C.ritmoHielo(vs, t0, 7);
     const boton = editable ? `<button class="btn" data-stock="${esc(m.id)}">Cargar variables</button>` : '';
@@ -619,7 +640,7 @@ function vStock() {
       const a = st.actual, b = st.balance, an = st.ancla;
       const anTxt = (an.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo') + ' · ' + C.fechaHoraTxt(an.ms) + (an.origen === 'estado' ? ' (estado leído de la máquina)' : '');
       const caja = (cls, et, v, sub) => `<div class="prod-kpi ${cls}"><span>${et}</span><b>${v}</b><span>${sub}</span></div>`;
-      const consumoH = rit.kgH + par.derretimiento_kg_h, neto = par.produccion_kg_h - par.derretimiento_kg_h - rit.kgH;
+      const consumoH = rit.kgH + mAhora, neto = par.produccion_kg_h - mAhora - rit.kgH;
       const sinFabricar = consumoH > 0 ? a.kg / consumoH : null;
       const siFabrica = neto >= 0 ? 'La producción alcanza: se mantiene lleno' : 'Se vacía en ~' + horasTxt(a.kg / -neto);
       const bolsasDias = hl.bolsas != null && rit.bolsasDia > 0 ? hl.bolsas / rit.bolsasDia : null;
@@ -628,10 +649,10 @@ function vStock() {
           ${caja('lleno', 'Hielo en el depósito', '~' + kgTxt(a.kg), `de ${kgTxt(par.capacidad_kg)} · ${pctFmt.format(a.pct)} · ±${kgTxt(Math.max(1, a.margen))}<div class="st-medidor"><span style="width:${Math.round(a.pct * 100)}%"></span></div>`)}
           ${caja('ciclo', 'Último aviso de la máquina', esc(an.tipo === 'lleno' ? 'Lleno' : 'Vacío'), esc(anTxt))}
           ${caja('marcha', 'Desde ese aviso', '+' + kgTxt(b.producido) + ' / −' + kgTxt(b.vendido + b.derretido), `fabricó ${kgTxt(b.producido)} en ${horasTxt(b.horasMarcha)} · vendió ${kgTxt(b.vendido, 1)} en ${b.ventas} ventas · se derritieron ${kgTxt(b.derretido)}`)}
-          ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(par.derretimiento_kg_h, 1)}/h de derretimiento`)}
+          ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(mAhora, 1)}/h de derretimiento (${esc(mTxt)})`)}
           ${caja('marcha', 'Si sigue fabricando', neto >= 0 ? 'Alcanza' : '~' + horasTxt(a.kg / -neto), siFabrica)}
           ${caja('ciclo', 'Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', hl.bolsas == null ? 'La máquina no informó' : bolsasDias != null ? `dato de la máquina · alcanzan ~${horasTxt(bolsasDias * 24)} a ${numFmt.format(Math.round(rit.bolsasDia * 10) / 10)} por día` : 'dato de la máquina · sin ventas en bolsa en 7 días')}
-        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h) − lo vendido (pesado por la máquina) − lo derretido. Se corrige sola cada vez que la máquina avisa «Depósito lleno» o «Falta hielo». El margen crece con el tiempo desde el último aviso.` });
+        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(par.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)}; ahora ${kgTxt(mAhora, 2)}/h)` : ''}. Se corrige sola cada vez que la máquina avisa «Depósito lleno» o «Falta hielo». El margen crece con el tiempo desde el último aviso.` });
       // 2) en el período
       const span = Math.min(r.hasta, t0) - r.desde;
       const ticks = [];
@@ -655,15 +676,24 @@ function vStock() {
       h += tarjeta('Hielo en el depósito durante el período' + titulo, ley + graf + tablaC, { ancha: true, ayuda: 'Pasá el dedo o el mouse por el gráfico para ver los kilos estimados. Los puntos son los avisos de la máquina: ahí el cálculo se corrige al valor real.' });
     }
     // 3) variables del modelo
-    const pd = C.produccionSegunDatos(par, evs, vs, t0);
-    const ORIGEN = { cargado: 'Cargado', por_defecto: 'Por defecto' };
-    const llT = par.produccion_kg_h > par.derretimiento_kg_h ? par.capacidad_kg / (par.produccion_kg_h - par.derretimiento_kg_h) : null;
+    const pd = C.produccionSegunDatos(par, evs, vs, t0, temp);
+    const ORIGEN = { cargado: 'Cargado', por_defecto: 'Por defecto', sin_cargar: 'Sin cargar' };
+    const llT = par.produccion_kg_h > mAhora ? par.capacidad_kg / (par.produccion_kg_h - mAhora) : null;
     const filasV = C.VARIABLES_STOCK.map(([k, etq, uni, para]) => {
-      const datos = k === 'produccion_kg_dia' && pd ? `${kgTxt(pd.kgDia)} cada 24 h (${kgTxt(pd.kgH, 1)}/h) · ${pd.llenados} llenado${pd.llenados > 1 ? 's' : ''} desde vacío` : '—';
-      return `<tr><td><b>${esc(etq)}</b><br><span class="muted">${esc(para)}</span></td><td class="num"><b>${numFmt.format(par[k])}</b> ${esc(uni)}</td><td>${ORIGEN[par.fuente[k]]}${par.fuente[k] === 'cargado' ? '' : ' (' + numFmt.format(C.STOCK_DEFECTO[k]) + ')'}</td><td>${datos}</td></tr>`;
-    }).join('');
+      const datos = k === 'produccion_kg_dia' && pd ? `${kgTxt(pd.kgDia)} cada 24 h (${kgTxt(pd.kgH, 1)}/h) · ${pd.llenados} llenado${pd.llenados > 1 ? 's' : ''} desde vacío`
+        : k === 'derretimiento_kg_h_c' && par[k] != null
+          ? (!par.ubicacion ? 'Falta cargar la ubicación: se usa el fijo'
+            : conTemp ? `Ahora ${kgTxt(mAhora, 2)}/h${Tahora != null ? ' con ' + numFmt.format(Tahora) + ' °C' : ''} · a 15 °C ${kgTxt(par[k] * 15, 2)}/h · a 35 °C ${kgTxt(par[k] * 35, 2)}/h`
+            : 'Esperando la temperatura: mientras tanto se usa el fijo')
+        : '—';
+      const valor = par[k] == null ? '—' : `<b>${k === 'derretimiento_kg_h_c' ? kFmt(par[k]) : numFmt.format(par[k])}</b> ${esc(uni)}`;
+      const origen = ORIGEN[par.fuente[k]] + (par.fuente[k] === 'por_defecto' ? ' (' + numFmt.format(C.STOCK_DEFECTO[k]) + ')' : par.fuente[k] === 'sin_cargar' ? ' (se usa el fijo)' : '');
+      return `<tr><td><b>${esc(etq)}</b><br><span class="muted">${esc(para)}</span></td><td class="num">${valor}</td><td>${origen}</td><td>${datos}</td></tr>`;
+    }).join('') + `<tr><td><b>Ubicación para la temperatura</b><br><span class="muted">Ciudad de la máquina: de ahí sale la temperatura de cada hora (Open-Meteo).</span></td>
+      <td class="num">${par.ubicacion ? esc(par.ubicacion.ciudad || '') + ' <span class="muted">(' + par.ubicacion.lat + ', ' + par.ubicacion.lon + ')</span>' : '—'}</td>
+      <td>${par.ubicacion ? 'Cargado' : 'Sin cargar'}</td><td>${conTemp && Tahora != null ? 'Ahora ' + numFmt.format(Tahora) + ' °C' : '—'}</td></tr>`;
     const derivadas = `<tr><td>Producción por hora</td><td class="num">${kgTxt(par.produccion_kg_h, 2)}/h</td><td>Calculado</td><td>—</td></tr>
-      <tr><td>Ganancia neta fabricando (producción − derretimiento)</td><td class="num">${kgTxt(par.produccion_kg_h - par.derretimiento_kg_h, 2)}/h</td><td>Calculado</td><td>—</td></tr>
+      <tr><td>Ganancia neta fabricando (producción − derretimiento ${conTemp ? 'de ahora' : 'fijo'})</td><td class="num">${kgTxt(par.produccion_kg_h - mAhora, 2)}/h</td><td>Calculado</td><td>—</td></tr>
       <tr><td>Llenado desde vacío sin ventas</td><td class="num">${llT != null ? horasTxt(llT) : 'No se llena'}</td><td>Calculado</td><td>${pd ? 'Último medido: ' + horasTxt(pd.ultimo.marcha / H_) + ' fabricando (' + horasTxt(pd.ultimo.dur / H_) + ' en total)' : 'Sin llenados desde vacío registrados'}</td></tr>`;
     h += tarjeta('Variables del modelo' + titulo, `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Variable</th><th class="num">Valor que se usa</th><th>Origen</th><th>Según los datos de la máquina</th></tr></thead><tbody>${filasV}${derivadas}</tbody></table></div>${boton}`,
       { ancha: true, ayuda: 'Los valores por defecto sirven hasta que cargues los de esta máquina. La columna «según los datos» sale de los llenados desde vacío que registró la máquina (con la capacidad y el derretimiento cargados): sirve para ajustar la producción.' });
@@ -675,8 +705,10 @@ function formStock(id) {
   const m = S.maquinas[id] || {}, s = m.stock || {};
   abrirModal(`<h2>Variables del stock · ${esc(m.nombre || id)}</h2>
     <form id="form-stock" class="form" data-id="${esc(id)}">
-      ${C.VARIABLES_STOCK.map(([k, etq, uni, para]) => `<label>${esc(etq)} (${esc(uni)})<input name="${k}" inputmode="decimal" value="${esc(s[k] ?? '')}" placeholder="Por defecto ${numFmt.format(C.STOCK_DEFECTO[k])}"><span class="muted">${esc(para)}</span></label>`).join('')}
-      <p class="ayuda" style="grid-column:1/-1">Dejá vacío para usar el valor por defecto.</p>
+      ${C.VARIABLES_STOCK.map(([k, etq, uni, para]) => `<label>${esc(etq)} (${esc(uni)})<input name="${k}" inputmode="decimal" value="${esc(s[k] ?? '')}" placeholder="${C.STOCK_DEFECTO[k] == null ? 'Vacío: se usa el fijo' : 'Por defecto ' + numFmt.format(C.STOCK_DEFECTO[k])}"><span class="muted">${esc(para)}</span></label>`).join('')}
+      <label>Ciudad de la máquina<input name="ciudad" value="${esc(s.ciudad ?? '')}" placeholder="Ej.: Rosario"><span class="muted">Solo para mostrar.</span></label>
+      <label>Ubicación (latitud, longitud)<input name="ubicacion" value="${esc(s.lat != null && s.lon != null ? s.lat + ', ' + s.lon : '')}" placeholder="Ej.: -32.95, -60.66"><span class="muted">De ahí sale la temperatura de cada hora.</span></label>
+      <p class="ayuda" style="grid-column:1/-1">Dejá vacío para usar el valor por defecto. El derretimiento por grado se calibra con los datos de la máquina.</p>
       <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
 }
 
@@ -1154,6 +1186,14 @@ document.addEventListener('submit', async e => {
         stock[k] = n;
       }
       if (stock.capacidad_kg === 0) throw new Error('La capacidad del depósito no puede ser 0');
+      stock.ciudad = String(fd.get('ciudad') ?? '').trim() || null;
+      const ub = String(fd.get('ubicacion') ?? '').trim();
+      if (ub === '') { stock.lat = null; stock.lon = null; }
+      else {
+        const m2 = ub.match(/^\s*(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+        if (!m2 || Math.abs(+m2[1]) > 90 || Math.abs(+m2[2]) > 180) throw new Error('Revisá la ubicación: latitud, longitud (ej.: -32.95, -60.66)');
+        stock.lat = +m2[1]; stock.lon = +m2[2];
+      }
       await guardarMaquina(f.dataset.id, { stock });
     } else if (f.id === 'form-costos') {
       const id = f.dataset.id, ant = S.maquinas[id]?.costos || {};

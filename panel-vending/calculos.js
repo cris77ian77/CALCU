@@ -202,19 +202,51 @@ export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now()
 // Balance de kilos: stock = stock en el último aviso + fabricado (horas en marcha × producción) − vendido (kilos pesados) − derretido.
 // Se corrige solo con los avisos de la máquina: «Depósito lleno» (051) = capacidad y «Falta hielo» (061) = 0.
 // El estado actual de la máquina (S5 lleno / S6 falta hielo) también sirve de aviso.
-export const STOCK_DEFECTO = { capacidad_kg: 100, produccion_kg_dia: 450, derretimiento_kg_h: 4 };
+// Derretimiento con temperatura (opcional): si está cargado «derretimiento por grado» (k) y hay temperatura de esa hora
+// en la ciudad de la máquina, lo que se derrite en la hora es k × temperatura. Si no, se usa el derretimiento fijo.
+// k se calibra fuera del panel (con Claude), con las reposiciones de la máquina.
+export const STOCK_DEFECTO = { capacidad_kg: 100, produccion_kg_dia: 450, derretimiento_kg_h: 4, derretimiento_kg_h_c: null };
 export const VARIABLES_STOCK = [
   ['capacidad_kg', 'Capacidad del depósito', 'kg', 'Cuánto hielo hay cuando la máquina avisa «Depósito lleno».'],
   ['produccion_kg_dia', 'Producción', 'kg cada 24 h', 'Lo que fabrica en un día entero en marcha. Se usa por hora: kg ÷ 24.'],
-  ['derretimiento_kg_h', 'Derretimiento', 'kg por hora', 'Lo que se pierde por hora, en marcha o parada.'],
+  ['derretimiento_kg_h', 'Derretimiento fijo', 'kg por hora', 'Lo que se pierde por hora, en marcha o parada. Se usa cuando no hay derretimiento por grado o falta la temperatura.'],
+  ['derretimiento_kg_h_c', 'Derretimiento por grado', 'kg por hora por °C', 'Con temperatura: lo que se derrite en cada hora = este valor × la temperatura de esa hora en la ciudad de la máquina.'],
 ];
 const numOk = v => v !== '' && v != null && Number.isFinite(Number(v)) && Number(v) >= 0;
+const coordOk = (v, lim) => v !== '' && v != null && Number.isFinite(Number(v)) && Math.abs(Number(v)) <= lim;
 /** Variables del modelo de una máquina: las cargadas en m.stock o, si no hay, las de por defecto. */
 export function parametrosStock(m) {
   const s = (m && m.stock) || {}, out = { fuente: {} };
-  for (const [k] of VARIABLES_STOCK) { out[k] = numOk(s[k]) ? Number(s[k]) : STOCK_DEFECTO[k]; out.fuente[k] = numOk(s[k]) ? 'cargado' : 'por_defecto'; }
+  for (const [k] of VARIABLES_STOCK) {
+    const ok = numOk(s[k]);
+    out[k] = ok ? Number(s[k]) : STOCK_DEFECTO[k];
+    out.fuente[k] = ok ? 'cargado' : STOCK_DEFECTO[k] == null ? 'sin_cargar' : 'por_defecto';
+  }
   out.produccion_kg_h = out.produccion_kg_dia / 24;
+  out.ubicacion = coordOk(s.lat, 90) && coordOk(s.lon, 180) ? { ciudad: String(s.ciudad || '').trim(), lat: Number(s.lat), lon: Number(s.lon) } : null;
   return out;
+}
+/** ¿Usa temperatura? Hace falta k cargado, la ubicación y una función temp(ms) → °C (o null si no hay dato de esa hora). */
+export const usaTemperatura = (params, temp) => params.derretimiento_kg_h_c != null && !!params.ubicacion && typeof temp === 'function';
+/** Derretimiento (kg/h) en un momento: k × temperatura de esa hora, o el fijo si no hay temperatura. */
+export function derretimientoEn(params, temp, ms) {
+  if (!usaTemperatura(params, temp)) return params.derretimiento_kg_h;
+  const T = temp(ms);
+  return T == null || !Number.isFinite(T) ? params.derretimiento_kg_h : params.derretimiento_kg_h_c * Math.max(0, T);
+}
+/** Kilos derretidos entre a y b (hora por hora si hay temperatura). */
+export function derretidoEntre(params, temp, a, b) {
+  if (!(b > a)) return 0;
+  if (!usaTemperatura(params, temp)) return params.derretimiento_kg_h * (b - a) / H;
+  let kg = 0;
+  for (let t = a; t < b;) { const fin = Math.min(b, Math.floor(t / H) * H + H); kg += derretimientoEn(params, temp, t) * (fin - t) / H; t = fin; }
+  return kg;
+}
+/** Temperatura por hora a partir de la respuesta de Open-Meteo pedida con timeformat=unixtime: ms → °C. */
+export function tempHoraDesdeOpenMeteo(j) {
+  const mapa = new Map(), ts = j?.hourly?.time || [], vs = j?.hourly?.temperature_2m || [];
+  ts.forEach((s, i) => { if (vs[i] != null) mapa.set(s * 1000, vs[i]); });
+  return { mapa, temp: ms => mapa.get(Math.floor(ms / H) * H) ?? null };
 }
 export const esKgMaquina = v => v.kg_origen === 'maquina' && v.kg > 0;
 const H = 3600000;
@@ -222,8 +254,8 @@ const H = 3600000;
 /** Simula el stock del depósito. eventos y ventas: los de esa máquina (cuantos más hacia atrás, mejor).
  *  estado: { ms, lleno, vacio } leído de la máquina (opcional). Devuelve la serie de puntos dentro de [desde, min(hasta, ahora)],
  *  el stock actual, las correcciones en cada aviso (cuánto se equivocó el modelo) y el balance desde el último aviso. */
-export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.now(), estado = null) {
-  const C = params.capacidad_kg, P = params.produccion_kg_h, M = params.derretimiento_kg_h;
+export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.now(), estado = null, temp = null) {
+  const C = params.capacidad_kg, P = params.produccion_kg_h, conTemp = usaTemperatura(params, temp);
   const anclas = eventos.filter(e => e.ms != null && e.ms <= ahora && ['051', '061'].includes(String(e.codigo ?? '').trim()))
     .map(e => ({ ms: e.ms, kg: String(e.codigo).trim() === '051' ? C : 0, tipo: String(e.codigo).trim() === '051' ? 'lleno' : 'vacio', origen: 'evento' }));
   if (estado && estado.ms != null && estado.ms <= ahora && (estado.lleno || estado.vacio))
@@ -240,6 +272,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   for (const t of prod.tramos) pts.push({ ms: t.desde, tipo: 'tramo', estado: t.estado });
   for (const v of ventas) if (esKgMaquina(v) && v.fecha_ms > ini.ms && v.fecha_ms <= ahora) pts.push({ ms: v.fecha_ms, tipo: 'venta', kg: v.kg });
   for (const a of anclas) if (a.ms > ini.ms) pts.push({ ...a, tipo: 'ancla', ancla: a.tipo });
+  if (conTemp) for (let x = Math.floor(ini.ms / H) * H + H; x < ahora; x += H) pts.push({ ms: x, tipo: 'hora' });   // la temperatura cambia cada hora
   pts.push({ ms: ahora, tipo: 'fin' });
   pts.sort((a, b) => a.ms - b.ms || (a.tipo === 'tramo' ? -1 : b.tipo === 'tramo' ? 1 : 0));
   // s = stock mostrado (entre 0 y la capacidad) · libre = el mismo balance sin topes: con él se mide el error en cada aviso
@@ -249,6 +282,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   const serie = [{ ms: t, kg: s }], correcciones = [];
   const avanzar = hasta2 => {
     if (hasta2 <= t) return;
+    const M = derretimientoEn(params, temp, t);                    // constante en el tramo: los tramos no cruzan el cambio de hora
     const r = (est === 'marcha' ? P : 0) - M, dt = (hasta2 - t) / H;
     const prodKg = est === 'marcha' ? P * dt : 0;
     bal.producido += prodKg; bal.derretido += M * dt; if (est === 'marcha') bal.horasMarcha += dt;
@@ -276,7 +310,8 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   if (fin < ahora && enPeriodo.length) enPeriodo.push({ ms: fin, kg: stockEn(serie, fin) });
   return { params, sinAncla: false, serie: enPeriodo, serieCompleta: serie, tramos: prod.tramos,
     correcciones: correcciones.filter(c => c.ms >= desde && c.ms <= fin),
-    actual: { kg: s, pct: C ? s / C : null, margen, ms: ahora, estado: est }, ancla, balance: bal };
+    actual: { kg: s, pct: C ? s / C : null, margen, ms: ahora, estado: est, derretimiento_kg_h: derretimientoEn(params, temp, ahora) },
+    ancla, balance: bal, conTemp };
 }
 /** Stock en un momento, interpolando la serie (null si es antes del primer punto). */
 export function stockEn(serie, ms) {
@@ -288,12 +323,12 @@ export function stockEn(serie, ms) {
   return a.kg + (b.kg - a.kg) * (ms - a.ms) / (b.ms - a.ms);
 }
 /** Producción por hora según los llenados desde vacío: (capacidad + vendido + derretido durante el llenado) ÷ horas fabricando. */
-export function produccionSegunDatos(params, eventos, ventas, ahora = Date.now()) {
+export function produccionSegunDatos(params, eventos, ventas, ahora = Date.now(), temp = null) {
   const ll = llenados(eventos, -Infinity, ahora + 1).completos.filter(c => c.marcha > 30 * 60000);
   if (!ll.length) return null;
   const xs = ll.map(c => {
     const vend = ventas.filter(v => esKgMaquina(v) && v.fecha_ms >= c.desde && v.fecha_ms <= c.hasta).reduce((s, v) => s + v.kg, 0);
-    return (params.capacidad_kg + vend + params.derretimiento_kg_h * c.dur / H) / (c.marcha / H);
+    return (params.capacidad_kg + vend + derretidoEntre(params, temp, c.desde, c.hasta)) / (c.marcha / H);
   });
   const kgH = xs.reduce((a, b) => a + b, 0) / xs.length;
   return { kgH, kgDia: kgH * 24, llenados: ll.length, ultimo: ll[ll.length - 1] };
