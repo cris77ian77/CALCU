@@ -381,11 +381,31 @@ function chipHielo(m) {
 const CONFIG_HIELO = { p1: 'Fecha del sistema', p2: 'Hora del sistema', p3: 'Encendido del cartel', p4: 'Apagado del cartel', p5: 'Bolsas cargadas',
   p8: 'Retardo de caída de bolsa (s)', p9: 'Tiempo de sellado (s)', p11: 'Valor del pulso de moneda', p12: 'Valor del pulso de billete',
   p13: 'Descuento previo de tarjeta IC', p14: 'Valor del vuelto', p15: 'Canal / cantidad de hielo', p16: 'Precio / peso (AD)' };
+// Mismo orden que la pantalla "Remote Control" de la app de la máquina (rojo = apagar y bloquear).
 const CONTROLES_HIELO = [
-  { dato: '1', txt: 'Encender' }, { dato: '2', txt: 'Apagar', pregunta: true }, { dato: '4', txt: 'Bloquear la venta', pregunta: true },
-  { dato: '5', txt: 'Desbloquear la venta' }, { dato: '3', txt: 'Reiniciar el sistema de venta', pregunta: true },
-  { dato: '6', txt: 'Reiniciar la fabricación de hielo', pregunta: true }, { dato: '7', txt: 'Abrir la puerta de carga de hielo', pregunta: true },
+  { dato: '1', txt: 'Encender' }, { dato: '2', txt: 'Apagar', pregunta: true, rojo: true },
+  { dato: '3', txt: 'Reiniciar el sistema de venta', pregunta: true }, { dato: '4', txt: 'Bloquear la máquina', pregunta: true, rojo: true },
+  { dato: '5', txt: 'Desbloquear la máquina' }, { dato: '6', txt: 'Reiniciar la fabricación de hielo', pregunta: true },
+  { dato: '7', txt: 'Abrir la puerta de carga de hielo', pregunta: true },
 ];
+// Mismo orden que la pantalla "Device Status" de la app. Cada dígito: [texto si 1, clase si 1, texto si 0, clase si 0].
+const SI = ['Sí', 'on', 'No', 'off'], FALLA = ['Falla', 'alarma', 'Normal', 'off'], AVISO = ['Sí', 'aviso', 'No', 'off'];
+const ESTADO_APP_HIELO = [
+  ['S1', 'Encendida', ['Encendida', 'on', 'Apagada', 'alarma']], ['S2', 'Venta detenida', ['Detenida', 'aviso', 'No', 'off']],
+  ['S3', 'En uso (vendiendo)', SI], ['S4', 'Fabricando hielo', SI], ['S5', 'Depósito de hielo lleno', SI],
+  ['S6', 'Falta hielo', AVISO], ['S7', 'Falta bolsa o error de bolsa', AVISO], ['S8', 'Presión de empaque', FALLA],
+  ['S9', 'Error de fabricación de hielo', FALLA], ['S10', 'Demora en la carga de agua', FALLA], ['S11', 'Error de nivel de agua', FALLA],
+  ['S12', 'Error de alta presión', FALLA], ['S13', 'Error de baja presión', FALLA], ['S14', 'Bloqueo', ['Bloqueada', 'aviso', 'Desbloqueada', 'off']],
+  ['S15', 'Rociado', SI], ['S16', 'Puerta', ['Cerrada', 'off', 'Abierta', 'aviso']], ['S17', 'Balanza', FALLA],
+];
+// Mismo orden que la pantalla "Function Settings" de la app.
+function filasAjustesHielo(c) {
+  const c1 = (c.canales || [])[0] || {};
+  return [['Encendido de la luz', c.luz_on], ['Apagado de la luz', c.luz_off], ['Pulso de moneda', c.pulso_moneda], ['Pulso de billete', c.pulso_billete],
+    ['Descuento previo tarjeta IC', c.tarjeta_ic], ['Valor del vuelto', c.vuelto], ['Retardo de caída de bolsa', c.retardo_bolsa], ['Tiempo de sellado', c.sellado],
+    ['Canal / cantidad (kg)', c1.canal != null ? c1.canal + '/' + c1.cantidad : null], ['Precio / peso (AD)', c1.canal != null ? c1.precio + '/' + c1.peso_ad : null],
+    ['Cantidad de bolsas', c.bolsas]];
+}
 const ESTADO_COMANDO = { pendiente: 'Esperando al servidor', enviando: 'Enviado a la máquina', ok: 'Confirmado por la máquina', error: 'La máquina respondió con error',
   sin_respuesta: 'La máquina no confirmó', vencido: 'No se envió (llegó tarde)', rechazado: 'Rechazado por el servidor' };
 const textoComando = c => c.accion === 'control' ? (CONTROLES_HIELO.find(x => x.dato === c.dato)?.txt || 'Control ' + c.dato)
@@ -477,34 +497,49 @@ function vEstado() {
   const r = periodoActual();
   const maqs = maquinasVisibles().filter(C.esHielo);
   let h = '<div class="grid">';
+  const filaApp = (etq, val, clase = '', color = 'verde') => `<div class="app-fila ${color}"><span class="et">${etq}</span><span class="val ${clase}">${val}</span></div>`;
   for (const m of maqs) {
-    const hl = m.hielo || {}, res = resumenHielo(m), t = m.tec || {};
-    const fila = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
-    const siNo = (v, si, no) => v == null ? 'Sin dato' : v ? si : no;
-    let cuerpo = `<p>${chipConexion(m)} ${chipHielo(m)}</p>
-      <dl class="dl ficha">
-        ${fila('Encendida', siNo(hl.encendida, 'Sí', '<b>No</b>'))}
-        ${fila('Venta', siNo(hl.bloqueada, '<b>Bloqueada</b>', 'Habilitada'))}
-        ${fila('Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato')}
-        ${fila('Ahora', (hl.activos || []).length ? esc(hl.activos.join(' · ')) : '<span class="muted">Sin actividad informada</span>')}
-        ${fila('Estado leído', hl.estado_ms ? C.fechaHoraTxt(hl.estado_ms, true) : 'Todavía no')}
-        ${fila('Último contacto', t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión')}
-      </dl>`;
-    if ((hl.material || []).length) cuerpo += `<h3>Insumos</h3><table class="tabla"><thead><tr><th>Insumo</th><th class="num">Restante</th><th class="num">Total</th></tr></thead><tbody>${hl.material.map(x =>
-      `<tr><td>${esc(x.clave)}</td><td class="num">${x.resta ?? 'Sin dato'}</td><td class="num">${x.total ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table>`;
-    // control
-    cuerpo += `<h3>Control</h3><div class="ctrl-hielo">
-      <button class="btn" data-actualizar="${esc(m.id)}">↻ Actualizar ahora</button>
-      ${puedeControlar() ? CONTROLES_HIELO.map(c => `<button class="btn" data-comando="${c.dato}" data-maq="${esc(m.id)}">${esc(c.txt)}</button>`).join('') : ''}
-      ${S.rol === 'admin' || S.rol === 'demo' ? `<span class="remoto"><label>Canal <input type="number" id="canal-${esc(m.id)}" min="1" max="12" value="1"></label><button class="btn" data-remoto="${esc(m.id)}">Entregar hielo sin cobro</button></span>` : ''}
-    </div>
-    <p class="ayuda">${puedeControlar() ? 'Cada orden la envía el servidor a la máquina y queda registrada con tu usuario. Si la máquina no responde, se avisa en «Últimos comandos».' : 'Los comandos a la máquina los envía Polair o el técnico. Podés pedir que se actualicen los datos.'}</p>`;
+    const hl = m.hielo || {}, res = resumenHielo(m), t = m.tec || {}, val = hl.valores || {};
+    const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
+    // cabecera: conexión, resumen y actualizar
+    h += tarjeta(m.nombre || m.id, `<p>${chipConexion(m)} ${chipHielo(m)}</p>
+      <dl class="dl ficha"><dt>Estado leído</dt><dd>${hl.estado_ms ? C.fechaHoraTxt(hl.estado_ms, true) : 'Todavía no'}</dd>
+        <dt>Último contacto</dt><dd>${t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd></dl>
+      <button class="btn" data-actualizar="${esc(m.id)}">↻ Actualizar ahora</button>`,
+      { ancha: true, ayuda: res.clave === 'sin' ? 'El servidor todavía no recibió el estado de esta máquina. Aparece solo cuando la máquina responde.' : '' });
+    // 1) Estado del equipo (como "Device Status")
+    const filasEstado = ESTADO_APP_HIELO.map(([k, etq, [t1, c1, t0, c0]]) => {
+      const v = val[k];
+      return v == null ? filaApp(esc(etq), 'Sin dato', 'off') : filaApp(esc(etq), v ? t1 : t0, v ? c1 : c0);
+    }).join('') + filaApp('Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', 'num');
+    h += tarjeta('Estado del equipo' + titulo, `<div class="app-filas">${filasEstado}</div>`,
+      { ayuda: 'Lo mismo que muestra la app de la máquina en «Device Status». Verde: activo · rojo: falla · ámbar: aviso.' });
+    // 2) Control remoto (como "Remote Control")
+    let ctrl;
+    if (puedeControlar()) {
+      const filaCmd = c => `<div class="app-fila verde"><span class="et">${esc(c.txt)}</span><button class="val btn-app${c.rojo ? ' rojo' : ''}" data-comando="${c.dato}" data-maq="${esc(m.id)}">${c.rojo ? '■' : '▶'}</button></div>`;
+      const remoto = S.rol === 'admin' || S.rol === 'demo' ? `<div class="app-fila verde remoto"><span class="et">Hielo remoto (sin cobro)</span>
+        <span class="val par"><label>Canal <input type="number" id="canal-${esc(m.id)}" min="1" max="12" value="1"></label><button class="btn-app" data-remoto="${esc(m.id)}">▶</button></span></div>` : '';
+      ctrl = `<div class="app-filas">${CONTROLES_HIELO.filter(c => c.dato !== '7').map(filaCmd).join('')}${remoto}${filaCmd(CONTROLES_HIELO.find(c => c.dato === '7'))}</div>
+        <p class="ayuda">Cada orden la envía el servidor a la máquina y queda registrada con tu usuario. Las que pueden cortar la venta piden confirmación.</p>`;
+    } else ctrl = '<p class="ayuda">Los comandos a la máquina los envía Polair o el técnico. Podés pedir que se actualicen los datos con «Actualizar ahora».</p>';
     const cmds = [...S.comandos.values()].filter(c => c.maquina_id === m.id).sort((a, b) => b.ms - a.ms).slice(0, 8);
-    if (cmds.length) cuerpo += `<h3>Últimos comandos</h3><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Orden</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c =>
+    if (cmds.length) ctrl += `<h3>Últimos comandos</h3><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Orden</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c =>
       `<tr><td>${C.fechaHoraTxt(c.ms, true)}</td><td>${esc(textoComando(c))}</td><td>${esc(c.quien || '')}</td><td><span class="chip cmd-${esc(c.estado)}">${esc(ESTADO_COMANDO[c.estado] || c.estado)}</span>${c.detalle ? `<br><span class="muted">${esc(c.detalle)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
-    if (hl.config && Object.keys(hl.config).length) cuerpo += `<h3>Configuración de la máquina</h3><dl class="dl">${Object.entries(hl.config)
-      .sort((a, b) => +a[0].slice(1) - +b[0].slice(1)).map(([k, v]) => fila(esc(CONFIG_HIELO[k] || k), esc(v))).join('')}</dl><p class="ayuda">Leída el ${C.fechaHoraTxt(hl.config_ms)}. Se cambia desde la pantalla de la máquina.</p>`;
-    h += tarjeta(m.nombre || m.id, cuerpo, { ayuda: res.clave === 'sin' ? 'El servidor todavía no recibió el estado de esta máquina. Aparece solo cuando la máquina responde.' : '' });
+    h += tarjeta('Control remoto' + titulo, ctrl);
+    // 3) Ajustes de funcionamiento (como "Function Settings")
+    const cf = hl.config || {};
+    let aj;
+    if (cf.formato === 'ice') {
+      const canales = (cf.canales || []).filter(c => c.peso_ad || Number(c.precio) || Number(c.cantidad));
+      aj = `<div class="app-filas">${filasAjustesHielo(cf).map(([etq, v]) => filaApp(esc(etq), v == null || v === '' ? 'Sin dato' : esc(String(v)), 'dato', 'azul')).join('')}</div>
+        ${canales.length ? `<details class="canales"><summary>Ver los ${canales.length} canales con precio</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Canal</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>${canales.map(c =>
+          `<tr><td>${c.canal}</td><td class="num">${esc(c.cantidad)}</td><td class="num">${esc(c.precio)}</td><td class="num">${c.peso_ad}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+        <p class="ayuda">Leídos el ${C.fechaHoraTxt(hl.config_ms)}${cf.reloj ? ' · reloj de la máquina: ' + esc(cf.reloj) : ''}. Por ahora se cambian desde la app de la máquina («Sync to device»).</p>`;
+    } else if (Object.keys(cf).length) {
+      aj = `<div class="app-filas">${Object.entries(cf).sort((a, b) => +a[0].slice(1) - +b[0].slice(1)).map(([k, v]) => filaApp(esc(CONFIG_HIELO[k] || k), esc(String(v)), 'dato', 'azul')).join('')}</div>`;
+    } else aj = '<div class="vacio">Todavía no se leyeron los ajustes de la máquina</div>';
+    h += tarjeta('Ajustes de funcionamiento' + titulo, aj, { ayuda: 'Lo mismo que muestra la app de la máquina en «Function Settings».' });
   }
   // historial
   const ids = new Set(maqs.map(m => m.id));

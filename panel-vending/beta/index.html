@@ -132,6 +132,24 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .ctrl-hielo { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
 .ctrl-hielo .remoto { display: inline-flex; gap: 6px; align-items: center; margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--borde); font-size: .8rem; }
 .ctrl-hielo input { width: 56px; border: 1px solid var(--borde); border-radius: 8px; padding: 5px 7px; font: inherit; background: var(--sup); color: var(--tinta); }
+/* Pantallas de la máquina de hielo con la forma de la app: barra con el nombre + caja con el valor o el botón */
+.app-filas { display: flex; flex-direction: column; gap: 5px; margin: 6px 0; }
+.app-fila { display: grid; grid-template-columns: 1fr minmax(104px, 34%); gap: 6px; }
+.app-fila .et { background: #138f4e; color: #fff; border-radius: 6px; padding: 8px 12px; font-size: .86rem; font-weight: 500; display: flex; align-items: center; }
+.app-fila.azul .et { background: #0b6fd6; }
+.app-fila .val { border: 1px solid var(--borde); border-radius: 6px; padding: 7px 10px; font-size: .86rem; display: flex; align-items: center; justify-content: center; background: var(--sup); color: var(--tinta); text-align: center; }
+.app-fila .val.dato, .app-fila .val.num { justify-content: flex-start; font-variant-numeric: tabular-nums; }
+.app-fila .val.on { background: var(--bueno-bg); color: var(--bueno); font-weight: 600; border-color: transparent; }
+.app-fila .val.off { background: var(--neutro-bg); color: var(--muted); border-color: transparent; }
+.app-fila .val.aviso { background: var(--aviso-bg); color: var(--aviso); font-weight: 600; border-color: transparent; }
+.app-fila .val.alarma { background: var(--critico-bg); color: var(--critico); font-weight: 700; border-color: transparent; }
+.btn-app { cursor: pointer; background: #4caf50; color: #fff; border: 0; border-radius: 6px; font-size: 1rem; min-height: 36px; }
+.btn-app:hover { filter: brightness(1.08); } .btn-app.rojo, .app-fila .val.btn-app.rojo { background: #d9534f; }
+.app-fila .val.btn-app { background: #4caf50; color: #fff; border: 0; padding: 0; }
+.app-fila .val.btn-app.rojo { background: #d9534f; }
+.app-fila .val.par { gap: 6px; padding: 4px 6px; } .app-fila .val.par .btn-app { flex: 1; padding: 0 10px; }
+.app-fila .val.par input { width: 52px; border: 1px solid var(--borde); border-radius: 6px; padding: 5px 6px; font: inherit; background: var(--sup); color: var(--tinta); }
+details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { cursor: pointer; color: var(--marca2); }
 .btn-link { border: 0; background: none; padding: 0; color: var(--marca2); text-decoration: underline; cursor: pointer; font-size: inherit; }
 .txt-alerta { color: var(--critico); font-size: .74rem; font-weight: 600; }
 .estados { display: flex; flex-wrap: wrap; gap: 6px; }
