@@ -532,6 +532,15 @@ export function estadoConexion(maq, ahora) {
   if (t.en_linea && hace <= umbral + 30000) return { clave: 'en_linea', txt: 'En línea' };
   return { clave: 'fuera', txt: 'Sin conexión hace ' + duracionTxt(hace), desde: t.ultimo_contacto_ms };
 }
+// Máquinas que no informan su conexión (Vending 1): la última vez que hizo algo
+// (alguien pidió un QR en la pantalla, la máquina tomó o confirmó pulsos). No dice si está en línea.
+export const ACTIVIDAD_QUE = { pidio_qr: 'pidieron un QR en la pantalla', tomo_pulsos: 'la máquina tomó los pulsos', confirmo_pulsos: 'la máquina confirmó los pulsos', estado: 'la máquina cambió de estado' };
+export function ultimaActividad(maq, ahora) {
+  const t = maq && maq.tec;
+  if (!t || t.ultimo_contacto_ms != null || !t.ultima_actividad_ms) return null;
+  const hace = Math.max(0, ahora - t.ultima_actividad_ms);
+  return { ms: t.ultima_actividad_ms, hace, txt: 'Última actividad hace ' + duracionTxt(hace), que: ACTIVIDAD_QUE[t.ultima_actividad_que] || '' };
+}
 // Tramos sin conexión que se superponen con [a, b), recortados. Un tramo abierto llega hasta "ahora".
 export function tramosEn(tramos, a, b, ahora) {
   return tramos.map(t => {

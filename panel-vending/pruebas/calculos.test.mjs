@@ -266,3 +266,13 @@ test('stock de hielo: derretimiento por grado con la temperatura de cada hora', 
   const om = C.tempHoraDesdeOpenMeteo({ hourly: { time: [1796180400, 1796184000], temperature_2m: [22.5, null] } });
   assert.equal(om.temp(1796180400 * 1000 + 1800000), 22.5); assert.equal(om.temp(1796184000 * 1000), null);
 });
+test('última actividad: solo para máquinas que no informan conexión', () => {
+  const ahora = AR('2026-12-02T10:00:00');
+  const v1 = { tec: { ultima_actividad_ms: AR('2026-12-02T09:15:00'), ultima_actividad_que: 'confirmo_pulsos' } };
+  const a = C.ultimaActividad(v1, ahora);
+  assert.equal(a.txt, 'Última actividad hace 45 min'); assert.equal(a.que, 'la máquina confirmó los pulsos');
+  // la que informa conexión sigue con su estado de conexión
+  assert.equal(C.ultimaActividad({ tec: { ultimo_contacto_ms: ahora, ultima_actividad_ms: ahora } }, ahora), null);
+  assert.equal(C.ultimaActividad({ tec: {} }, ahora), null);
+  assert.equal(C.estadoConexion(v1, ahora).clave, 'sin_datos');
+});

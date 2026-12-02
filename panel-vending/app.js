@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '2.6';
+export const VERSION_PANEL = '2.7';
 export const FECHA_PANEL = '02/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -367,7 +367,15 @@ function kpi(titulo, valor, actual, anterior, k, nota) {
 function chipPago(v) { const p = C.pagoSimple(v); return `<span class="chip pg-${p.clave}">${p.txt}</span>`; }
 function chipConexion(m) {
   const c = C.estadoConexion(m, ahora());
+  const act = c.clave === 'sin_datos' ? C.ultimaActividad(m, ahora()) : null;
+  if (act) return `<span class="chip c-sin_datos" title="Esta máquina no informa su conexión. Última vez que ${esc(act.que)}: ${esc(C.fechaHoraTxt(act.ms, true))}">– ${esc(act.txt)}</span>`;
   return `<span class="chip c-${c.clave}">${c.clave === 'en_linea' ? '●' : c.clave === 'fuera' ? '○' : '–'} ${esc(c.txt)}</span>`;
+}
+// fila "Último contacto" o, si la máquina no informa conexión, "Última actividad"
+function filaContacto(m) {
+  const t = m.tec || {}, act = C.ultimaActividad(m, ahora());
+  if (act) return `<dt>Última actividad</dt><dd>${C.fechaHoraTxt(act.ms, true)}${act.que ? ` <span class="muted">(${esc(act.que)})</span>` : ''}<br><span class="muted">Esta máquina no informa su conexión: es la última vez que hizo algo.</span></dd>`;
+  return `<dt>Último contacto</dt><dd>${t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd>`;
 }
 function textoPulsos(v) {
   if (v.origen === 'pukuicloud') return `<span class="muted">${v.kg != null ? numFmt.format(v.kg) + ' kg pesados' : 'Sin dato'}</span>`;
@@ -533,7 +541,7 @@ function vInicio() {
     const tot = C.totales(todasVentas().filter(v => v.maquina_id === m.id), [], r.desde, r.hasta, t0);
     return `<button class="maq-f" data-elegir="${esc(m.id)}"><b>${esc(m.nombre || m.id)}</b>${chipConexion(m)}${C.esHielo(m) ? chipHielo(m) : ''}<span>${pesos(tot.bruto)} en ${tot.ventas} ventas</span><span class="muted">Última venta: ${ult ? C.fechaHoraTxt(ult.fecha_ms) : 'sin ventas recientes'}</span></button>`;
   }).join('')}</div>` : '<div class="vacio">Todavía no hay máquinas cargadas</div>');
-  else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `${chipConexion(m)}<dl class="dl">${C.esHielo(m) ? `<dt>Estado</dt><dd>${chipHielo(m)} <button class="btn-link" data-tab="estado">Ver estado y control</button></dd>` : ''}${m.modelo ? `<dt>Cobro</dt><dd>${esc(m.modelo)}</dd>` : ''}<dt>Programa</dt><dd>${esc(m.programa || 'Sin dato')} ${esc(verTxt(m.version))}${m.version_fecha ? ' · ' + esc(m.version_fecha) : ''}</dd><dt>Último contacto</dt><dd>${m.tec?.ultimo_contacto_ms ? C.fechaHoraTxt(m.tec.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd></dl>`); }
+  else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `${chipConexion(m)}<dl class="dl">${C.esHielo(m) ? `<dt>Estado</dt><dd>${chipHielo(m)} <button class="btn-link" data-tab="estado">Ver estado y control</button></dd>` : ''}${m.modelo ? `<dt>Cobro</dt><dd>${esc(m.modelo)}</dd>` : ''}<dt>Programa</dt><dd>${esc(m.programa || 'Sin dato')} ${esc(verTxt(m.version))}${m.version_fecha ? ' · ' + esc(m.version_fecha) : ''}</dd>${filaContacto(m)}</dl>`); }
   h += '</div>';
   const enPeriodo = vs.filter(v => !v.prueba && C.enRango(v.fecha_ms, r.desde, r.hasta));
   h += tarjeta('Ventas en vivo', tablaVentas(enPeriodo, { max: 30 }), { ancha: true, ayuda: soloHielo
@@ -1029,7 +1037,7 @@ function vMaquinas() {
         ${m.valor_pulso ? fila('Valor por pulso', pesos(m.valor_pulso)) : ''}
         ${fila('Cliente', esc(m.cliente || 'Sin dato'))}${fila('Ubicación', esc([m.sede, m.direccion, m.ciudad].filter(Boolean).join(' · ') || 'Sin dato'))}
         ${fila('Identificador', esc(m.id))}${hielo ? fila('Número de máquina (MCN)', esc(m.mcn || t.equipo || 'Sin dato')) : fila('ESP32', esc(t.equipo || m.equipo || 'Sin dato'))}${t.terminal_id || m.terminal_id ? fila('Terminal Point', esc(t.terminal_id || m.terminal_id)) : ''}
-        ${fila('Último contacto', t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión')}
+        ${filaContacto(m)}
         ${fila('Última venta cobrada', ultCobrada ? C.fechaHoraTxt(ultCobrada.fecha_ms) + ' · ' + esc(ultCobrada.producto) + ' · ' + pesos(ultCobrada.monto) : 'Sin ventas en los datos cargados')}
         ${hielo ? fila('Estado', chipHielo(m)) : fila('Últimos pulsos', ultEntrega ? esc(C.ESTADO_ENTREGA[ultEntrega.estado_entrega]) + ' · ' + C.fechaHoraTxt(ultEntrega.resultado_ms ?? ultEntrega.fecha_ms) : 'Sin dato')}
         ${fila('Entrega física de hielo', hielo ? 'Pesada por la balanza de la máquina en cada venta' : '<span class="muted">Sin medición (la máquina todavía no tiene sensor)</span>')}
@@ -1039,7 +1047,7 @@ function vMaquinas() {
       ${mostrarRoi ? `<div class="roi"><b>Retorno de la inversión</b><br>Al ritmo de los últimos 30 días (${pesos(roi.mensual)} por mes)${DEMO || m.ocultar_precio ? '' : ', sobre ' + pesos(roi.precioArs)}, la máquina se paga en <b>${numFmt.format(roi.meses)} meses</b>. <span class="muted">Estimado sobre lo cobrado, sin descontar hielo, bolsas ni mantenimiento.</span></div>` : ''}
       <h3>Desconexiones del período</h3>
       ${tr.length ? `<table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th class="num">Duración</th></tr></thead><tbody>${tr.slice(0, 15).map(x => `<tr><td>${C.fechaHoraTxt(x.desde_ms)}</td><td>${x.hasta_ms ? C.fechaHoraTxt(x.hasta_ms) : 'Sigue sin conexión'}</td><td class="num">${C.duracionTxt(x.dur)}${x.nota ? `<br><span class="muted">${esc(x.nota)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`
-        : `<div class="muted">${t.ultimo_contacto_ms ? 'Sin desconexiones en el período' : 'Sin datos de conexión: esta máquina todavía no informa su conexión al panel.'}</div>`}
+        : `<div class="muted">${t.ultimo_contacto_ms ? 'Sin desconexiones en el período' : 'Sin datos de conexión: esta máquina todavía no informa su conexión al panel.' + (t.ultima_actividad_ms ? ' Arriba se ve su última actividad.' : '')}</div>`}
       ${hielo ? `<h3>Precios y cantidades</h3><p class="muted">Se ven y se cambian en la pestaña <button class="btn-link" data-tab="estado">Estado</button> («Cambiar ajustes»), o en la pantalla de la máquina; cada venta guarda el importe y los kilos que registró la máquina.</p>` : `<h3>Catálogo vigente</h3>
       ${(t.productos || m.productos || []).length ? `<table class="tabla"><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Kg</th><th class="num">Bolsas</th></tr></thead><tbody>${(t.productos || m.productos).map(p => `<tr><td>${esc(p.nombre)} <span class="muted">${esc(p.detalle || '')}</span></td><td class="num">${pesos(p.precio)}</td><td class="num">${p.kg ?? 'Sin dato'}</td><td class="num">${p.bolsas ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table><p class="ayuda">Cada venta guarda el precio, los kilos y las bolsas que correspondían cuando se cobró.</p>` : '<div class="vacio">Sin dato</div>'}`}
       ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button></div>` : ''}`);
