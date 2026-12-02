@@ -134,6 +134,31 @@ test('máquina con MCN y Mercado Pago: 3 en monedas según la máquina y 2 por M
   assert.equal(solo.ventas.length, 1); assert.equal(solo.emparejadas, 0);
 });
 
+test('producción: marcha y parada con los eventos reales de la máquina del 01/12', () => {
+  const ev = (h, codigo, txt) => ({ ms: AR('2026-12-01T' + h + ':00'), codigo, txt });
+  const evs = [ev('11:34', '021', 'Venta detenida'), ev('11:34', '061', 'Falta hielo'), ev('11:36', '041', 'Fabricando hielo'), ev('12:11', '031', 'Vendiendo'),
+    ev('13:42', '121', 'Protección por alta presión'), ev('14:27', '041', 'Fabricando hielo'), ev('16:39', '051', 'Depósito de hielo lleno'),
+    ev('20:57', '041', 'Fabricando hielo'), ev('21:18', '051', 'Depósito de hielo lleno')];
+  const desde = AR('2026-12-01T00:00:00'), hasta = desde + C.DIA;
+  const p = C.produccion(evs, desde, hasta, hasta + 3600000);
+  const H = 3600000, M = 60000;
+  assert.deepEqual(p.tramos.map(t => t.estado), ['sin_dato', 'marcha', 'falla', 'marcha', 'lleno', 'marcha', 'lleno']);
+  assert.equal(p.tot.marcha, (2 * H + 6 * M) + (2 * H + 12 * M) + 21 * M);
+  assert.equal(p.tot.falla, 45 * M);
+  assert.equal(p.tot.lleno, (4 * H + 18 * M) + (2 * H + 42 * M));
+  assert.equal(p.tot.sin_dato, 11 * H + 36 * M);
+  assert.equal(p.ciclos.length, 2);                       // 14:27→16:39 y 20:57→21:18
+  assert.equal(p.llenadoMedioMs, ((2 * H + 12 * M) + 21 * M) / 2);
+  assert.equal(p.actual, 'lleno');
+  // el día siguiente arranca con el estado que dejó el último evento
+  const p2 = C.produccion(evs, hasta, hasta + C.DIA, hasta + 2 * H);
+  assert.deepEqual(p2.tramos.map(t => [t.estado, t.hasta - t.desde]), [['lleno', 2 * H]]);
+  // por día: una barra que suma 24 h
+  const dias = C.produccionPorDia(p.tramos, desde, hasta);
+  assert.equal(dias.length, 1);
+  assert.equal(Math.round(dias[0].partes.reduce((s, x) => s + x.ancho, 0) * 1000), 1000);
+});
+
 test('consolidar: importe distinto o fuera de tiempo no se empareja; cobro sin registro pide atención', () => {
   const t = AR('2026-12-01T12:00:00'), M = 'HIELO-X';
   const maq = (id, ms, monto) => venta({ id, venta_id: id, maquina_id: M, origen: 'pukuicloud', medio: 'monedas', monto, fecha_ms: ms });

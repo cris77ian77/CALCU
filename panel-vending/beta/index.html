@@ -152,6 +152,26 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { cursor: pointer; color: var(--marca2); }
 .btn-link { border: 0; background: none; padding: 0; color: var(--marca2); text-decoration: underline; cursor: pointer; font-size: inherit; }
 .txt-alerta { color: var(--critico); font-size: .74rem; font-weight: 600; }
+/* Producción de hielo: una barra de 0 a 24 h por día con los tramos de marcha y parada */
+:root { --pr-marcha: #1f9d55; --pr-lleno: #2a78d6; --pr-falla: #d9534f; --pr-sin: var(--vacio-celda); }
+.prod-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 4px 0 12px; }
+.prod-kpi { border: 1px solid var(--borde); border-radius: 10px; padding: 9px 12px; display: flex; flex-direction: column; gap: 2px; border-left-width: 5px; }
+.prod-kpi b { font-size: 1.15rem; font-variant-numeric: tabular-nums; } .prod-kpi span { font-size: .78rem; color: var(--muted); }
+.prod-kpi.marcha { border-left-color: var(--pr-marcha); } .prod-kpi.lleno { border-left-color: var(--pr-lleno); }
+.prod-kpi.falla { border-left-color: var(--pr-falla); } .prod-kpi.ciclo { border-left-color: var(--base); }
+.prod-ley { display: flex; flex-wrap: wrap; gap: 12px; font-size: .78rem; color: var(--tinta2); margin: 2px 0 8px; }
+.prod-ley i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+.prod-dias { display: flex; flex-direction: column; gap: 5px; }
+.prod-dia { display: grid; grid-template-columns: 74px 1fr 76px; gap: 8px; align-items: center; font-size: .78rem; }
+.prod-dia .d { color: var(--tinta2); font-variant-numeric: tabular-nums; } .prod-dia .h { text-align: right; font-variant-numeric: tabular-nums; color: var(--tinta2); white-space: nowrap; }
+.prod-barra { position: relative; height: 20px; border-radius: 5px; background: var(--pr-sin); overflow: hidden; }
+.prod-barra s { position: absolute; top: 0; bottom: 0; text-decoration: none; }
+.prod-barra s.marcha, .prod-ley i.marcha { background: var(--pr-marcha); } .prod-barra s.lleno, .prod-ley i.lleno { background: var(--pr-lleno); }
+.prod-barra s.falla, .prod-ley i.falla { background: var(--pr-falla); } .prod-barra s.sin_dato, .prod-ley i.sin_dato { background: var(--pr-sin); border: 1px solid var(--borde); }
+.prod-barra .ahora { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--tinta); }
+.prod-escala { display: grid; grid-template-columns: 74px 1fr 76px; gap: 8px; font-size: .7rem; color: var(--muted); }
+.prod-escala div { position: relative; height: 14px; } .prod-escala div span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.prod-escala div span:first-child { transform: none; } .prod-escala div span:last-child { transform: translateX(-100%); }
 .estados { display: flex; flex-wrap: wrap; gap: 6px; }
 .estado-f { display: flex; gap: 6px; align-items: center; border: 1px solid var(--borde); background: var(--sup); border-radius: 10px; padding: 6px 10px; cursor: pointer; }
 .alertas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -248,6 +268,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
   <nav class="tabs">
     <button data-tab="inicio" class="on">Inicio</button>
 <button data-tab="estado" id="tab-estado" hidden>Estado</button>
+<button data-tab="eventos" id="tab-eventos" hidden>Eventos</button>
     <button data-tab="ventas">Ventas</button>
     <button data-tab="horarios">Horarios</button>
     <button data-tab="cierres">Cierres</button>

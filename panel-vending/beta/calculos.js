@@ -78,6 +78,54 @@ export const MEDIOS = { debito: 'Débito', credito: 'Crédito', prepaga: 'Prepag
 // (monedas, billetes y tarjeta) y registran cada venta con los kilos que pesó la balanza.
 export const esHielo = m => !!m && m.tipo === 'hielo';
 export const NIVEL_EVENTO = { falla: 'Falla', aviso: 'Aviso', info: 'Información' };
+
+// ---------- producción de hielo (marcha y parada) a partir del historial de la máquina ----------
+// La máquina anota cuándo arranca a fabricar (041) y por qué para: depósito lleno (051) o una falla o protección.
+// Los demás eventos (venta, falta de hielo, bolsas, bloqueo) no cambian si fabrica o no.
+export const ESTADO_PRODUCCION = { marcha: 'En marcha', lleno: 'Parada · depósito lleno', falla: 'Parada · falla, protección o apagada', sin_dato: 'Sin dato' };
+const CODIGOS_PRODUCCION = { '041': 'marcha', '051': 'lleno', '081': 'falla', '091': 'falla', '101': 'falla', '111': 'falla', '121': 'falla', '131': 'falla', '010': 'falla' };
+export const estadoProduccionDeEvento = codigo => CODIGOS_PRODUCCION[String(codigo ?? '').trim()] || null;
+
+/** Tramos de marcha y parada de una máquina entre desde y hasta (hasta exclusivo; se corta en 'ahora').
+ *  eventos: los de esa máquina (pueden incluir anteriores a 'desde', sirven para saber cómo arrancó el período). */
+export function produccion(eventos, desde, hasta, ahora = Date.now()) {
+  const fin = Math.min(hasta, ahora);
+  const tot = { marcha: 0, lleno: 0, falla: 0, sin_dato: 0 };
+  if (fin <= desde) return { tramos: [], tot, ciclos: [], llenadoMedioMs: null, pctMarcha: null, actual: null };
+  const cambios = eventos.map(e => ({ ms: e.ms, estado: estadoProduccionDeEvento(e.codigo), txt: e.txt }))
+    .filter(c => c.estado && c.ms != null).sort((a, b) => a.ms - b.ms);
+  let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde, inicioMarcha = null;
+  for (const c of cambios) { if (c.ms > desde) break; estado = c.estado; motivo = c.txt; if (c.estado === 'marcha') inicioMarcha = c.ms; }
+  const tramos = [], ciclos = [];
+  const cerrar = h => { if (h > ini) { tramos.push({ desde: ini, hasta: h, estado, motivo }); tot[estado] += h - ini; } };
+  for (const c of cambios) {
+    if (c.ms <= desde) continue;
+    if (c.ms >= fin) break;
+    if (c.estado === estado && estado === 'marcha') continue;     // otro "fabricando" sin parada en el medio: sigue igual
+    cerrar(c.ms);
+    if (estado === 'marcha' && c.estado === 'lleno' && inicioMarcha != null) ciclos.push({ desde: inicioMarcha, hasta: c.ms, dur: c.ms - inicioMarcha });
+    if (c.estado === 'marcha') inicioMarcha = c.ms;
+    estado = c.estado; motivo = c.txt; ini = c.ms;
+  }
+  cerrar(fin);
+  const conDato = tot.marcha + tot.lleno + tot.falla;
+  return { tramos, tot, ciclos, llenadoMedioMs: ciclos.length ? ciclos.reduce((s, c) => s + c.dur, 0) / ciclos.length : null,
+    pctMarcha: conDato ? tot.marcha / conDato : null, actual: tramos.length ? tramos[tramos.length - 1].estado : estado };
+}
+
+/** Parte los tramos por día (hora de Argentina) para dibujar una barra de 0 a 24 h por día. */
+export function produccionPorDia(tramos, desde, hasta) {
+  const dias = [];
+  for (let d = inicioDia(desde); d < hasta; d += DIA) {
+    const partes = [], tot = { marcha: 0, lleno: 0, falla: 0, sin_dato: 0 };
+    for (const t of tramos) {
+      const a = Math.max(t.desde, d), b = Math.min(t.hasta, d + DIA);
+      if (b > a) { partes.push({ ...t, desde: a, hasta: b, ini: (a - d) / DIA, ancho: (b - a) / DIA }); tot[t.estado] += b - a; }
+    }
+    dias.push({ dia: d, partes, tot });
+  }
+  return dias;
+}
 export const ESTADO_PAGO = { aprobado: 'Pagado', pendiente: 'Esperando pago', rechazado: 'No se pagó · rechazado', cancelado: 'No se pagó · cancelado',
   vencido: 'No se pagó · venció', revision: 'Pago por confirmar', error: 'No se pagó · no se inició' };
 export const ESTADO_ENTREGA = { pulsos_confirmados: 'Pulsos confirmados', en_curso: 'Enviando pulsos', pendiente: 'Pulsos sin confirmar',

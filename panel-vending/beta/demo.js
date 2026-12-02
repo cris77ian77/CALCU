@@ -173,9 +173,26 @@ function demoHielo(r, maq, ahora, temps) {
   ventas.push(cobroQR(maq, 'SINREG', ahora - 3 * 3600000, 2500, true));
   // historial: fabricación diaria, falta de hielo en las tardes de calor, bolsas y alguna falla
   const ev = (ms, codigo, txt, nivel) => eventos.push({ id: maq.id + '_' + ms + '_' + codigo, maquina_id: maq.id, ms, codigo, txt, nivel, origen: 'demo' });
+  // producción: fabrica hasta llenar el depósito (más rápido de noche), para, y vuelve a arrancar cuando se vende;
+  // de vez en cuando salta la protección por alta presión en las tardes de calor
+  for (let t = maq.instalada_ms + 6 * 3600000; t < ahora;) {
+    ev(t, '041', 'Fabricando hielo', 'info');
+    const calor = Math.max(0, (temps[inicioDia(t)] ?? 27) - 24) / 8, hora = partesAR(t).h;
+    const llenar = (1.6 + r() * 1.4 + calor) * 3600000 * (hora < 8 ? 0.8 : 1.15);
+    if (r() < 0.08 + calor * 0.06 && hora >= 12 && hora < 20) {
+      const corte = t + llenar * (0.3 + r() * 0.4);
+      if (corte >= ahora) break;
+      ev(corte, '121', 'Protección por alta presión', 'falla');
+      t = corte + (25 + r() * 40) * 60000;
+      continue;
+    }
+    if (t + llenar >= ahora) break;
+    ev(t + llenar, '051', 'Depósito de hielo lleno', 'info');
+    const venta = hora >= 9 && hora < 21 ? 0.7 + r() * 1.6 : 3 + r() * 4;   // de noche casi no se vende: tarda más en volver a fabricar
+    t += llenar + venta * 3600000;
+  }
   for (let d = Math.ceil((ahora - maq.instalada_ms) / DIA); d >= 0; d--) {
     const dia = inicioDia(ahora) - d * DIA;
-    if (dia + 7 * 3600000 < ahora) ev(dia + 7 * 3600000, '041', 'Fabricando hielo', 'info');
     if ((temps[dia] ?? 27) > 29 && dia + 17 * 3600000 < ahora) { ev(dia + 17 * 3600000, '061', 'Falta hielo', 'aviso'); if (dia + 18.5 * 3600000 < ahora) ev(dia + 18.5 * 3600000, '060', 'Falta hielo (se normalizó)', 'info'); }
     if (d % 9 === 4 && dia + 11 * 3600000 < ahora) ev(dia + 11 * 3600000, '071', 'Faltan bolsas o falla de bolsa', 'aviso');
   }

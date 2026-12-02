@@ -300,11 +300,11 @@ function render() {
   $('#nombre-maq').textContent = S.elegida ? 'Panel ' + nombreMaq(S.elegida) : 'Panel · todas las máquinas';
   $('#tab-accesos').hidden = S.rol !== 'admin';
   const conHielo = maquinasVisibles().some(C.esHielo);
-  $('#tab-estado').hidden = !conHielo;
-  if (S.tab === 'estado' && !conHielo) S.tab = 'inicio';
+  $('#tab-estado').hidden = !conHielo; $('#tab-eventos').hidden = !conHielo;
+  if ((S.tab === 'estado' || S.tab === 'eventos') && !conHielo) S.tab = 'inicio';
   renderFiltros();
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-  const vistas = { inicio: vInicio, estado: vEstado, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
+  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
   $('#contenido').innerHTML = (vistas[S.tab] || vInicio)();
 }
 
@@ -546,6 +546,55 @@ function vEstado() {
       aj = `<div class="app-filas">${Object.entries(cf).sort((a, b) => +a[0].slice(1) - +b[0].slice(1)).map(([k, v]) => filaApp(esc(CONFIG_HIELO[k] || k), esc(String(v)), 'dato', 'azul')).join('')}</div>`;
     } else aj = '<div class="vacio">Todavía no se leyeron los ajustes de la máquina</div>';
     h += tarjeta('Ajustes de funcionamiento' + titulo, aj, { ayuda: 'Lo mismo que muestra la app de la máquina en «Function Settings».' });
+  }
+  h += `<p class="muted" style="grid-column:1/-1">El historial de la máquina y los tiempos de marcha y parada están en la pestaña <button class="btn-link" data-tab="eventos">Eventos</button>.</p>`;
+  return h + '</div>';
+}
+
+// ---------- EVENTOS (máquinas de hielo): marcha y parada de la producción + historial ----------
+function vEventos() {
+  const r = periodoActual(), t0 = ahora();
+  const maqs = maquinasVisibles().filter(C.esHielo);
+  let h = '<div class="grid">';
+  const hs = ms => {                                     // 3 h 25 min
+    const m = Math.round(ms / 60000);
+    if (m >= 1440) return numFmt.format(Math.round(m / 60)) + ' h';
+    return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+  };
+  for (const m of maqs) {
+    const evsM = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+    const p = C.produccion(evsM, r.desde, r.hasta, t0);
+    const titulo = 'Producción de hielo' + (maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '');
+    if (!p.tramos.length || p.tot.sin_dato === p.tramos.reduce((s, t) => s + t.hasta - t.desde, 0)) {
+      h += tarjeta(titulo, '<div class="vacio">Sin eventos de fabricación de la máquina en el período</div>', { ancha: true });
+      continue;
+    }
+    const conDato = p.tot.marcha + p.tot.lleno + p.tot.falla;
+    const pct = x => conDato ? ' · ' + pctFmt.format(x / conDato) : '';
+    const v = (m.hielo || {}).valores || {};
+    const ahoraTxt = v.S4 == null ? '' : `<p class="sub">Ahora, según el estado de la máquina: <b>${v.S4 ? 'fabricando hielo' : v.S5 ? 'depósito lleno, sin fabricar' : 'sin fabricar'}</b>${(m.hielo || {}).estado_ms ? ' · leído ' + C.fechaHoraTxt(m.hielo.estado_ms) : ''}</p>`;
+    const kpis = `<div class="prod-kpis">
+      <div class="prod-kpi marcha"><span>En marcha</span><b>${hs(p.tot.marcha)}</b><span>${pct(p.tot.marcha).slice(3) || '—'} del tiempo con datos</span></div>
+      <div class="prod-kpi lleno"><span>Parada · depósito lleno</span><b>${hs(p.tot.lleno)}</b><span>${pct(p.tot.lleno).slice(3) || '—'}</span></div>
+      <div class="prod-kpi falla"><span>${esc(C.ESTADO_PRODUCCION.falla)}</span><b>${hs(p.tot.falla)}</b><span>${pct(p.tot.falla).slice(3) || '—'}</span></div>
+      <div class="prod-kpi ciclo"><span>Llenado del depósito</span><b>${p.llenadoMedioMs ? hs(p.llenadoMedioMs) : '—'}</b><span>${p.ciclos.length ? 'promedio de ' + p.ciclos.length + ' llenado' + (p.ciclos.length > 1 ? 's' : '') + ' completo' + (p.ciclos.length > 1 ? 's' : '') : 'sin llenados completos en el período'}</span></div>
+    </div>`;
+    const dias = C.produccionPorDia(p.tramos, r.desde, Math.min(r.hasta, t0));
+    const filas = dias.map(d => {
+      const segs = d.partes.filter(x => x.estado !== 'sin_dato').map(x => `<s class="${x.estado}" style="left:${(x.ini * 100).toFixed(3)}%;width:${(x.ancho * 100).toFixed(3)}%"
+        title="${esc(C.ESTADO_PRODUCCION[x.estado])} · ${C.horaTxt(x.desde)} a ${x.hasta >= d.dia + C.DIA ? '24:00' : C.horaTxt(x.hasta)} (${hs(x.hasta - x.desde)})${x.motivo ? ' · ' + esc(x.motivo) : ''}"></s>`).join('');
+      const marcaAhora = t0 >= d.dia && t0 < d.dia + C.DIA ? `<i class="ahora" style="left:${((t0 - d.dia) / C.DIA * 100).toFixed(3)}%" title="Ahora"></i>` : '';
+      const p0 = C.partesAR(d.dia);
+      return `<div class="prod-dia"><span class="d">${C.DIAS_SEM[p0.dow]} ${String(p0.d).padStart(2, '0')}/${String(p0.m).padStart(2, '0')}</span>
+        <div class="prod-barra">${segs}${marcaAhora}</div><span class="h" title="Horas en marcha ese día">${d.tot.marcha ? hs(d.tot.marcha) : '—'}</span></div>`;
+    }).join('');
+    const escala = `<div class="prod-escala"><i></i><div>${[0, 6, 12, 18, 24].map(x => `<span style="left:${x / 24 * 100}%">${x} h</span>`).join('')}</div><i></i></div>`;
+    const ley = `<div class="prod-ley">${['marcha', 'lleno', 'falla', 'sin_dato'].map(k => `<span><i class="${k}"></i>${esc(C.ESTADO_PRODUCCION[k])}</span>`).join('')}</div>`;
+    const lista = p.tramos.filter(t => t.estado !== 'sin_dato').slice().reverse().slice(0, 60);
+    const tabla = `<details class="canales"><summary>Ver los ${p.tramos.filter(t => t.estado !== 'sin_dato').length} tramos</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th>Duración</th><th>Estado</th><th>Motivo</th></tr></thead><tbody>${lista.map(t =>
+      `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${t.hasta >= t0 - 60000 ? 'sigue' : C.fechaHoraTxt(t.hasta)}</td><td>${hs(t.hasta - t.desde)}</td><td>${esc(C.ESTADO_PRODUCCION[t.estado])}</td><td>${esc(t.motivo || '')}</td></tr>`).join('')}</tbody></table></div></details>`;
+    h += tarjeta(titulo, ahoraTxt + kpis + ley + escala + `<div class="prod-dias">${filas}</div>` + tabla, { ancha: true,
+      ayuda: 'Armado con el historial de la máquina: arranca cuando anota «Fabricando hielo» y para cuando anota «Depósito de hielo lleno» o una falla o protección (alta o baja presión, agua, fabricación). Pasá el dedo o el mouse por la barra para ver cada tramo.' });
   }
   // historial
   const ids = new Set(maqs.map(m => m.id));
