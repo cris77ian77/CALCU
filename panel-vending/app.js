@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '2.9';
+export const VERSION_PANEL = '3.0';
 export const FECHA_PANEL = '02/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -23,6 +23,8 @@ const S = {
   elegida: null,            // null = todavía no eligió; '' = todas; id = una máquina
   tab: 'inicio', serieVal: 'ventas', filtroLista: '',
   ultimaAct: null, sinConexion: false, desuscribir: [], detalles: new Map(),
+  notif: new Map(), notifUsuario: '',   // preferencias de avisos por email (vending_notif); el admin elige de quién
+  notifBorr: new Map(),                 // cambios sin guardar de la solapa Notificaciones (el panel se redibuja con cada dato nuevo)
 };
 let fb = null;  // módulos de Firebase (solo fuera de la demo)
 const pesos = n => S.verDinero ? pesosFmt.format(Math.round(n || 0)) : '—';
@@ -250,6 +252,20 @@ async function guardarAcceso(email, datos) {
   await setDoc(doc(fb.db, 'vending_accesos', email), { ...datos, editado_por: S.email, editado_ms: ahora() });
   await auditar('acceso_guardado', { email, ...datos });
 }
+async function cargarNotif(email) {
+  if (DEMO) { S.notif.set(email, {}); return pedirRender(); }
+  const { doc, getDoc } = fb.fs;
+  try { const d = await getDoc(doc(fb.db, 'vending_notif', email)); S.notif.set(email, d.exists() ? d.data() : {}); }
+  catch (e) { console.warn('notif', e.code); S.notif.set(email, { error: e.code || String(e) }); }
+  pedirRender();
+}
+async function guardarNotif(email, datos) {
+  const { doc, setDoc } = fb.fs;
+  const d = { ...datos, editado_por: S.email, editado_ms: ahora() };
+  await setDoc(doc(fb.db, 'vending_notif', email), d);
+  S.notif.set(email, d);
+  if (S.rol === 'admin') await auditar('notificaciones_guardadas', { email, whatsapp: datos.whatsapp, maquinas: Object.keys(datos.reglas || {}) });
+}
 async function borrarAcceso(email) {
   const { doc, deleteDoc } = fb.fs;
   await deleteDoc(doc(fb.db, 'vending_accesos', email));
@@ -329,7 +345,7 @@ function render() {
   if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
   renderFiltros();
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
+  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos };
   $('#contenido').innerHTML = (vistas[S.tab] || vInicio)();
 }
 
@@ -1080,6 +1096,54 @@ function vMaquinas() {
   return h + '</div>';
 }
 
+// ---------- NOTIFICACIONES ----------
+// Cada persona elige, para cada máquina que ve, qué avisos recibe y por dónde (email, celular, WhatsApp de Claudio).
+// El admin puede ver y cambiar los de cualquier persona con acceso.
+function maquinasDeUsuario(email) {
+  if (S.rol === 'admin' || S.rol === 'demo') return email === S.email || S.rol === 'demo' ? Object.keys(S.maquinas) : (S.accesos.find(a => a.email === email)?.maquinas || []);
+  return misMaquinas() || [];
+}
+function vNotificaciones() {
+  const admin = S.rol === 'admin';
+  const usuarios = admin ? [S.email, ...S.accesos.map(a => a.email).filter(e => e !== S.email)] : [S.email || 'demo'];
+  const email = admin && usuarios.includes(S.notifUsuario) ? S.notifUsuario : usuarios[0];
+  const pref = S.notif.get(email);
+  if (pref === undefined) { cargarNotif(email); return tarjeta('Notificaciones', '<div class="vacio">Cargando…</div>', { ancha: true }); }
+  if (pref.error) return tarjeta('Notificaciones', `<div class="vacio">No se pudieron leer las notificaciones (${esc(pref.error)}).</div>`, { ancha: true });
+  const ids = maquinasDeUsuario(email).filter(id => S.maquinas[id] && enSeleccion(id));
+  const borr = S.notifBorr.get(email), base = borr || pref;
+  const reglas = base.reglas || {};
+  const nombre = e => e === S.email ? e + ' (vos)' : e + (S.accesos.find(a => a.email === e)?.nombre ? ' · ' + S.accesos.find(a => a.email === e).nombre : '');
+  let h = `<form id="form-notif" class="grid notif" data-email="${esc(email)}" data-maquinas="${esc(ids.join(','))}">`;
+  h += tarjeta('Notificaciones', `
+    <p class="ayuda">Elegí qué avisos ${email === S.email || !admin ? 'querés recibir' : 'recibe esta persona'} de cada máquina y por dónde: por email, como notificación en el celular o por WhatsApp de Claudio.</p>
+    ${admin ? `<label>Persona<select id="notif-usuario">${usuarios.map(e => `<option value="${esc(e)}" ${e === email ? 'selected' : ''}>${esc(nombre(e))}</option>`).join('')}</select></label>` : ''}
+    <div class="notif-datos">
+      <label>Email<input value="${esc(email)}" readonly></label>
+      <label>WhatsApp para los avisos de Claudio<input name="whatsapp" inputmode="tel" autocomplete="tel" placeholder="Ej. 5493411234567" value="${esc(base.whatsapp || '')}"></label>
+    </div>
+    <p class="ayuda">WhatsApp con código de país y de área, solo números (Argentina: 549 + característica sin 0 + número sin 15). La notificación en el celular se activa desde el celular de cada persona, con la app instalada.</p>
+    <p class="aviso-suave">Por ahora se guardan las preferencias. Los envíos se activan en el próximo paso, cuando quede conectado cada canal.</p>`, { ancha: true });
+  if (!ids.length) h += tarjeta('Máquinas', '<div class="vacio">Esta persona no tiene máquinas asignadas.</div>', { ancha: true });
+  for (const id of ids) {
+    const m = S.maquinas[id], r = reglas[id] || {};
+    h += tarjeta(m.nombre || m.id, `<div class="tabla-scroll"><table class="tabla notif-tabla"><thead><tr><th>Aviso</th>${C.CANALES_NOTIF.map(c => `<th class="cen">${esc(c.txt)}<br><button type="button" class="btn-link" data-notif-col="${esc(id)}|${c.k}">todas</button></th>`).join('')}</tr></thead><tbody>
+      ${C.eventosNotif(m).map(e => `<tr><td>${esc(e.txt)}${e.ayuda ? `<br><span class="muted">${esc(e.ayuda)}</span>` : ''}</td>${C.CANALES_NOTIF.map(c => `<td class="cen"><input type="checkbox" name="n" value="${esc(id)}|${e.k}|${c.k}" aria-label="${esc(e.txt + ' por ' + c.txt)}" ${r[e.k]?.[c.k] ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
+      </tbody></table></div>`, { ancha: true });
+  }
+  h += `<div class="acc notif-acc"><button class="btn primario">Guardar notificaciones</button>${borr ? ' <b class="sin-guardar">Hay cambios sin guardar</b>' : ''}${pref.editado_ms ? ` <span class="muted">Última vez guardado: ${C.fechaHoraTxt(pref.editado_ms)}${pref.editado_por && pref.editado_por !== email ? ' por ' + esc(pref.editado_por) : ''}</span>` : ''}</div><p class="form-msg notif-acc"></p></form>`;
+  return h;
+}
+// lo marcado en la solapa (se guarda como borrador en cada cambio y es lo que se envía al guardar)
+function leerFormNotif(f) {
+  const email = f.dataset.email, ids = f.dataset.maquinas ? f.dataset.maquinas.split(',') : [];
+  const base = S.notifBorr.get(email) || S.notif.get(email) || {};
+  const reglas = { ...(base.reglas || {}) };
+  for (const id of ids) reglas[id] = {};
+  for (const el of f.querySelectorAll('input[name=n]')) { const [id, ev, c] = el.value.split('|'); (reglas[id][ev] ||= {})[c] = el.checked; }
+  return { whatsapp: f.querySelector('[name=whatsapp]').value, reglas };
+}
+
 // ---------- ACCESOS (admin) ----------
 function vAccesos() {
   if (S.rol !== 'admin') return '';
@@ -1189,10 +1253,13 @@ function formCierre() {
 }
 document.addEventListener('change', e => {
   if (e.target.id === 'cierre-maq') { const u = ultimoCierre(e.target.value); $('#cierre-desde').value = u ? aLocal(u.ms) : ''; }
+  if (e.target.id === 'notif-usuario') { S.notifUsuario = e.target.value; render(); return; }
+  const fn = e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn));
 });
+document.addEventListener('input', e => { const fn = e.target.name === 'whatsapp' && e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn)); });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
   if (f.id === 'form-ajustes') {
@@ -1245,6 +1312,17 @@ document.addEventListener('submit', async e => {
       }
       lecturas.sort((a, b) => a.ms - b.ms);
       await guardarMaquina(id, { costos: { precio_kwh: num('precio_kwh'), costo_bolsa: num('costo_bolsa'), kw_marcha: num('kw_marcha'), kw_standby: num('kw_standby'), lecturas } });
+    } else if (f.id === 'form-notif') {
+      const email = f.dataset.email, x = leerFormNotif(f), w = C.normalizarWhatsapp(x.whatsapp);
+      if (!w.ok) throw new Error(w.error);
+      const suyas = new Set(maquinasDeUsuario(email));
+      const reglas = Object.fromEntries(Object.entries(x.reglas).filter(([id]) => suyas.has(id)));
+      const conWhatsapp = Object.values(reglas).some(r => Object.values(r).some(c => c.whatsapp));
+      if (conWhatsapp && !w.numero) throw new Error('Marcaste avisos por WhatsApp: cargá el número.');
+      await guardarNotif(email, { whatsapp: w.numero, reglas });
+      S.notifBorr.delete(email);
+      avisar('Notificaciones guardadas'); render();
+      return;
     } else if (f.id === 'form-renombrar') {
       const nombre = String(fd.get('nombre') || '').trim();
       if (!nombre) throw new Error('Poné un nombre');
@@ -1342,6 +1420,12 @@ function alHacerClick(e) {
   if (b.closest('#modal') && b.matches('[data-cerrar]')) return $('#modal').close();
   if (b.id === 'btn-cambiar') { S.elegida = null; render(); return; }
   if (b.dataset.elegir !== undefined) return elegir(b.dataset.elegir);
+  if (b.dataset.notifCol) {   // marca o desmarca toda la columna de un canal en una máquina
+    const [id, c] = b.dataset.notifCol.split('|'), f = b.closest('#form-notif');
+    const cajas = [...f.querySelectorAll('input[name=n]')].filter(x => x.value.startsWith(id + '|') && x.value.endsWith('|' + c));
+    const marcar = cajas.some(x => !x.checked); cajas.forEach(x => { x.checked = marcar; });
+    S.notifBorr.set(f.dataset.email, leerFormNotif(f)); render(); return;
+  }
   if (b.dataset.irAccesos !== undefined) { S.elegida = ''; S.tab = 'accesos'; render(); return; }
   if (b.dataset.tab) { S.tab = b.dataset.tab; render(); window.scrollTo({ top: 0 }); return; }
   if (b.dataset.p) { S.periodo = b.dataset.p; if (S.periodo === 'custom' && !S.desdeTxt) { S.desdeTxt = S.hastaTxt = C.claveDia(ahora()); $('#c-desde').value = S.desdeTxt; $('#c-hasta').value = S.hastaTxt; } suscribirPeriodo(); render(); return; }

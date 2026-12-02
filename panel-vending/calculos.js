@@ -665,3 +665,29 @@ export function cierre(ventas, devoluciones, a, b, cierresEfectivo = []) {
   if (t.sinLiquidacion) faltan.push(t.sinLiquidacion + ' ventas sin comisión ni neto informados por Mercado Pago (falta integrar la liquidación)');
   return { filas, total: t, ventas: vs, devoluciones: devs, faltan, efectivo: ef };
 }
+
+// ---------- notificaciones (02/12/2026) ----------
+// Cada persona elige, por máquina, qué avisos recibe y por dónde. Se guarda en vending_notif/{email}.reglas[maquina][aviso][canal].
+export const CANALES_NOTIF = [
+  { k: 'email', txt: 'Email' }, { k: 'push', txt: 'Celular' }, { k: 'whatsapp', txt: 'WhatsApp (Claudio)' },
+];
+export const EVENTOS_NOTIF = [
+  { k: 'venta', txt: 'Cada venta cobrada', para: 'todas' },
+  { k: 'resumen_dia', txt: 'Resumen del día', ayuda: 'a las 22 h, con lo facturado y las ventas', para: 'todas' },
+  { k: 'cobro_conexion', txt: 'El cobro se queda sin conexión', ayuda: 'más de 15 min, y cuando vuelve', para: 'cobro' },
+  { k: 'pago_sin_entrega', txt: 'Pago cobrado sin pulsos confirmados', para: 'cobro' },
+  { k: 'maquina_conexion', txt: 'La máquina se queda sin conexión', ayuda: 'más de 15 min, y cuando vuelve', para: 'hielo' },
+  { k: 'maquina_falla', txt: 'La máquina avisa una falla o una protección', para: 'hielo' },
+  { k: 'stock_bajo', txt: 'Poco hielo en el depósito', ayuda: 'según la solapa Stock', para: 'hielo' },
+];
+export function eventosNotif(m) {
+  return EVENTOS_NOTIF.filter(e => e.para === 'todas' || (e.para === 'cobro' && tieneCobroAparte(m)) || (e.para === 'hielo' && esHielo(m)));
+}
+// WhatsApp en formato internacional, solo números (Argentina: 549 + característica sin 0 + número sin 15). '' = sin número.
+export function normalizarWhatsapp(txt) {
+  const d = String(txt || '').replace(/[^\d]/g, '');
+  if (!d) return { ok: true, numero: '' };
+  if (!/^[1-9]\d{10,14}$/.test(d)) return { ok: false, error: 'Revisá el WhatsApp: va con código de país y de área, solo números (ej. 5493411234567)' };
+  if (d.startsWith('54') && !d.startsWith('549')) return { ok: false, error: 'Para celulares de Argentina va 549 + característica sin 0 + número sin 15 (ej. 5493411234567)' };
+  return { ok: true, numero: d };
+}

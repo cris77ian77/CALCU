@@ -137,6 +137,15 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .sis-n { font-size: .78rem; font-weight: 700; color: var(--tinta2); min-width: 4.6em; }
 .sis-n .muted { font-weight: 400; }
 .sis-lista { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+/* solapa Notificaciones */
+.notif label { display: flex; flex-direction: column; gap: 4px; font-size: .84rem; max-width: 420px; margin-bottom: 8px; }
+.notif label input, .notif label select { padding: 7px 9px; border: 1px solid var(--borde); border-radius: 8px; font: inherit; }
+.notif-datos { display: flex; flex-wrap: wrap; gap: 0 16px; } .notif-datos label { flex: 1 1 260px; }
+.notif-tabla th.cen, .notif-tabla td.cen { text-align: center; width: 120px; }
+@media (max-width: 600px) { .notif-tabla th.cen, .notif-tabla td.cen { width: 62px; padding-left: 2px; padding-right: 2px; } .notif-tabla th.cen { font-size: .66rem; } }
+.notif-tabla input[type=checkbox] { width: 20px; height: 20px; cursor: pointer; accent-color: var(--marca2, #1d6fa5); }
+.notif-acc { grid-column: 1 / -1; } .sin-guardar { color: var(--aviso); font-size: .84rem; margin-left: 8px; }
+.aviso-suave { background: var(--neutro-bg); border-radius: 8px; padding: 8px 10px; font-size: .84rem; margin: 6px 0 0; }
 /* máquinas de hielo: estado que informa la máquina y resultado de los comandos */
 .h-ok, .cmd-ok { background: var(--bueno-bg); color: var(--bueno); }
 .h-aviso, .cmd-enviando, .cmd-pendiente { background: var(--aviso-bg); color: var(--aviso); }
@@ -289,6 +298,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
     <button data-tab="horarios">Horarios</button>
     <button data-tab="cierres">Cierres</button>
     <button data-tab="maquinas">Máquinas</button>
+    <button data-tab="notificaciones">Notificaciones</button>
     <button data-tab="accesos" id="tab-accesos" hidden>Accesos</button>
   </nav>
   <main>
