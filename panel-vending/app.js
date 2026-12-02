@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.0';
+export const VERSION_PANEL = '3.1';
 export const FECHA_PANEL = '02/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -1114,7 +1114,7 @@ function vNotificaciones() {
   const borr = S.notifBorr.get(email), base = borr || pref;
   const reglas = base.reglas || {};
   const nombre = e => e === S.email ? e + ' (vos)' : e + (S.accesos.find(a => a.email === e)?.nombre ? ' · ' + S.accesos.find(a => a.email === e).nombre : '');
-  let h = `<form id="form-notif" class="grid notif" data-email="${esc(email)}" data-maquinas="${esc(ids.join(','))}">`;
+  let h = `<div class="grid">${tarjetaApp(email)}</div><form id="form-notif" class="grid notif" data-email="${esc(email)}" data-maquinas="${esc(ids.join(','))}">`;
   h += tarjeta('Notificaciones', `
     <p class="ayuda">Elegí qué avisos ${email === S.email || !admin ? 'querés recibir' : 'recibe esta persona'} de cada máquina y por dónde: por email, como notificación en el celular o por WhatsApp de Claudio.</p>
     ${admin ? `<label>Persona<select id="notif-usuario">${usuarios.map(e => `<option value="${esc(e)}" ${e === email ? 'selected' : ''}>${esc(nombre(e))}</option>`).join('')}</select></label>` : ''}
@@ -1122,8 +1122,8 @@ function vNotificaciones() {
       <label>Email<input value="${esc(email)}" readonly></label>
       <label>WhatsApp para los avisos de Claudio<input name="whatsapp" inputmode="tel" autocomplete="tel" placeholder="Ej. 5493411234567" value="${esc(base.whatsapp || '')}"></label>
     </div>
-    <p class="ayuda">WhatsApp con código de país y de área, solo números (Argentina: 549 + característica sin 0 + número sin 15). La notificación en el celular se activa desde el celular de cada persona, con la app instalada.</p>
-    <p class="aviso-suave">Por ahora se guardan las preferencias. Los envíos se activan en el próximo paso, cuando quede conectado cada canal.</p>`, { ancha: true });
+    <p class="ayuda">WhatsApp con código de país y de área, solo números (Argentina: 549 + característica sin 0 + número sin 15). La notificación en el celular llega a los celulares donde la persona activó los avisos (arriba, «App en el celular»).</p>
+    <p class="aviso-suave">Email y celular ya funcionan. WhatsApp de Claudio todavía no: por ahora solo se guarda lo que elijas.</p>`, { ancha: true });
   if (!ids.length) h += tarjeta('Máquinas', '<div class="vacio">Esta persona no tiene máquinas asignadas.</div>', { ancha: true });
   for (const id of ids) {
     const m = S.maquinas[id], r = reglas[id] || {};
@@ -1134,6 +1134,89 @@ function vNotificaciones() {
   h += `<div class="acc notif-acc"><button class="btn primario">Guardar notificaciones</button>${borr ? ' <b class="sin-guardar">Hay cambios sin guardar</b>' : ''}${pref.editado_ms ? ` <span class="muted">Última vez guardado: ${C.fechaHoraTxt(pref.editado_ms)}${pref.editado_por && pref.editado_por !== email ? ' por ' + esc(pref.editado_por) : ''}</span>` : ''}</div><p class="form-msg notif-acc"></p></form>`;
   return h;
 }
+// ---------- APP EN EL CELULAR (02/12/2026): el panel se instala como app y recibe avisos (Web Push) ----------
+// La suscripción de cada dispositivo se guarda en vending_push/{id} y el servicio polair-avisos (Hetzner) manda
+// ahí los avisos tildados en la columna «Celular». La clave pública VAPID es de ese servicio (la privada vive solo allá).
+const VAPID_PUBLICA = 'BOwlABCzhrOvOgy-QkKFy5cpzO5As7M-9I8qJPtZya2OVtowCrA_ey2KuQdoTeuQf2v075KkhUZqSs1wkAxCegE';
+const APP = { soporta: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window, reg: null, sub: undefined, ocupado: false, msg: '', instalar: null };
+const esApp = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const esIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js', { scope: './' })
+    .then(async r => { APP.reg = r; APP.sub = (await r.pushManager?.getSubscription()) || null; pedirRender(); })
+    .catch(e => { console.warn('sw', e); APP.sub = null; });
+  navigator.serviceWorker.addEventListener('message', ev => { if (ev.data?.tipo === 'push-renovar' && APP.sub) activarPush().catch(() => {}); });
+} else APP.sub = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); APP.instalar = e; pedirRender(); });
+addEventListener('appinstalled', () => { APP.instalar = null; avisar('App instalada. Abrila desde el ícono «Vending Polair».'); pedirRender(); });
+
+const b64aBytes = s => { const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function idPush(endpoint) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(S.email + '|' + endpoint));
+  return [...new Uint8Array(h)].slice(0, 20).map(x => x.toString(16).padStart(2, '0')).join('');
+}
+function nombreDispositivo() {
+  const ua = navigator.userAgent;
+  const so = /android/i.test(ua) ? 'Android' : esIOS() ? 'iPhone/iPad' : /windows/i.test(ua) ? 'Windows' : /mac os/i.test(ua) ? 'Mac' : 'Otro';
+  const nav = /edg\//i.test(ua) ? 'Edge' : /samsungbrowser/i.test(ua) ? 'Samsung Internet' : /chrome|crios/i.test(ua) ? 'Chrome' : /firefox|fxios/i.test(ua) ? 'Firefox' : /safari/i.test(ua) ? 'Safari' : 'navegador';
+  return so + ' · ' + nav + (esApp() ? ' · app instalada' : '');
+}
+async function guardarSuscripcion(sub, extra = {}) {
+  const j = sub.toJSON(), { doc, setDoc } = fb.fs;
+  await setDoc(doc(fb.db, 'vending_push', await idPush(j.endpoint)),
+    { email: S.email, endpoint: j.endpoint, claves: { p256dh: j.keys.p256dh, auth: j.keys.auth }, ua: nombreDispositivo(), creado_ms: ahora(), ...extra });
+}
+async function activarPush() {
+  if (DEMO) throw new Error('En la demo no se activan avisos.');
+  if (!APP.reg) APP.reg = await navigator.serviceWorker.ready;
+  const permiso = await Notification.requestPermission();
+  if (permiso !== 'granted') throw new Error(permiso === 'denied'
+    ? 'Las notificaciones de esta página están bloqueadas en este dispositivo. Habilitalas en los ajustes del navegador (Configuración del sitio → Notificaciones) y probá de nuevo.'
+    : 'No se dio permiso para las notificaciones.');
+  const sub = (await APP.reg.pushManager.getSubscription()) || await APP.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(VAPID_PUBLICA) });
+  await guardarSuscripcion(sub);
+  APP.sub = sub;
+}
+async function desactivarPush() {
+  const sub = APP.sub || await APP.reg?.pushManager.getSubscription();
+  if (sub) {
+    const { doc, deleteDoc } = fb.fs;
+    try { await deleteDoc(doc(fb.db, 'vending_push', await idPush(sub.endpoint))); } catch (e) { console.warn('push', e.code); }
+    await sub.unsubscribe().catch(() => {});
+  }
+  APP.sub = null;
+}
+async function accionApp(que) {
+  if (APP.ocupado) return;
+  APP.ocupado = true; APP.msg = ''; render();
+  try {
+    if (que === 'instalar' && APP.instalar) { APP.instalar.prompt(); const r = await APP.instalar.userChoice; if (r.outcome === 'accepted') APP.instalar = null; }
+    if (que === 'activar') { await activarPush(); APP.msg = 'Listo: los avisos tildados en la columna «Celular» van a llegar a este dispositivo.'; }
+    if (que === 'probar') { await guardarSuscripcion(APP.sub, { prueba_ms: ahora() }); APP.msg = 'Pedida. En menos de un minuto tiene que llegar una notificación de prueba.'; }
+    if (que === 'desactivar') { await desactivarPush(); APP.msg = 'Avisos desactivados en este dispositivo.'; }
+  } catch (e) { APP.msg = e.code === 'permission-denied' ? 'No se pudo guardar (permiso denegado). Volvé a entrar al panel y probá de nuevo.' : (e.message || String(e)); }
+  APP.ocupado = false; render();
+}
+function tarjetaApp(email) {
+  if (S.rol === 'admin' && email !== S.email)
+    return tarjeta('App en el celular', '<p class="ayuda">Los avisos en el celular los activa cada persona desde su propio celular, entrando al panel con su cuenta. Acá se eligen qué avisos le llegan.</p>', { ancha: true });
+  const dis = APP.ocupado ? ' disabled' : '';
+  let h = '';
+  if (esApp()) h += '<p><b>Estás usando la app instalada.</b></p>';
+  else if (APP.instalar) h += `<p class="ayuda">Instalá el panel como app: queda con su ícono en la pantalla de inicio y se abre sin el navegador.</p><div class="acc"><button type="button" class="btn primario" data-app="instalar"${dis}>Instalar la app</button></div>`;
+  else if (esIOS()) h += '<p class="ayuda"><b>Para instalarla en iPhone:</b> abrí esta página en Safari, tocá Compartir (el cuadrado con la flecha hacia arriba) → «Agregar a inicio». Después abrila desde el ícono «Vending Polair».</p>';
+  else h += '<p class="ayuda"><b>Para instalarla en Android:</b> en Chrome, menú ⋮ → «Instalar app» (o «Agregar a la pantalla principal»). Queda el ícono «Vending Polair».</p>';
+  if (!APP.soporta) h += `<p class="aviso-suave">${esIOS() && !esApp() ? 'En iPhone los avisos funcionan solo desde la app instalada (iOS 16.4 o más nuevo): instalala y activalos desde ahí.' : 'Este navegador no permite notificaciones. Probá con Chrome.'}</p>`;
+  else if (APP.sub === undefined) h += '<p class="muted">Revisando los avisos de este dispositivo…</p>';
+  else if (APP.sub) h += `<p><b>Avisos activados en este dispositivo</b> <span class="muted">(${esc(nombreDispositivo())})</span>. Llegan los que estén tildados en la columna «Celular».</p>
+      <div class="acc"><button type="button" class="btn" data-app="probar"${dis}>Mandarme una notificación de prueba</button><button type="button" class="btn" data-app="desactivar"${dis}>Desactivar en este dispositivo</button></div>`;
+  else h += `<p class="ayuda">Activá los avisos para recibir en este dispositivo, como notificación, los que tildes en la columna «Celular». Se activa una vez en cada celular.</p>
+      <div class="acc"><button type="button" class="btn primario" data-app="activar"${dis}>Activar avisos en este dispositivo</button></div>`;
+  if (APP.soporta && Notification.permission === 'denied') h += '<p class="aviso-suave">Las notificaciones de esta página están bloqueadas en este dispositivo: habilitalas en los ajustes del navegador (Configuración del sitio → Notificaciones).</p>';
+  if (APP.msg) h += `<p class="form-msg">${esc(APP.msg)}</p>`;
+  return tarjeta('App en el celular', h, { ancha: true });
+}
+
 // lo marcado en la solapa (se guarda como borrador en cada cambio y es lo que se envía al guardar)
 function leerFormNotif(f) {
   const email = f.dataset.email, ids = f.dataset.maquinas ? f.dataset.maquinas.split(',') : [];
@@ -1426,6 +1509,7 @@ function alHacerClick(e) {
     const marcar = cajas.some(x => !x.checked); cajas.forEach(x => { x.checked = marcar; });
     S.notifBorr.set(f.dataset.email, leerFormNotif(f)); render(); return;
   }
+  if (b.dataset.app) return accionApp(b.dataset.app);
   if (b.dataset.irAccesos !== undefined) { S.elegida = ''; S.tab = 'accesos'; render(); return; }
   if (b.dataset.tab) { S.tab = b.dataset.tab; render(); window.scrollTo({ top: 0 }); return; }
   if (b.dataset.p) { S.periodo = b.dataset.p; if (S.periodo === 'custom' && !S.desdeTxt) { S.desdeTxt = S.hastaTxt = C.claveDia(ahora()); $('#c-desde').value = S.desdeTxt; $('#c-hasta').value = S.hastaTxt; } suscribirPeriodo(); render(); return; }
