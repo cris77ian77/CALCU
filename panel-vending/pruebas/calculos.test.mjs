@@ -276,3 +276,21 @@ test('última actividad: solo para máquinas que no informan conexión', () => {
   assert.equal(C.ultimaActividad({ tec: {} }, ahora), null);
   assert.equal(C.estadoConexion(v1, ahora).clave, 'sin_datos');
 });
+test('dos sistemas: cobro (ESP32 o Point) y máquina (placa PukuiCloud) por separado', () => {
+  const ahora = 1796237000000;
+  const v2 = { id: 'VENDING-2', tipo: 'hielo', mcn: 'ABF7F4C634194DD0', modelo: 'QR y cobro en la Point Smart',
+    tec: { terminal_id: 'N950', ultimo_contacto_ms: ahora - 10000, en_linea: true, umbral_s: 60, servidor_visto_ms: ahora - 5000 },
+    hielo: { conexion: { ultimo_contacto_ms: null, en_linea: false, umbral_s: 300, servidor_visto_ms: ahora - 30000, servidor_cada_s: 180 } } };
+  assert.equal(C.tieneCobroAparte(v2), true);
+  assert.equal(C.sistemaCobro(v2), 'Point Smart');
+  assert.equal(C.sistemaCobro({ modelo: 'QR en la pantalla del ESP32', tec: { terminal_id: 'x' } }), 'QR del ESP32');
+  assert.equal(C.estadoConexion(v2, ahora).clave, 'en_linea');                       // el cobro
+  assert.equal(C.estadoConexionMaquina(v2, ahora).txt, 'Todavía no respondió');      // la placa
+  // la HIELO-<MCN> no tiene cobro aparte: su conexión es la de la placa (en tec, de antes)
+  const h = { id: 'HIELO-AB', tipo: 'hielo', tec: { ultimo_contacto_ms: ahora - 1000, en_linea: true, umbral_s: 300, servidor_visto_ms: ahora - 1000, servidor_cada_s: 180 } };
+  assert.equal(C.tieneCobroAparte(h), false);
+  assert.equal(C.estadoConexionMaquina(h, ahora).clave, 'en_linea');
+  assert.equal(C.tramoDeMaquina(v2, { sistema: 'maquina' }), true);
+  assert.equal(C.tramoDeMaquina(v2, {}), false);
+  assert.equal(C.tramoDeMaquina(h, {}), true);
+});

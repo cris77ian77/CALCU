@@ -132,6 +132,11 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .p-rechazado, .p-error, .p-revision, .e-falla { background: var(--critico-bg); color: var(--critico); }
 .c-fuera { background: var(--serio-bg); color: var(--serio); }
 .chip.prueba { background: #ece6fb; color: #4b3aa0; }
+/* una línea por sistema: Cobro (ESP32 / Point) y Máquina (placa PukuiCloud) */
+.sis { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.sis-n { font-size: .78rem; font-weight: 700; color: var(--tinta2); min-width: 4.6em; }
+.sis-n .muted { font-weight: 400; }
+.sis-lista { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 /* máquinas de hielo: estado que informa la máquina y resultado de los comandos */
 .h-ok, .cmd-ok { background: var(--bueno-bg); color: var(--bueno); }
 .h-aviso, .cmd-enviando, .cmd-pendiente { background: var(--aviso-bg); color: var(--aviso); }

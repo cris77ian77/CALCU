@@ -520,8 +520,26 @@ export function duracionTxt(ms) {
 
 // ---------- conexión ----------
 const SERVIDOR_VIEJO_MS = 3 * 60000;
-export function estadoConexion(maq, ahora) {
-  const t = maq && maq.tec;
+export function estadoConexion(maq, ahora) { return estadoConexionDe(maq && maq.tec, ahora); }
+// Una máquina puede tener dos sistemas, cada uno con su conexión:
+//  - el sistema de cobro (QR del ESP32 o Point Smart), en "tec";
+//  - la placa de la máquina de hielo (PukuiCloud), en "hielo.conexion".
+// En una HIELO-<MCN> la placa cobra monedas, billetes y tarjeta: no hay sistema de cobro aparte.
+export const esHieloPropia = m => !!m && String(m.id || '').startsWith('HIELO-');
+export const tieneCobroAparte = m => !!m && !esHieloPropia(m);
+export function datosConexionMaquina(m) { return m?.hielo?.conexion || (esHieloPropia(m) ? m.tec : null) || null; }
+export function estadoConexionMaquina(m, ahora) {
+  const t = datosConexionMaquina(m);
+  const c = estadoConexionDe(t, ahora);
+  // el servidor la está buscando pero la placa nunca contestó (apagada, sin internet o MCN mal cargado)
+  if (c.clave === 'sin_datos' && t && t.ultimo_contacto_ms == null && t.servidor_visto_ms && ahora - t.servidor_visto_ms <= Math.max(SERVIDOR_VIEJO_MS, (t.servidor_cada_s || 0) * 2000 + 60000))
+    return { clave: 'fuera', txt: 'Todavía no respondió' };
+  return c;
+}
+export const sistemaCobro = m => /point/i.test(m?.modelo || '') ? 'Point Smart' : /esp32|qr/i.test(m?.modelo || '') ? 'QR del ESP32' : m?.tec?.terminal_id ? 'Point Smart' : 'QR del ESP32';
+// Cortes de conexión: los que anota el servidor de hielo llevan sistema 'maquina'.
+export const tramoDeMaquina = (m, t) => esHieloPropia(m) || t.sistema === 'maquina';
+export function estadoConexionDe(t, ahora) {
   if (!t || t.ultimo_contacto_ms == null) return { clave: 'sin_datos', txt: 'Sin datos de conexión' };
   // el servidor de las máquinas de hielo publica cada `servidor_cada_s`: se da por caído si faltan dos publicaciones
   const viejo = Math.max(SERVIDOR_VIEJO_MS, (t.servidor_cada_s || 0) * 2000 + 60000);
