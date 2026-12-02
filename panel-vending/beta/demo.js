@@ -175,10 +175,13 @@ function demoHielo(r, maq, ahora, temps) {
   const ev = (ms, codigo, txt, nivel) => eventos.push({ id: maq.id + '_' + ms + '_' + codigo, maquina_id: maq.id, ms, codigo, txt, nivel, origen: 'demo' });
   // producción: fabrica hasta llenar el depósito (más rápido de noche), para, y vuelve a arrancar cuando se vende;
   // de vez en cuando salta la protección por alta presión en las tardes de calor
-  for (let t = maq.instalada_ms + 6 * 3600000; t < ahora;) {
+  for (let t = maq.instalada_ms + 6 * 3600000, primera = true; t < ahora; primera = false) {
+    // a veces se vacía del todo antes de volver a fabricar (llenado desde vacío: tarda bastante más)
+    const vacio = primera || r() < 0.18;
+    if (vacio) ev(t - 120000, '061', 'Falta hielo', 'aviso');
     ev(t, '041', 'Fabricando hielo', 'info');
     const calor = Math.max(0, (temps[inicioDia(t)] ?? 27) - 24) / 8, hora = partesAR(t).h;
-    const llenar = (1.6 + r() * 1.4 + calor) * 3600000 * (hora < 8 ? 0.8 : 1.15);
+    const llenar = (vacio ? 5.5 + r() * 2 : 1.2 + r() * 1.4 + calor) * 3600000 * (hora < 8 ? 0.8 : 1.1);
     if (r() < 0.08 + calor * 0.06 && hora >= 12 && hora < 20) {
       const corte = t + llenar * (0.3 + r() * 0.4);
       if (corte >= ahora) break;

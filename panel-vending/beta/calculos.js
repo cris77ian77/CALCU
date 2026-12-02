@@ -91,26 +91,54 @@ export const estadoProduccionDeEvento = codigo => CODIGOS_PRODUCCION[String(codi
 export function produccion(eventos, desde, hasta, ahora = Date.now()) {
   const fin = Math.min(hasta, ahora);
   const tot = { marcha: 0, lleno: 0, falla: 0, sin_dato: 0 };
-  if (fin <= desde) return { tramos: [], tot, ciclos: [], llenadoMedioMs: null, pctMarcha: null, actual: null };
+  if (fin <= desde) return { tramos: [], tot, ciclos: [], reposiciones: [], llenadoMedioMs: null, reposicionMediaMs: null, pctMarcha: null, actual: null };
   const cambios = eventos.map(e => ({ ms: e.ms, estado: estadoProduccionDeEvento(e.codigo), txt: e.txt }))
     .filter(c => c.estado && c.ms != null).sort((a, b) => a.ms - b.ms);
-  let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde, inicioMarcha = null;
-  for (const c of cambios) { if (c.ms > desde) break; estado = c.estado; motivo = c.txt; if (c.estado === 'marcha') inicioMarcha = c.ms; }
-  const tramos = [], ciclos = [];
+  let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde;
+  for (const c of cambios) { if (c.ms > desde) break; estado = c.estado; motivo = c.txt; }
+  const tramos = [];
   const cerrar = h => { if (h > ini) { tramos.push({ desde: ini, hasta: h, estado, motivo }); tot[estado] += h - ini; } };
   for (const c of cambios) {
     if (c.ms <= desde) continue;
     if (c.ms >= fin) break;
     if (c.estado === estado && estado === 'marcha') continue;     // otro "fabricando" sin parada en el medio: sigue igual
     cerrar(c.ms);
-    if (estado === 'marcha' && c.estado === 'lleno' && inicioMarcha != null) ciclos.push({ desde: inicioMarcha, hasta: c.ms, dur: c.ms - inicioMarcha });
-    if (c.estado === 'marcha') inicioMarcha = c.ms;
     estado = c.estado; motivo = c.txt; ini = c.ms;
   }
   cerrar(fin);
+  const ll = llenados(eventos, desde, fin);
+  const prom = l => l.length ? l.reduce((s, c) => s + c.dur, 0) / l.length : null;
   const conDato = tot.marcha + tot.lleno + tot.falla;
-  return { tramos, tot, ciclos, llenadoMedioMs: ciclos.length ? ciclos.reduce((s, c) => s + c.dur, 0) / ciclos.length : null,
+  return { tramos, tot, ciclos: ll.completos, reposiciones: ll.reposiciones, llenadoMedioMs: prom(ll.completos), reposicionMediaMs: prom(ll.reposiciones),
     pctMarcha: conDato ? tot.marcha / conDato : null, actual: tramos.length ? tramos[tramos.length - 1].estado : estado };
+}
+
+/** Llenados del depósito que terminan entre desde y hasta.
+ *  - completo: desde vacío. Arranca con el primer «Fabricando hielo» después de «Falta hielo» (061) y termina con «Depósito lleno».
+ *    Las paradas por falla o protección del medio cuentan dentro del tiempo (y se informan aparte como pausa).
+ *  - reposición: vuelve a fabricar después de un «Depósito lleno» sin haberse vaciado (se vendieron algunas bolsas).
+ *  dur = tiempo de reloj de punta a punta · marcha = dur menos las pausas. */
+export function llenados(eventos, desde, hasta) {
+  const evs = eventos.filter(e => e.ms != null).map(e => ({ ms: e.ms, c: String(e.codigo ?? '').trim() })).sort((a, b) => a.ms - b.ms);
+  const completos = [], reposiciones = [];
+  let vacio = false, abierto = null, pausaDesde = null;
+  for (const e of evs) {
+    if (e.ms >= hasta) break;
+    const est = estadoProduccionDeEvento(e.c);
+    if (e.c === '061') { vacio = true; if (abierto) abierto.tipo = 'completo'; continue; }
+    if (est === 'marcha') {
+      if (!abierto) { abierto = { desde: e.ms, tipo: vacio ? 'completo' : 'reposicion', pausa: 0 }; vacio = false; }
+      else if (pausaDesde != null) { abierto.pausa += e.ms - pausaDesde; pausaDesde = null; }
+    } else if (est === 'falla') { if (abierto && pausaDesde == null) pausaDesde = e.ms; }
+    else if (est === 'lleno') {
+      if (abierto) {
+        const c = { desde: abierto.desde, hasta: e.ms, dur: e.ms - abierto.desde, pausa: abierto.pausa, marcha: e.ms - abierto.desde - abierto.pausa };
+        if (e.ms >= desde) (abierto.tipo === 'completo' ? completos : reposiciones).push(c);
+      }
+      abierto = null; pausaDesde = null; vacio = false;
+    }
+  }
+  return { completos, reposiciones };
 }
 
 /** Parte los tramos por día (hora de Argentina) para dibujar una barra de 0 a 24 h por día. */

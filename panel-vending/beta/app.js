@@ -561,6 +561,13 @@ function vEventos() {
     if (m >= 1440) return numFmt.format(Math.round(m / 60)) + ' h';
     return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
   };
+  const detalleLlenado = p => {
+    const c = p.ciclos, rep = p.reposiciones.length ? ` · ${p.reposiciones.length} reposicion${p.reposiciones.length > 1 ? 'es' : ''} de ${hs(p.reposicionMediaMs)} en promedio` : '';
+    if (!c.length) return 'Sin llenados desde vacío en el período' + rep;
+    if (c.length === 1) return `De ${C.horaTxt(c[0].desde)} a ${C.horaTxt(c[0].hasta)}${c[0].pausa ? ' · incluye ' + hs(c[0].pausa) + ' parada por falla o protección' : ''}${rep}`;
+    const pausa = c.reduce((s, x) => s + x.pausa, 0) / c.length;
+    return `Promedio de ${c.length} llenados${pausa >= 60000 ? ' · incluye ' + hs(pausa) + ' de paradas en promedio' : ''}${rep}`;
+  };
   for (const m of maqs) {
     const evsM = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
     const p = C.produccion(evsM, r.desde, r.hasta, t0);
@@ -577,7 +584,7 @@ function vEventos() {
       <div class="prod-kpi marcha"><span>En marcha</span><b>${hs(p.tot.marcha)}</b><span>${pct(p.tot.marcha).slice(3) || '—'} del tiempo con datos</span></div>
       <div class="prod-kpi lleno"><span>Parada · depósito lleno</span><b>${hs(p.tot.lleno)}</b><span>${pct(p.tot.lleno).slice(3) || '—'}</span></div>
       <div class="prod-kpi falla"><span>${esc(C.ESTADO_PRODUCCION.falla)}</span><b>${hs(p.tot.falla)}</b><span>${pct(p.tot.falla).slice(3) || '—'}</span></div>
-      <div class="prod-kpi ciclo"><span>Llenado del depósito</span><b>${p.llenadoMedioMs ? hs(p.llenadoMedioMs) : '—'}</b><span>${p.ciclos.length ? 'promedio de ' + p.ciclos.length + ' llenado' + (p.ciclos.length > 1 ? 's' : '') + ' completo' + (p.ciclos.length > 1 ? 's' : '') : 'sin llenados completos en el período'}</span></div>
+      <div class="prod-kpi ciclo"><span>Llenado del depósito desde vacío</span><b>${p.llenadoMedioMs ? hs(p.llenadoMedioMs) : '—'}</b><span>${detalleLlenado(p)}</span></div>
     </div>`;
     const dias = C.produccionPorDia(p.tramos, r.desde, Math.min(r.hasta, t0));
     const filas = dias.map(d => {
@@ -593,8 +600,11 @@ function vEventos() {
     const lista = p.tramos.filter(t => t.estado !== 'sin_dato').slice().reverse().slice(0, 60);
     const tabla = `<details class="canales"><summary>Ver los ${p.tramos.filter(t => t.estado !== 'sin_dato').length} tramos</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th>Duración</th><th>Estado</th><th>Motivo</th></tr></thead><tbody>${lista.map(t =>
       `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${t.hasta >= t0 - 60000 ? 'sigue' : C.fechaHoraTxt(t.hasta)}</td><td>${hs(t.hasta - t.desde)}</td><td>${esc(C.ESTADO_PRODUCCION[t.estado])}</td><td>${esc(t.motivo || '')}</td></tr>`).join('')}</tbody></table></div></details>`;
-    h += tarjeta(titulo, ahoraTxt + kpis + ley + escala + `<div class="prod-dias">${filas}</div>` + tabla, { ancha: true,
-      ayuda: 'Armado con el historial de la máquina: arranca cuando anota «Fabricando hielo» y para cuando anota «Depósito de hielo lleno» o una falla o protección (alta o baja presión, agua, fabricación). Pasá el dedo o el mouse por la barra para ver cada tramo.' });
+    const lls = [...p.ciclos.map(c => ({ ...c, tipo: 'Desde vacío' })), ...p.reposiciones.map(c => ({ ...c, tipo: 'Reposición' }))].sort((a, b) => b.desde - a.desde);
+    const tablaLl = lls.length ? `<details class="canales"><summary>Ver los ${lls.length} llenados del depósito</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Empezó</th><th>Se llenó</th><th>Tipo</th><th>Tiempo total</th><th>Fabricando</th><th>Paradas</th></tr></thead><tbody>${lls.slice(0, 60).map(c =>
+      `<tr><td>${C.fechaHoraTxt(c.desde)}</td><td>${C.fechaHoraTxt(c.hasta)}</td><td>${c.tipo}</td><td>${hs(c.dur)}</td><td>${hs(c.marcha)}</td><td>${c.pausa ? hs(c.pausa) : '—'}</td></tr>`).join('')}</tbody></table></div></details>` : '';
+    h += tarjeta(titulo, ahoraTxt + kpis + ley + escala + `<div class="prod-dias">${filas}</div>` + tablaLl + tabla, { ancha: true,
+      ayuda: 'Armado con el historial de la máquina: arranca cuando anota «Fabricando hielo» y para cuando anota «Depósito de hielo lleno» o una falla o protección (alta o baja presión, agua, fabricación). Pasá el dedo o el mouse por la barra para ver cada tramo. El llenado desde vacío cuenta desde que arranca a fabricar después de «Falta hielo» hasta «Depósito lleno», con las paradas del medio incluidas; si vuelve a fabricar después de vender algunas bolsas, es una reposición.' });
   }
   // historial
   const ids = new Set(maqs.map(m => m.id));

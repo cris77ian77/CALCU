@@ -147,8 +147,12 @@ test('producción: marcha y parada con los eventos reales de la máquina del 01/
   assert.equal(p.tot.falla, 45 * M);
   assert.equal(p.tot.lleno, (4 * H + 18 * M) + (2 * H + 42 * M));
   assert.equal(p.tot.sin_dato, 11 * H + 36 * M);
-  assert.equal(p.ciclos.length, 2);                       // 14:27→16:39 y 20:57→21:18
-  assert.equal(p.llenadoMedioMs, ((2 * H + 12 * M) + 21 * M) / 2);
+  // llenado desde vacío: «Falta hielo» 11:34, arranca 11:36, protección 13:42 a 14:27 (pausa), lleno 16:39
+  assert.equal(p.ciclos.length, 1);
+  assert.deepEqual(p.ciclos[0], { desde: AR('2026-12-01T11:36:00'), hasta: AR('2026-12-01T16:39:00'), dur: 5 * H + 3 * M, pausa: 45 * M, marcha: 4 * H + 18 * M });
+  assert.equal(p.llenadoMedioMs, 5 * H + 3 * M);
+  // 20:57 → 21:18 es una reposición (volvió a fabricar después de vender, sin vaciarse)
+  assert.deepEqual(p.reposiciones.map(c => c.dur), [21 * M]);
   assert.equal(p.actual, 'lleno');
   // el día siguiente arranca con el estado que dejó el último evento
   const p2 = C.produccion(evs, hasta, hasta + C.DIA, hasta + 2 * H);
