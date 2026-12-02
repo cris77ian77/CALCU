@@ -198,6 +198,113 @@ export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now()
     porKg: kg ? { costo: costo / kg, elec: costoElec != null ? costoElec / kg : null, precio: ingreso / kg, ganancia: (ingreso - costo) / kg } : null };
 }
 
+// ---------- stock estimado de hielo en el depósito ----------
+// Balance de kilos: stock = stock en el último aviso + fabricado (horas en marcha × producción) − vendido (kilos pesados) − derretido.
+// Se corrige solo con los avisos de la máquina: «Depósito lleno» (051) = capacidad y «Falta hielo» (061) = 0.
+// El estado actual de la máquina (S5 lleno / S6 falta hielo) también sirve de aviso.
+export const STOCK_DEFECTO = { capacidad_kg: 100, produccion_kg_dia: 450, derretimiento_kg_h: 4 };
+export const VARIABLES_STOCK = [
+  ['capacidad_kg', 'Capacidad del depósito', 'kg', 'Cuánto hielo hay cuando la máquina avisa «Depósito lleno».'],
+  ['produccion_kg_dia', 'Producción', 'kg cada 24 h', 'Lo que fabrica en un día entero en marcha. Se usa por hora: kg ÷ 24.'],
+  ['derretimiento_kg_h', 'Derretimiento', 'kg por hora', 'Lo que se pierde por hora, en marcha o parada.'],
+];
+const numOk = v => v !== '' && v != null && Number.isFinite(Number(v)) && Number(v) >= 0;
+/** Variables del modelo de una máquina: las cargadas en m.stock o, si no hay, las de por defecto. */
+export function parametrosStock(m) {
+  const s = (m && m.stock) || {}, out = { fuente: {} };
+  for (const [k] of VARIABLES_STOCK) { out[k] = numOk(s[k]) ? Number(s[k]) : STOCK_DEFECTO[k]; out.fuente[k] = numOk(s[k]) ? 'cargado' : 'por_defecto'; }
+  out.produccion_kg_h = out.produccion_kg_dia / 24;
+  return out;
+}
+export const esKgMaquina = v => v.kg_origen === 'maquina' && v.kg > 0;
+const H = 3600000;
+
+/** Simula el stock del depósito. eventos y ventas: los de esa máquina (cuantos más hacia atrás, mejor).
+ *  estado: { ms, lleno, vacio } leído de la máquina (opcional). Devuelve la serie de puntos dentro de [desde, min(hasta, ahora)],
+ *  el stock actual, las correcciones en cada aviso (cuánto se equivocó el modelo) y el balance desde el último aviso. */
+export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.now(), estado = null) {
+  const C = params.capacidad_kg, P = params.produccion_kg_h, M = params.derretimiento_kg_h;
+  const anclas = eventos.filter(e => e.ms != null && e.ms <= ahora && ['051', '061'].includes(String(e.codigo ?? '').trim()))
+    .map(e => ({ ms: e.ms, kg: String(e.codigo).trim() === '051' ? C : 0, tipo: String(e.codigo).trim() === '051' ? 'lleno' : 'vacio', origen: 'evento' }));
+  if (estado && estado.ms != null && estado.ms <= ahora && (estado.lleno || estado.vacio))
+    anclas.push({ ms: estado.ms, kg: estado.lleno ? C : 0, tipo: estado.lleno ? 'lleno' : 'vacio', origen: 'estado' });
+  anclas.sort((a, b) => a.ms - b.ms);
+  const fin = Math.min(hasta, ahora);
+  const vacio = { params, sinAncla: true, serie: [], correcciones: [], actual: null, ancla: null, balance: null };
+  if (!anclas.length) return vacio;
+  const previas = anclas.filter(a => a.ms <= desde);
+  const ini = previas.length ? previas[previas.length - 1] : anclas[0];
+  const prod = produccion(eventos, ini.ms, ahora + 1, ahora + 1);
+  // puntos donde cambia algo, en orden: cambio de marcha/parada, venta, aviso
+  const pts = [];
+  for (const t of prod.tramos) pts.push({ ms: t.desde, tipo: 'tramo', estado: t.estado });
+  for (const v of ventas) if (esKgMaquina(v) && v.fecha_ms > ini.ms && v.fecha_ms <= ahora) pts.push({ ms: v.fecha_ms, tipo: 'venta', kg: v.kg });
+  for (const a of anclas) if (a.ms > ini.ms) pts.push({ ...a, tipo: 'ancla', ancla: a.tipo });
+  pts.push({ ms: ahora, tipo: 'fin' });
+  pts.sort((a, b) => a.ms - b.ms || (a.tipo === 'tramo' ? -1 : b.tipo === 'tramo' ? 1 : 0));
+  // s = stock mostrado (entre 0 y la capacidad) · libre = el mismo balance sin topes: con él se mide el error en cada aviso
+  // (si no, al tocar el tope el modelo parecería acertar siempre)
+  let t = ini.ms, s = ini.kg, libre = ini.kg, est = 'sin_dato', ancla = ini;
+  let bal = { producido: 0, derretido: 0, vendido: 0, horasMarcha: 0, ventas: 0 };
+  const serie = [{ ms: t, kg: s }], correcciones = [];
+  const avanzar = hasta2 => {
+    if (hasta2 <= t) return;
+    const r = (est === 'marcha' ? P : 0) - M, dt = (hasta2 - t) / H;
+    const prodKg = est === 'marcha' ? P * dt : 0;
+    bal.producido += prodKg; bal.derretido += M * dt; if (est === 'marcha') bal.horasMarcha += dt;
+    // sin hielo no hay nada que derretir: el derretimiento no lo lleva por debajo de 0 (las ventas sí, y eso es un error del modelo)
+    libre = r >= 0 ? libre + r * dt : Math.max(Math.min(libre, 0), libre + r * dt);
+    let nuevo = s + r * dt;
+    if (nuevo > C && r > 0) { serie.push({ ms: t + (C - s) / r * H, kg: C }); nuevo = C; }       // el modelo llega a lleno antes que la máquina
+    else if (nuevo < 0 && r < 0) { serie.push({ ms: t + (s / -r) * H, kg: 0 }); nuevo = 0; }
+    s = Math.min(C, Math.max(0, nuevo)); t = hasta2; serie.push({ ms: t, kg: s });
+  };
+  for (const p of pts) {
+    avanzar(p.ms);
+    if (p.tipo === 'tramo') est = p.estado;
+    else if (p.tipo === 'venta') { s = Math.max(0, s - p.kg); libre -= p.kg; bal.vendido += p.kg; bal.ventas++; serie.push({ ms: p.ms, kg: s }); }
+    else if (p.tipo === 'ancla') {
+      if (!(p.origen === 'estado' && Math.abs(libre - p.kg) < 1e-9)) correcciones.push({ ms: p.ms, tipo: p.ancla, origen: p.origen, modelado: libre, mostrado: s, real: p.kg, error: libre - p.kg, horas: (p.ms - ancla.ms) / H });
+      s = p.kg; libre = p.kg; ancla = { ms: p.ms, kg: p.kg, tipo: p.ancla, origen: p.origen }; bal = { producido: 0, derretido: 0, vendido: 0, horasMarcha: 0, ventas: 0 }; serie.push({ ms: p.ms, kg: s });
+    }
+  }
+  // margen aproximado: crece con lo fabricado y lo derretido desde el último aviso (las ventas se pesan, son exactas)
+  const margen = Math.min(C / 2, 0.15 * bal.producido + 0.3 * bal.derretido);
+  const enPeriodo = serie.filter(p => p.ms >= desde && p.ms <= fin);
+  const inicio = stockEn(serie, desde);
+  if (inicio != null && desde >= serie[0].ms) enPeriodo.unshift({ ms: desde, kg: inicio });
+  if (fin < ahora && enPeriodo.length) enPeriodo.push({ ms: fin, kg: stockEn(serie, fin) });
+  return { params, sinAncla: false, serie: enPeriodo, serieCompleta: serie, tramos: prod.tramos,
+    correcciones: correcciones.filter(c => c.ms >= desde && c.ms <= fin),
+    actual: { kg: s, pct: C ? s / C : null, margen, ms: ahora, estado: est }, ancla, balance: bal };
+}
+/** Stock en un momento, interpolando la serie (null si es antes del primer punto). */
+export function stockEn(serie, ms) {
+  if (!serie.length || ms < serie[0].ms) return null;
+  let k = 0;
+  while (k + 1 < serie.length && serie[k + 1].ms <= ms) k++;
+  const a = serie[k], b = serie[k + 1];
+  if (!b || b.ms === a.ms) return a.kg;
+  return a.kg + (b.kg - a.kg) * (ms - a.ms) / (b.ms - a.ms);
+}
+/** Producción por hora según los llenados desde vacío: (capacidad + vendido + derretido durante el llenado) ÷ horas fabricando. */
+export function produccionSegunDatos(params, eventos, ventas, ahora = Date.now()) {
+  const ll = llenados(eventos, -Infinity, ahora + 1).completos.filter(c => c.marcha > 30 * 60000);
+  if (!ll.length) return null;
+  const xs = ll.map(c => {
+    const vend = ventas.filter(v => esKgMaquina(v) && v.fecha_ms >= c.desde && v.fecha_ms <= c.hasta).reduce((s, v) => s + v.kg, 0);
+    return (params.capacidad_kg + vend + params.derretimiento_kg_h * c.dur / H) / (c.marcha / H);
+  });
+  const kgH = xs.reduce((a, b) => a + b, 0) / xs.length;
+  return { kgH, kgDia: kgH * 24, llenados: ll.length, ultimo: ll[ll.length - 1] };
+}
+/** Ritmo de venta (kg y bolsas por hora y por día) de los últimos `dias` días. */
+export function ritmoHielo(ventas, ahora = Date.now(), dias = 7) {
+  const vs = ventas.filter(v => esKgMaquina(v) && v.fecha_ms > ahora - dias * DIA && v.fecha_ms <= ahora);
+  const kg = vs.reduce((s, v) => s + v.kg, 0), bolsas = vs.reduce((s, v) => s + (v.bolsas || 0), 0);
+  return { dias, ventas: vs.length, kg, kgH: kg / (dias * 24), kgDia: kg / dias, bolsasDia: bolsas / dias };
+}
+
 /** Parte los tramos por día (hora de Argentina) para dibujar una barra de 0 a 24 h por día. */
 export function produccionPorDia(tramos, desde, hasta) {
   const dias = [];

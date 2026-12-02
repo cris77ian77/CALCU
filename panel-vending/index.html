@@ -93,6 +93,13 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .svg .hit:hover { fill: var(--hover); }
 .svg .pt { fill: var(--s1); stroke: var(--sup); stroke-width: 2; cursor: pointer; }
 .svg .tend { stroke: var(--s2); stroke-width: 2; stroke-dasharray: 5 4; }
+.svg .lin { fill: none; stroke: var(--pr-lleno); stroke-width: 2; stroke-linejoin: round; }
+.svg .area { fill: var(--pr-lleno); opacity: .1; }
+.svg .tope { stroke: var(--pr-lleno); stroke-width: 1; stroke-dasharray: 4 4; opacity: .7; }
+.svg .bnd.marcha { fill: var(--pr-marcha); opacity: .16; } .svg .bnd.falla { fill: var(--pr-falla); opacity: .14; }
+.svg .mk { stroke: var(--sup); stroke-width: 2; cursor: pointer; } .svg .mk.lleno { fill: var(--pr-lleno); } .svg .mk.vacio { fill: var(--pr-falla); }
+.st-medidor { height: 14px; border-radius: 7px; background: var(--vacio-celda); overflow: hidden; margin: 6px 0 2px; }
+.st-medidor span { display: block; height: 100%; background: var(--pr-lleno); border-radius: 7px; }
 .rank { display: flex; flex-direction: column; gap: 4px; }
 .rank-f { display: grid; grid-template-columns: minmax(90px, 38%) 1fr auto; gap: 8px; align-items: center; border: 0; background: none; padding: 5px 4px; border-radius: 6px; cursor: pointer; text-align: left; }
 .rank-f:hover { background: var(--hover); }
@@ -111,6 +118,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .escala i { width: 16px; height: 10px; border-radius: 2px; display: inline-block; }
 .tabla-scroll { overflow-x: auto; }
 .tabla { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.tabla-aj input { width: 7.5em; text-align: right; padding: 4px 6px; }
 .tabla th { text-align: left; font-size: .7rem; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); font-weight: 600; padding: 6px; border-bottom: 1px solid var(--borde); }
 .tabla td { padding: 7px 6px; border-bottom: 1px solid var(--grid); vertical-align: top; }
 .tabla .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -270,6 +278,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
     <button data-tab="inicio" class="on">Inicio</button>
 <button data-tab="estado" id="tab-estado" hidden>Estado</button>
 <button data-tab="eventos" id="tab-eventos" hidden>Eventos</button>
+<button data-tab="stock" id="tab-stock" hidden>Stock</button>
 <button data-tab="costos" id="tab-costos" hidden>Costos</button>
     <button data-tab="ventas">Ventas</button>
     <button data-tab="horarios">Horarios</button>

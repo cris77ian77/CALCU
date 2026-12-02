@@ -202,3 +202,35 @@ test('consolidar: importe distinto o fuera de tiempo no se empareja; cobro sin r
   const r2 = C.consolidarMaquinas([mp('MP1', t, 2000), maq('R1', t + 15 * 60000, 2000), maq('R2', t + 30000, 2000)], t + 3600000);
   assert.deepEqual(r2.ventas.map(v => v.id).sort(), ['MP1', 'R1']);
 });
+
+test('stock de hielo: balance con los eventos reales del 01/12 y valores por defecto', () => {
+  const ev = (h, codigo, txt) => ({ ms: AR('2026-12-01T' + h + ':00'), codigo, txt });
+  const evs = [ev('11:34', '021', 'Venta detenida'), ev('11:34', '061', 'Falta hielo'), ev('11:36', '041', 'Fabricando hielo'),
+    ev('13:42', '121', 'Protección por alta presión'), ev('14:27', '041', 'Fabricando hielo'), ev('16:39', '051', 'Depósito de hielo lleno'),
+    ev('20:57', '041', 'Fabricando hielo'), ev('21:18', '051', 'Depósito de hielo lleno')];
+  const par = C.parametrosStock({});
+  assert.deepEqual([par.capacidad_kg, par.produccion_kg_dia, par.derretimiento_kg_h, par.produccion_kg_h], [100, 450, 4, 18.75]);
+  assert.equal(par.fuente.capacidad_kg, 'por_defecto');
+  assert.equal(C.parametrosStock({ stock: { capacidad_kg: 120, derretimiento_kg_h: '' } }).capacidad_kg, 120);
+  const desde = AR('2026-12-01T00:00:00'), hasta = desde + C.DIA, ahora = AR('2026-12-01T22:18:00');
+  const venta5 = { kg: 5, kg_origen: 'maquina', fecha_ms: AR('2026-12-01T18:00:00'), bolsas: 1 };
+  const st = C.stockHielo(par, evs, [venta5, { kg: 3, kg_origen: 'catalogo', fecha_ms: AR('2026-12-01T18:30:00') }], desde, hasta, ahora);
+  assert.equal(st.sinAncla, false);
+  // 11:34 vacío · 2,1 h en marcha (+14,75 kg/h) · 0,75 h protección (−4 kg/h) · 2,2 h en marcha → 60,425 kg cuando la máquina avisa lleno
+  const c1 = st.correcciones[0];
+  assert.equal(c1.tipo, 'lleno'); assert.ok(Math.abs(c1.modelado - 60.425) < 1e-6, String(c1.modelado));
+  // lleno 16:39 → 20:57 (−17,2 kg) − 5 kg vendidos (los kilos de catálogo no cuentan) + 21 min en marcha (+5,1625) = 82,9625
+  assert.ok(Math.abs(st.correcciones[1].modelado - 82.9625) < 1e-6, String(st.correcciones[1].modelado));
+  // ahora: lleno a las 21:18 y 1 h parada → 96 kg
+  assert.ok(Math.abs(st.actual.kg - 96) < 1e-6); assert.equal(st.ancla.tipo, 'lleno'); assert.equal(st.actual.estado, 'lleno');
+  assert.ok(Math.abs(C.stockEn(st.serie, AR('2026-12-01T21:48:00')) - 98) < 1e-6);
+  assert.equal(st.serie[0].ms, AR('2026-12-01T11:34:00'));          // antes del primer aviso no hay estimación
+  // el estado de la máquina también corrige: «falta hielo» leído a las 22:00 → 0 y después baja con el derretimiento hasta 0
+  const st2 = C.stockHielo(par, evs, [], desde, hasta, ahora, { ms: AR('2026-12-01T22:00:00'), vacio: true });
+  assert.equal(st2.actual.kg, 0); assert.equal(st2.ancla.origen, 'estado');
+  // producción según el llenado desde vacío: (100 kg + 4 kg/h × 5,05 h) ÷ 4,3 h en marcha
+  const pd = C.produccionSegunDatos(par, evs, []);
+  assert.ok(Math.abs(pd.kgH - (100 + 4 * (5 + 3 / 60)) / 4.3) < 1e-6); assert.equal(pd.llenados, 1);
+  // sin avisos no hay modelo
+  assert.equal(C.stockHielo(par, [ev('11:36', '041', 'Fabricando hielo')], [], desde, hasta, ahora).sinAncla, true);
+});

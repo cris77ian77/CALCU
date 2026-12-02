@@ -2,9 +2,9 @@
 // Lee Firestore (proyecto de la calculadora). Admin Polair ve todas las máquinas; cada persona con acceso, solo las suyas.
 // El panel solo consulta y gestiona registros: el cobro, la cancelación y los pulsos siguen en el sistema de vending.
 import * as C from './calculos.js';
-import { barras, ranking, proporcion, calor, dispersion, activarTooltips, esc } from './graficos.js';
+import { barras, ranking, proporcion, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '2.4';
+export const VERSION_PANEL = '2.5';
 export const FECHA_PANEL = '02/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -245,7 +245,9 @@ async function enviarComando(maquina_id, datos) {
   const { collection, addDoc } = fb.fs;
   await addDoc(collection(fb.db, 'vending_comandos'), { maquina_id, ...datos, quien: S.email, uid: S.uid, ms: ahora(), estado: 'pendiente' });
   if (S.rol === 'admin') auditar('comando_hielo', { maquina_id, ...datos }).catch(() => {});
-  avisar(datos.accion === 'actualizar' ? 'Pedido enviado: los datos se actualizan en unos segundos.' : 'Comando enviado. El resultado aparece en «Últimos comandos».');
+  avisar(datos.accion === 'actualizar' ? 'Pedido enviado: los datos se actualizan en unos segundos.'
+    : datos.accion === 'ajustes' ? 'Ajustes enviados. En unos segundos el resultado aparece en «Últimos comandos» y los ajustes se vuelven a leer.'
+    : 'Comando enviado. El resultado aparece en «Últimos comandos».');
 }
 
 // ======================= estado derivado =======================
@@ -300,12 +302,12 @@ function render() {
   $('#nombre-maq').textContent = S.elegida ? 'Panel ' + nombreMaq(S.elegida) : 'Panel · todas las máquinas';
   $('#tab-accesos').hidden = S.rol !== 'admin';
   const conHielo = maquinasVisibles().some(C.esHielo);
-  $('#tab-estado').hidden = !conHielo; $('#tab-eventos').hidden = !conHielo; $('#tab-costos').hidden = !conHielo || !S.verDinero;
-  if ((S.tab === 'estado' || S.tab === 'eventos') && !conHielo) S.tab = 'inicio';
+  $('#tab-estado').hidden = !conHielo; $('#tab-eventos').hidden = !conHielo; $('#tab-stock').hidden = !conHielo; $('#tab-costos').hidden = !conHielo || !S.verDinero;
+  if (['estado', 'eventos', 'stock'].includes(S.tab) && !conHielo) S.tab = 'inicio';
   if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
   renderFiltros();
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
+  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
   $('#contenido').innerHTML = (vistas[S.tab] || vInicio)();
 }
 
@@ -415,7 +417,38 @@ function filasAjustesHielo(c) {
 const ESTADO_COMANDO = { pendiente: 'Esperando al servidor', enviando: 'Enviado a la máquina', ok: 'Confirmado por la máquina', error: 'La máquina respondió con error',
   sin_respuesta: 'La máquina no confirmó', vencido: 'No se envió (llegó tarde)', rechazado: 'Rechazado por el servidor' };
 const textoComando = c => c.accion === 'control' ? (CONTROLES_HIELO.find(x => x.dato === c.dato)?.txt || 'Control ' + c.dato)
-  : c.accion === 'remoto' ? 'Entregar hielo sin cobro (canal ' + c.canal + ')' : c.accion === 'actualizar' ? 'Actualizar los datos' : c.accion;
+  : c.accion === 'remoto' ? 'Entregar hielo sin cobro (canal ' + c.canal + ')' : c.accion === 'actualizar' ? 'Actualizar los datos'
+  : c.accion === 'ajustes' ? 'Cambiar ajustes: ' + Object.keys(c.cambios || {}).map(etqAjuste).join(', ') : c.accion;
+
+// Ajustes que se pueden cambiar desde el panel (mismas claves que el servidor polair-hielo, src/mapeo.js AJUSTES_HIELO).
+const AJ_GENERALES = [['luz_on', 'Encendido de la luz', 'hora'], ['luz_off', 'Apagado de la luz', 'hora'],
+  ['pulso_moneda', 'Pulso de moneda', 'cent'], ['pulso_billete', 'Pulso de billete', 'cent'], ['tarjeta_ic', 'Descuento previo tarjeta IC', 'cent'],
+  ['vuelto', 'Valor del vuelto', 'cent'], ['retardo_bolsa', 'Retardo de caída de bolsa', 'entero'], ['sellado', 'Tiempo de sellado', 'entero'],
+  ['bolsas', 'Cantidad de bolsas', 'entero']];
+const AJ_CANAL = [['cantidad', 'cantidad (kg)', 'cent'], ['precio', 'precio', 'cent'], ['peso_ad', 'peso (AD)', 'entero']];
+function etqAjuste(k) {
+  const g = AJ_GENERALES.find(x => x[0] === k); if (g) return g[1];
+  const m = k.match(/^c(\d+)_(.+)$/), c = m && AJ_CANAL.find(x => x[0] === m[2]);
+  return c ? 'canal ' + m[1] + ' ' + c[1] : k;
+}
+// Valor escrito -> forma normal ('07:05', '500.00', '42'); vacío = null. Lanza un error si no es válido.
+function normAjuste(tipo, v, etq) {
+  const s = String(v ?? '').trim().replace(',', '.');
+  if (s === '') return null;
+  if (tipo === 'hora') {
+    const m = s.match(/^(\d{1,2}):(\d{2})$/);
+    if (!m || +m[1] > 23 || +m[2] > 59) throw new Error(etq + ': poné la hora como HH:MM');
+    return m[1].padStart(2, '0') + ':' + m[2];
+  }
+  if (tipo === 'entero') { if (!/^\d+$/.test(s)) throw new Error(etq + ': tiene que ser un número entero'); return String(Number(s)); }
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) throw new Error(etq + ': número con hasta 2 decimales'); return Number(s).toFixed(2);
+}
+function valoresAjustes(cf) {                            // { clave: [tipo, etiqueta, valor actual normalizado] }
+  const out = {};
+  for (const [k, etq, tipo] of AJ_GENERALES) out[k] = [tipo, etq, normAjuste(tipo, cf[k], etq)];
+  for (const c of cf.canales || []) for (const [k, etq, tipo] of AJ_CANAL) out[`c${c.canal}_${k}`] = [tipo, 'Canal ' + c.canal + ' ' + etq, normAjuste(tipo, c[k], etq)];
+  return out;
+}
 
 function tarjeta(titulo, cuerpo, { ayuda = '', ancha = false, extra = '' } = {}) {
   return `<section class="card${ancha ? ' ancha' : ''}"><div class="card-h"><h2>${esc(titulo)}</h2>${extra}</div>${ayuda ? `<p class="ayuda">${ayuda}</p>` : ''}${cuerpo}</section>`;
@@ -542,7 +575,8 @@ function vEstado() {
       aj = `<div class="app-filas">${filasAjustesHielo(cf).map(([etq, v]) => filaApp(esc(etq), v == null || v === '' ? 'Sin dato' : esc(String(v)), 'dato', 'azul')).join('')}</div>
         ${canales.length ? `<details class="canales"><summary>Ver los ${canales.length} canales con precio</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Canal</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>${canales.map(c =>
           `<tr><td>${c.canal}</td><td class="num">${esc(c.cantidad)}</td><td class="num">${esc(c.precio)}</td><td class="num">${c.peso_ad}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
-        <p class="ayuda">Leídos el ${C.fechaHoraTxt(hl.config_ms)}${cf.reloj ? ' · reloj de la máquina: ' + esc(cf.reloj) : ''}. Por ahora se cambian desde la app de la máquina («Sync to device»).</p>`;
+        <p class="ayuda">Leídos el ${C.fechaHoraTxt(hl.config_ms)}${cf.reloj ? ' · reloj de la máquina: ' + esc(cf.reloj) : ''}.${puedeControlar() ? ' Se cambian con «Cambiar ajustes»: la máquina los toma en el momento y se vuelven a leer para confirmar.' : ' Los cambia Polair o el técnico.'}</p>
+        ${puedeControlar() && cf.raw ? `<button class="btn" data-ajustes="${esc(m.id)}">✎ Cambiar ajustes</button>` : ''}`;
     } else if (Object.keys(cf).length) {
       aj = `<div class="app-filas">${Object.entries(cf).sort((a, b) => +a[0].slice(1) - +b[0].slice(1)).map(([k, v]) => filaApp(esc(CONFIG_HIELO[k] || k), esc(String(v)), 'dato', 'azul')).join('')}</div>`;
     } else aj = '<div class="vacio">Todavía no se leyeron los ajustes de la máquina</div>';
@@ -550,6 +584,100 @@ function vEstado() {
   }
   h += `<p class="muted" style="grid-column:1/-1">El historial de la máquina y los tiempos de marcha y parada están en la pestaña <button class="btn-link" data-tab="eventos">Eventos</button>.</p>`;
   return h + '</div>';
+}
+
+// ---------- STOCK (máquinas de hielo): hielo estimado en el depósito ----------
+// Balance de kilos que se corrige con los avisos de la máquina (lleno = capacidad, falta hielo = 0). Ver C.stockHielo.
+const kgTxt = (x, dec = 0) => x == null ? 'Sin dato' : x.toLocaleString('es-AR', { maximumFractionDigits: dec, minimumFractionDigits: 0 }) + ' kg';
+function horasTxt(h) {
+  if (h == null || !Number.isFinite(h)) return '—';
+  const m = Math.round(h * 60);
+  if (m >= 2880) return numFmt.format(Math.round(m / 1440 * 10) / 10) + ' días';
+  return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+}
+function vStock() {
+  const r = periodoActual(), t0 = ahora();
+  const maqs = maquinasVisibles().filter(C.esHielo);
+  const editable = S.rol === 'admin' || S.rol === 'demo';
+  let h = '<div class="grid">';
+  for (const m of maqs) {
+    const evs = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+    const vs = todasVentas().filter(v => v.maquina_id === m.id);
+    const hl = m.hielo || {}, val = hl.valores || {};
+    const par = C.parametrosStock(m);
+    // del estado actual se usa solo «depósito lleno» (sensor de lleno). «Falta hielo» puede seguir prendido mientras
+    // se llena desde vacío: para el vacío vale el aviso 061 del historial, que marca el momento exacto.
+    const estado = hl.estado_ms ? { ms: hl.estado_ms, lleno: val.S5 === 1 } : null;
+    const st = C.stockHielo(par, evs, vs, r.desde, r.hasta, t0, estado);
+    const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
+    const rit = C.ritmoHielo(vs, t0, 7);
+    const boton = editable ? `<button class="btn" data-stock="${esc(m.id)}">Cargar variables</button>` : '';
+    // 1) ahora
+    if (st.sinAncla) {
+      h += tarjeta('Stock estimado de hielo' + titulo, `<div class="vacio">Todavía no hay un aviso de la máquina («Depósito de hielo lleno» o «Falta hielo») para arrancar el cálculo. Aparece solo con el próximo aviso.</div>`, { ancha: true });
+    } else {
+      const a = st.actual, b = st.balance, an = st.ancla;
+      const anTxt = (an.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo') + ' · ' + C.fechaHoraTxt(an.ms) + (an.origen === 'estado' ? ' (estado leído de la máquina)' : '');
+      const caja = (cls, et, v, sub) => `<div class="prod-kpi ${cls}"><span>${et}</span><b>${v}</b><span>${sub}</span></div>`;
+      const consumoH = rit.kgH + par.derretimiento_kg_h, neto = par.produccion_kg_h - par.derretimiento_kg_h - rit.kgH;
+      const sinFabricar = consumoH > 0 ? a.kg / consumoH : null;
+      const siFabrica = neto >= 0 ? 'La producción alcanza: se mantiene lleno' : 'Se vacía en ~' + horasTxt(a.kg / -neto);
+      const bolsasDias = hl.bolsas != null && rit.bolsasDia > 0 ? hl.bolsas / rit.bolsasDia : null;
+      h += tarjeta('Stock estimado de hielo' + titulo, `
+        <div class="prod-kpis">
+          ${caja('lleno', 'Hielo en el depósito', '~' + kgTxt(a.kg), `de ${kgTxt(par.capacidad_kg)} · ${pctFmt.format(a.pct)} · ±${kgTxt(Math.max(1, a.margen))}<div class="st-medidor"><span style="width:${Math.round(a.pct * 100)}%"></span></div>`)}
+          ${caja('ciclo', 'Último aviso de la máquina', esc(an.tipo === 'lleno' ? 'Lleno' : 'Vacío'), esc(anTxt))}
+          ${caja('marcha', 'Desde ese aviso', '+' + kgTxt(b.producido) + ' / −' + kgTxt(b.vendido + b.derretido), `fabricó ${kgTxt(b.producido)} en ${horasTxt(b.horasMarcha)} · vendió ${kgTxt(b.vendido, 1)} en ${b.ventas} ventas · se derritieron ${kgTxt(b.derretido)}`)}
+          ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(par.derretimiento_kg_h, 1)}/h de derretimiento`)}
+          ${caja('marcha', 'Si sigue fabricando', neto >= 0 ? 'Alcanza' : '~' + horasTxt(a.kg / -neto), siFabrica)}
+          ${caja('ciclo', 'Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', hl.bolsas == null ? 'La máquina no informó' : bolsasDias != null ? `dato de la máquina · alcanzan ~${horasTxt(bolsasDias * 24)} a ${numFmt.format(Math.round(rit.bolsasDia * 10) / 10)} por día` : 'dato de la máquina · sin ventas en bolsa en 7 días')}
+        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h) − lo vendido (pesado por la máquina) − lo derretido. Se corrige sola cada vez que la máquina avisa «Depósito lleno» o «Falta hielo». El margen crece con el tiempo desde el último aviso.` });
+      // 2) en el período
+      const span = Math.min(r.hasta, t0) - r.desde;
+      const ticks = [];
+      if (span <= 2 * C.DIA) { for (let x = C.inicioDia(r.desde); x <= r.desde + span; x += 3 * H_) if (x >= r.desde) ticks.push({ ms: x, et: C.horaTxt(x).slice(0, 2) + ' h' }); }
+      else { const paso = Math.ceil(span / C.DIA / 10); for (let x = C.inicioDia(r.desde) + C.DIA; x < r.desde + span; x += paso * C.DIA) ticks.push({ ms: x, et: C.fechaTxt(x).slice(0, 5) }); }
+      const fin = Math.min(r.hasta, t0), N = 96, muestras = [];
+      for (let k = 0; k < N; k++) {
+        const a1 = r.desde + span * k / N, b1 = r.desde + span * (k + 1) / N, kg = C.stockEn(st.serieCompleta, (a1 + b1) / 2);
+        if (kg != null) muestras.push({ desde: a1, hasta: b1, tip: C.fechaHoraTxt((a1 + b1) / 2) + ' · ~' + kgTxt(kg) });
+      }
+      const marcas = st.correcciones.map(c => ({ ms: c.ms, kg: c.real, clase: c.tipo, tip: `${c.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo'} · ${C.fechaHoraTxt(c.ms)} · el modelo estimaba ${kgTxt(c.modelado)} (${c.error >= 0 ? '+' : ''}${kgTxt(c.error)})` }));
+      if (st.ancla && st.ancla.ms >= r.desde && !marcas.some(x => x.ms === st.ancla.ms)) marcas.push({ ms: st.ancla.ms, kg: st.ancla.kg, clase: st.ancla.tipo, tip: anTxt });
+      const graf = linea({ serie: st.serie, desde: r.desde, hasta: fin, max: par.capacidad_kg, fmtY: v => v + ' kg', ticks, muestras, marcas, vacio: 'Sin estimación en el período (todavía no había un aviso de la máquina)',
+        bandas: (st.tramos || []).filter(t => t.estado === 'marcha' || t.estado === 'falla').map(t => ({ desde: t.desde, hasta: t.hasta, clase: t.estado })) });
+      const ley = `<div class="prod-ley"><span><i class="lleno"></i>Hielo estimado (línea) · aviso de lleno</span><span><i class="marcha"></i>Fabricando</span><span><i class="falla"></i>Parada por falla · aviso de vacío</span></div>`;
+      const cs = st.correcciones.slice().reverse();
+      const mae = cs.length ? cs.reduce((s, c) => s + Math.abs(c.error), 0) / cs.length : null;
+      const tablaC = cs.length ? `<details class="canales"><summary>Ver cuánto se equivocó el modelo en los ${cs.length} avisos${mae != null ? ' (en promedio ' + kgTxt(mae) + ')' : ''}</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Aviso</th><th class="num">El modelo estimaba</th><th class="num">Real</th><th class="num">Diferencia</th><th class="num">Desde el aviso anterior</th></tr></thead><tbody>${cs.slice(0, 60).map(c =>
+        `<tr><td>${C.fechaHoraTxt(c.ms)}</td><td>${c.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo'}${c.origen === 'estado' ? ' (estado)' : ''}</td><td class="num">${kgTxt(c.modelado)}</td><td class="num">${kgTxt(c.real)}</td><td class="num">${c.error >= 0 ? '+' : ''}${kgTxt(c.error)}</td><td class="num">${horasTxt(c.horas)}</td></tr>`).join('')}</tbody></table></div>
+        <p class="ayuda">Si al llegar a «lleno» el modelo siempre estima de menos, la producción real es mayor que la cargada (o la capacidad es menor); si estima de más, al revés.</p></details>` : '';
+      h += tarjeta('Hielo en el depósito durante el período' + titulo, ley + graf + tablaC, { ancha: true, ayuda: 'Pasá el dedo o el mouse por el gráfico para ver los kilos estimados. Los puntos son los avisos de la máquina: ahí el cálculo se corrige al valor real.' });
+    }
+    // 3) variables del modelo
+    const pd = C.produccionSegunDatos(par, evs, vs, t0);
+    const ORIGEN = { cargado: 'Cargado', por_defecto: 'Por defecto' };
+    const llT = par.produccion_kg_h > par.derretimiento_kg_h ? par.capacidad_kg / (par.produccion_kg_h - par.derretimiento_kg_h) : null;
+    const filasV = C.VARIABLES_STOCK.map(([k, etq, uni, para]) => {
+      const datos = k === 'produccion_kg_dia' && pd ? `${kgTxt(pd.kgDia)} cada 24 h (${kgTxt(pd.kgH, 1)}/h) · ${pd.llenados} llenado${pd.llenados > 1 ? 's' : ''} desde vacío` : '—';
+      return `<tr><td><b>${esc(etq)}</b><br><span class="muted">${esc(para)}</span></td><td class="num"><b>${numFmt.format(par[k])}</b> ${esc(uni)}</td><td>${ORIGEN[par.fuente[k]]}${par.fuente[k] === 'cargado' ? '' : ' (' + numFmt.format(C.STOCK_DEFECTO[k]) + ')'}</td><td>${datos}</td></tr>`;
+    }).join('');
+    const derivadas = `<tr><td>Producción por hora</td><td class="num">${kgTxt(par.produccion_kg_h, 2)}/h</td><td>Calculado</td><td>—</td></tr>
+      <tr><td>Ganancia neta fabricando (producción − derretimiento)</td><td class="num">${kgTxt(par.produccion_kg_h - par.derretimiento_kg_h, 2)}/h</td><td>Calculado</td><td>—</td></tr>
+      <tr><td>Llenado desde vacío sin ventas</td><td class="num">${llT != null ? horasTxt(llT) : 'No se llena'}</td><td>Calculado</td><td>${pd ? 'Último medido: ' + horasTxt(pd.ultimo.marcha / H_) + ' fabricando (' + horasTxt(pd.ultimo.dur / H_) + ' en total)' : 'Sin llenados desde vacío registrados'}</td></tr>`;
+    h += tarjeta('Variables del modelo' + titulo, `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Variable</th><th class="num">Valor que se usa</th><th>Origen</th><th>Según los datos de la máquina</th></tr></thead><tbody>${filasV}${derivadas}</tbody></table></div>${boton}`,
+      { ancha: true, ayuda: 'Los valores por defecto sirven hasta que cargues los de esta máquina. La columna «según los datos» sale de los llenados desde vacío que registró la máquina (con la capacidad y el derretimiento cargados): sirve para ajustar la producción.' });
+  }
+  return h + '</div>';
+}
+const H_ = 3600000;
+function formStock(id) {
+  const m = S.maquinas[id] || {}, s = m.stock || {};
+  abrirModal(`<h2>Variables del stock · ${esc(m.nombre || id)}</h2>
+    <form id="form-stock" class="form" data-id="${esc(id)}">
+      ${C.VARIABLES_STOCK.map(([k, etq, uni, para]) => `<label>${esc(etq)} (${esc(uni)})<input name="${k}" inputmode="decimal" value="${esc(s[k] ?? '')}" placeholder="Por defecto ${numFmt.format(C.STOCK_DEFECTO[k])}"><span class="muted">${esc(para)}</span></label>`).join('')}
+      <p class="ayuda" style="grid-column:1/-1">Dejá vacío para usar el valor por defecto.</p>
+      <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
 }
 
 // ---------- COSTOS (máquinas de hielo): electricidad (marcha y stand by) + bolsas → costo del hielo y ganancia real ----------
@@ -635,6 +763,22 @@ function formCostos(id) {
         <label>En stand by (kW)<input name="kw_standby" inputmode="decimal" value="${esc(v('kw_standby'))}"></label>
       </details>
       <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
+}
+
+// Cambiar ajustes de la máquina de hielo (como «Function Settings» + «Sync to device» de la app).
+// Se manda solo lo que cambió, junto con el bloque leído (base): si la máquina cambió en el medio, el servidor no toca nada.
+function formAjustes(id) {
+  const m = S.maquinas[id] || {}, cf = m.hielo?.config || {};
+  if (cf.formato !== 'ice' || !cf.raw) return avisar('Todavía no se leyeron los ajustes de esta máquina. Probá con «Actualizar ahora».');
+  const val = valoresAjustes(cf);
+  const inp = (k, ancho = '') => { const [tipo, etq, v] = val[k]; return `<input name="${k}" ${tipo === 'hora' ? 'type="time"' : 'inputmode="decimal"'} value="${esc(v ?? '')}" aria-label="${esc(etq)}"${ancho}>`; };
+  abrirModal(`<h2>Cambiar ajustes · ${esc(m.nombre || id)}</h2>
+    <form id="form-ajustes" class="form" data-id="${esc(id)}">
+      ${AJ_GENERALES.map(([k, etq]) => `<label>${esc(etq)}${inp(k)}</label>`).join('')}
+      <div style="grid-column:1/-1"><h3>Canales</h3><div class="tabla-scroll"><table class="tabla tabla-aj"><thead><tr><th>Canal</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>
+        ${(cf.canales || []).map(c => `<tr><td>${c.canal}</td>${AJ_CANAL.map(([k]) => `<td class="num">${inp(`c${c.canal}_${k}`)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+      <p class="ayuda" style="grid-column:1/-1">Leídos el ${C.fechaHoraTxt(m.hielo.config_ms)}. Solo se envían los valores que cambies. La máquina los toma en el momento, aunque haya alguien comprando, y también se pone en hora su reloj. Si alguien los cambió en la máquina mientras tanto, no se envía nada.</p>
+      <div class="acc"><button class="btn primario">Enviar a la máquina</button></div><p class="form-msg"></p></form>`);
 }
 
 // ---------- EVENTOS (máquinas de hielo): marcha y parada de la producción + historial ----------
@@ -864,7 +1008,7 @@ function vMaquinas() {
       <h3>Desconexiones del período</h3>
       ${tr.length ? `<table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th class="num">Duración</th></tr></thead><tbody>${tr.slice(0, 15).map(x => `<tr><td>${C.fechaHoraTxt(x.desde_ms)}</td><td>${x.hasta_ms ? C.fechaHoraTxt(x.hasta_ms) : 'Sigue sin conexión'}</td><td class="num">${C.duracionTxt(x.dur)}${x.nota ? `<br><span class="muted">${esc(x.nota)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`
         : `<div class="muted">${t.ultimo_contacto_ms ? 'Sin desconexiones en el período' : 'Sin datos de conexión: esta máquina todavía no informa su conexión al panel.'}</div>`}
-      ${hielo ? `<h3>Precios y cantidades</h3><p class="muted">Se configuran en la pantalla de la máquina. Los valores leídos están en la pestaña <button class="btn-link" data-tab="estado">Estado</button>; cada venta guarda el importe y los kilos que registró la máquina.</p>` : `<h3>Catálogo vigente</h3>
+      ${hielo ? `<h3>Precios y cantidades</h3><p class="muted">Se ven y se cambian en la pestaña <button class="btn-link" data-tab="estado">Estado</button> («Cambiar ajustes»), o en la pantalla de la máquina; cada venta guarda el importe y los kilos que registró la máquina.</p>` : `<h3>Catálogo vigente</h3>
       ${(t.productos || m.productos || []).length ? `<table class="tabla"><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Kg</th><th class="num">Bolsas</th></tr></thead><tbody>${(t.productos || m.productos).map(p => `<tr><td>${esc(p.nombre)} <span class="muted">${esc(p.detalle || '')}</span></td><td class="num">${pesos(p.precio)}</td><td class="num">${p.kg ?? 'Sin dato'}</td><td class="num">${p.bolsas ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table><p class="ayuda">Cada venta guarda el precio, los kilos y las bolsas que correspondían cuando se cobró.</p>` : '<div class="vacio">Sin dato</div>'}`}
       ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button></div>` : ''}`);
   }
@@ -980,12 +1124,38 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
+  if (f.id === 'form-ajustes') {
+    try {
+      const id = f.dataset.id, cf = S.maquinas[id]?.hielo?.config || {}, val = valoresAjustes(cf), cambios = {}, lineas = [];
+      for (const [k, [tipo, etq, antes]] of Object.entries(val)) {
+        const nuevo = normAjuste(tipo, fd.get(k), etq);
+        if (nuevo == null || nuevo === antes) continue;
+        cambios[k] = nuevo; lineas.push(`${etq}: ${antes ?? 'sin dato'} → ${nuevo}`);
+      }
+      if (!lineas.length) throw new Error('No cambiaste ningún valor');
+      if (!confirm(`Cambiar en ${nombreMaq(id)}:\n\n${lineas.join('\n')}\n\nLa máquina lo toma en el momento. ¿Enviar?`)) return;
+      await enviarComando(id, { accion: 'ajustes', cambios, base: cf.raw });
+      $('#modal').close();
+    } catch (er) { msg.textContent = er.code === 'permission-denied' ? 'Tu acceso no permite cambiar los ajustes.' : (er.message || String(er)); }
+    return;
+  }
   try {
     if (DEMO) throw new Error('En la demo no se guardan cambios');
-    if (f.id === 'form-costos') {
+    if (f.id === 'form-stock') {
+      const stock = {};
+      for (const [k, etq] of C.VARIABLES_STOCK) {
+        const v = String(fd.get(k) ?? '').trim().replace(',', '.');
+        if (v === '') { stock[k] = null; continue; }
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) throw new Error('Revisá el valor de ' + etq.toLowerCase());
+        stock[k] = n;
+      }
+      if (stock.capacidad_kg === 0) throw new Error('La capacidad del depósito no puede ser 0');
+      await guardarMaquina(f.dataset.id, { stock });
+    } else if (f.id === 'form-costos') {
       const id = f.dataset.id, ant = S.maquinas[id]?.costos || {};
       const num = k => { const v = String(fd.get(k) ?? '').trim().replace(',', '.'); if (v === '') return null; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error('Revisá el valor de ' + k.replace(/_/g, ' ')); return n; };
       const borrar = new Set(fd.getAll('borrar').map(Number));
@@ -1088,6 +1258,8 @@ function alHacerClick(e) {
   if (b.dataset.renombrar) return formRenombrar(b.dataset.renombrar);
   if (b.dataset.editarMaquina !== undefined) return formMaquina(b.dataset.editarMaquina);
   if (b.dataset.costos) return formCostos(b.dataset.costos);
+  if (b.dataset.ajustes) return formAjustes(b.dataset.ajustes);
+  if (b.dataset.stock) return formStock(b.dataset.stock);
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);
   if (b.dataset.quitarAcceso) { if (confirm('¿Quitar el acceso de ' + b.dataset.quitarAcceso + '? Deja de ver el panel.')) borrarAcceso(b.dataset.quitarAcceso).then(() => { $('#modal').close(); avisar('Acceso quitado'); }).catch(er => avisar(er.message)); return; }
   if (b.dataset.actualizar) return enviarComando(b.dataset.actualizar, { accion: 'actualizar' }).catch(errComando);
