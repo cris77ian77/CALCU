@@ -171,6 +171,7 @@ details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { 
 .prod-barra .ahora { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--tinta); }
 .prod-escala { display: grid; grid-template-columns: 74px 1fr 76px; gap: 8px; font-size: .7rem; color: var(--muted); }
 .prod-escala div { position: relative; height: 14px; } .prod-escala div span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.aviso-c { background: var(--aviso-bg); color: var(--aviso); border-radius: 8px; padding: 7px 10px; font-size: .84rem; margin: 4px 0 10px; }
 .prod-escala div span:first-child { transform: none; } .prod-escala div span:last-child { transform: translateX(-100%); }
 .estados { display: flex; flex-wrap: wrap; gap: 6px; }
 .estado-f { display: flex; gap: 6px; align-items: center; border: 1px solid var(--borde); background: var(--sup); border-radius: 10px; padding: 6px 10px; cursor: pointer; }
@@ -269,6 +270,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
     <button data-tab="inicio" class="on">Inicio</button>
 <button data-tab="estado" id="tab-estado" hidden>Estado</button>
 <button data-tab="eventos" id="tab-eventos" hidden>Eventos</button>
+<button data-tab="costos" id="tab-costos" hidden>Costos</button>
     <button data-tab="ventas">Ventas</button>
     <button data-tab="horarios">Horarios</button>
     <button data-tab="cierres">Cierres</button>

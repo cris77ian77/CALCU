@@ -163,6 +163,31 @@ test('producción: marcha y parada con los eventos reales de la máquina del 01/
   assert.equal(Math.round(dias[0].partes.reduce((s, x) => s + x.ancho, 0) * 1000), 1000);
 });
 
+test('costos: consumo en marcha y stand by desde las lecturas del medidor', () => {
+  const H = 3600000, t0 = AR('2026-12-01T00:00:00');
+  // marcha de 0 a 4 h, lleno de 4 a 10 h, marcha de 10 a 12 h, lleno de 12 a 24 h
+  const evs = [{ ms: t0, codigo: '041' }, { ms: t0 + 4 * H, codigo: '051' }, { ms: t0 + 10 * H, codigo: '041' }, { ms: t0 + 12 * H, codigo: '051' }];
+  const kw = { M: 2, S: 0.2 }, kwhEn = ms => {          // medidor simulado
+    const p = C.produccion(evs, t0, ms, ms); return 1000 + (p.tot.marcha * kw.M + (p.tot.lleno + p.tot.falla) * kw.S) / H;
+  };
+  const lect = [t0, t0 + 8 * H, t0 + 24 * H].map(ms => ({ ms, kwh: kwhEn(ms) }));
+  const m = C.modeloConsumo({ lecturas: lect }, evs);
+  assert.equal(m.metodo, 'medido'); assert.equal(m.validos, 2);
+  assert.ok(Math.abs(m.kwMarcha - 2) < 1e-9 && Math.abs(m.kwStandby - 0.2) < 1e-9);
+  // un solo tramo: sin stand by no se puede; con stand by cargado se despeja la marcha
+  assert.equal(C.modeloConsumo({ lecturas: lect.slice(0, 2) }, evs).kwMarcha, null);
+  const m1 = C.modeloConsumo({ lecturas: lect.slice(0, 2), kw_standby: 0.2 }, evs);
+  assert.equal(m1.metodo, 'medido_con_standby'); assert.ok(Math.abs(m1.kwMarcha - 2) < 1e-9);
+  // costos del día: 6 h marcha · 2 kW + 18 h parada · 0,2 kW = 15,6 kWh
+  const ventas = [venta({ id: 'a', maquina_id: 'H', fecha_ms: t0 + 5 * H, monto: 3000, kg: 3, bolsas: 1, comision: 30 }), venta({ id: 'b', maquina_id: 'H', fecha_ms: t0 + 6 * H, monto: 3000, kg: 3, bolsas: 1 })];
+  const c = C.costosHielo({ costos: { lecturas: lect, precio_kwh: 100, costo_bolsa: 50 } }, ventas, evs, t0, t0 + 24 * H, t0 + 30 * H);
+  assert.ok(Math.abs(c.kwh - 15.6) < 1e-9);
+  assert.ok(Math.abs(c.costoElec - 1560) < 1e-6);
+  assert.equal(c.costoBolsas, 100); assert.equal(c.ingreso, 5970);
+  assert.ok(Math.abs(c.ganancia - (5970 - 1660)) < 1e-6);
+  assert.ok(Math.abs(c.porKg.costo - 1660 / 6) < 1e-6);
+});
+
 test('consolidar: importe distinto o fuera de tiempo no se empareja; cobro sin registro pide atención', () => {
   const t = AR('2026-12-01T12:00:00'), M = 'HIELO-X';
   const maq = (id, ms, monto) => venta({ id, venta_id: id, maquina_id: M, origen: 'pukuicloud', medio: 'monedas', monto, fecha_ms: ms });

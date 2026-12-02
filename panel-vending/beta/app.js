@@ -300,11 +300,12 @@ function render() {
   $('#nombre-maq').textContent = S.elegida ? 'Panel ' + nombreMaq(S.elegida) : 'Panel · todas las máquinas';
   $('#tab-accesos').hidden = S.rol !== 'admin';
   const conHielo = maquinasVisibles().some(C.esHielo);
-  $('#tab-estado').hidden = !conHielo; $('#tab-eventos').hidden = !conHielo;
+  $('#tab-estado').hidden = !conHielo; $('#tab-eventos').hidden = !conHielo; $('#tab-costos').hidden = !conHielo || !S.verDinero;
   if ((S.tab === 'estado' || S.tab === 'eventos') && !conHielo) S.tab = 'inicio';
+  if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
   renderFiltros();
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
+  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, accesos: vAccesos };
   $('#contenido').innerHTML = (vistas[S.tab] || vInicio)();
 }
 
@@ -549,6 +550,91 @@ function vEstado() {
   }
   h += `<p class="muted" style="grid-column:1/-1">El historial de la máquina y los tiempos de marcha y parada están en la pestaña <button class="btn-link" data-tab="eventos">Eventos</button>.</p>`;
   return h + '</div>';
+}
+
+// ---------- COSTOS (máquinas de hielo): electricidad (marcha y stand by) + bolsas → costo del hielo y ganancia real ----------
+function vCostos() {
+  const r = periodoActual(), t0 = ahora();
+  const maqs = maquinasVisibles().filter(C.esHielo);
+  const kw = x => x == null ? 'Sin dato' : x.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' kW';
+  const kwhTxt = x => x == null ? 'Sin dato' : numFmt.format(Math.round(x * 10) / 10) + ' kWh';
+  const hTxt = x => numFmt.format(Math.round(x * 10) / 10) + ' h';
+  const FUENTE = { medido: 'calculado con el medidor', manual: 'cargado a mano' };
+  const editable = S.rol === 'admin' || S.rol === 'demo';
+  let h = '<div class="grid">';
+  for (const m of maqs) {
+    const evs = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+    const vs = todasVentas().filter(v => v.maquina_id === m.id);
+    const c = C.costosHielo(m, vs, evs, r.desde, r.hasta, t0), mod = c.modelo, cf = m.costos || {};
+    const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
+    const boton = editable ? `<button class="btn" data-costos="${esc(m.id)}">Cargar lecturas y precios</button>` : '';
+    const faltan = [!c.precio && 'el precio del kWh', c.bolsaPrecio == null && 'el costo de la bolsa', c.kwh == null && 'el consumo de la máquina (lecturas del medidor)'].filter(Boolean);
+    const avisos = [faltan.length ? 'Falta cargar ' + faltan.join(', ').replace(/, ([^,]*)$/, ' y $1') + '.' : '',
+      c.horas.sinDato > 0.05 ? `${hTxt(c.horas.sinDato)} del período sin eventos de la máquina: esas horas no se cuentan en la electricidad.` : ''].filter(Boolean);
+    // 1) resultado
+    const caja = (cls, et, val, sub) => `<div class="prod-kpi ${cls}"><span>${et}</span><b>${val}</b><span>${sub}</span></div>`;
+    h += tarjeta('Costo del hielo y ganancia real' + titulo, `
+      ${avisos.map(a => `<p class="aviso-c">${esc(a)}</p>`).join('')}
+      <div class="prod-kpis">
+        ${caja('ciclo', 'Ingreso', pesos(c.ingreso), `${c.ventas} ventas · ${numFmt.format(Math.round(c.kg))} kg${c.comision || c.devuelto ? ' · descontadas comisiones y devoluciones' : ''}`)}
+        ${caja('lleno', 'Electricidad', c.costoElec != null ? pesos(c.costoElec) : 'Sin dato', `${kwhTxt(c.kwh)}${c.precio ? ' a ' + pesos(c.precio) + '/kWh' : ''}`)}
+        ${caja('lleno', 'Bolsas', c.costoBolsas != null ? pesos(c.costoBolsas) : 'Sin dato', `${numFmt.format(c.bolsas)} bolsas${c.bolsaPrecio != null ? ' a ' + pesos(c.bolsaPrecio) : ''}`)}
+        ${caja('falla', 'Costo total', pesos(c.costo), c.completo ? 'electricidad + bolsas' : 'incompleto: faltan datos')}
+        ${caja('marcha', 'Ganancia real', pesos(c.ganancia), c.margen != null ? pctFmt.format(c.margen) + ' del ingreso' : '—')}
+      </div>
+      ${c.porKg ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Por kilo vendido</th><th class="num">$ / kg</th></tr></thead><tbody>
+        <tr><td>Precio cobrado</td><td class="num">${pesos(c.porKg.precio)}</td></tr>
+        <tr><td>Electricidad</td><td class="num">${c.porKg.elec != null ? pesos(c.porKg.elec) : 'Sin dato'}</td></tr>
+        <tr><td>Costo total</td><td class="num">${pesos(c.porKg.costo)}</td></tr>
+        <tr><td><b>Ganancia</b></td><td class="num"><b>${pesos(c.porKg.ganancia)}</b></td></tr></tbody></table></div>` : ''}
+      ${boton}`, { ancha: true, extra: '',
+      ayuda: 'Ingreso = lo cobrado menos comisiones de Mercado Pago y devoluciones. Electricidad = horas en marcha × consumo en marcha + horas paradas × consumo en stand by, por el precio del kWh. Bolsas = bolsas vendidas × costo de la bolsa.' });
+    // 2) modelo de consumo
+    const tablaT = mod.tramos.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th class="num">kWh medidos</th><th class="num">Marcha</th><th class="num">Parada</th><th class="num">kWh del modelo</th><th>Nota</th></tr></thead><tbody>${mod.tramos.map(t => {
+      const est = mod.kwMarcha != null ? mod.kwMarcha * t.hMarcha + (mod.kwStandby ?? 0) * t.hParada : null;
+      return `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${C.fechaHoraTxt(t.hasta)}</td><td class="num">${numFmt.format(Math.round(t.kwh * 10) / 10)}</td><td class="num">${hTxt(t.hMarcha)}</td><td class="num">${hTxt(t.hParada)}</td>
+        <td class="num">${est != null && t.valido ? numFmt.format(Math.round(est * 10) / 10) : '—'}</td><td>${esc(t.motivo || '')}</td></tr>`; }).join('')}</tbody></table></div>`
+      : '<div class="vacio">Todavía no hay dos lecturas del medidor</div>';
+    h += tarjeta('Consumo eléctrico de la máquina' + titulo, `
+      ${mod.aviso ? `<p class="aviso-c">${esc(mod.aviso)}</p>` : ''}
+      <div class="app-filas">
+        <div class="app-fila azul"><span class="et">En producción (fabricando)</span><span class="val dato">${kw(mod.kwMarcha)}${mod.fuente.marcha ? ' · ' + FUENTE[mod.fuente.marcha] : ''}</span></div>
+        <div class="app-fila azul"><span class="et">En stand by (parada)</span><span class="val dato">${kw(mod.kwStandby)}${mod.fuente.standby ? ' · ' + FUENTE[mod.fuente.standby] : ''}</span></div>
+        <div class="app-fila azul"><span class="et">Precio del kWh</span><span class="val dato">${c.precio ? pesos(c.precio) : 'Sin dato'}</span></div>
+        <div class="app-fila azul"><span class="et">Costo de la bolsa</span><span class="val dato">${c.bolsaPrecio != null ? pesos(c.bolsaPrecio) : 'Sin dato'}</span></div>
+      </div>
+      <h3>Lecturas del medidor</h3>${tablaT}${boton}`, { ancha: true,
+      ayuda: 'Con dos lecturas del medidor y las horas en marcha y paradas que anotó la máquina entre medio se calcula el consumo. Con un solo tramo hace falta el consumo en stand by; con dos o más tramos en momentos distintos (uno con mucha fabricación y otro con el depósito lleno) se calculan los dos.' });
+    // 3) por día
+    const dias = [];
+    for (let d = C.inicioDia(r.desde); d < Math.min(r.hasta, t0); d += C.DIA) {
+      const x = C.costosHielo(m, vs, evs, d, d + C.DIA, t0);
+      if (x.ventas || x.horas.marcha) dias.push([d, x]);
+    }
+    if (dias.length > 1) h += tarjeta('Día por día' + titulo, `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Día</th><th class="num">Marcha</th><th class="num">kWh</th><th class="num">Electricidad</th><th class="num">Bolsas</th><th class="num">Ingreso</th><th class="num">Ganancia</th></tr></thead><tbody>${dias.reverse().map(([d, x]) =>
+      `<tr><td>${C.fechaTxt(d)}</td><td class="num">${hTxt(x.horas.marcha)}</td><td class="num">${x.kwh != null ? numFmt.format(Math.round(x.kwh)) : '—'}</td><td class="num">${x.costoElec != null ? pesos(x.costoElec) : '—'}</td>
+        <td class="num">${x.costoBolsas != null ? pesos(x.costoBolsas) : x.bolsas}</td><td class="num">${pesos(x.ingreso)}</td><td class="num"><b>${pesos(x.ganancia)}</b></td></tr>`).join('')}</tbody></table></div>`, { ancha: true });
+  }
+  return h + '</div>';
+}
+function formCostos(id) {
+  const m = S.maquinas[id] || {}, c = m.costos || {}, v = k => c[k] ?? '';
+  const ls = (c.lecturas || []).slice().sort((a, b) => b.ms - a.ms);
+  abrirModal(`<h2>Costos · ${esc(m.nombre || id)}</h2>
+    <form id="form-costos" class="form" data-id="${esc(id)}">
+      <label>Precio del kWh ($)<input name="precio_kwh" inputmode="decimal" value="${esc(v('precio_kwh'))}" placeholder="Ej. 180"></label>
+      <label>Costo de una bolsa ($)<input name="costo_bolsa" inputmode="decimal" value="${esc(v('costo_bolsa'))}" placeholder="Ej. 45"></label>
+      <h3 style="grid-column:1/-1">Nueva lectura del medidor</h3>
+      <label>Fecha y hora<input name="l_ms" type="datetime-local" value=""></label>
+      <label>kWh que marca el medidor<input name="l_kwh" inputmode="decimal" placeholder="Ej. 12345,6"></label>
+      <label style="grid-column:1/-1">Nota (opcional)<input name="l_nota" maxlength="120" placeholder="Ej. depósito lleno, máquina parada"></label>
+      ${ls.length ? `<div style="grid-column:1/-1"><h3>Lecturas cargadas</h3>${ls.map(l => `<label class="check"><input type="checkbox" name="borrar" value="${l.ms}"> Borrar ${C.fechaHoraTxt(l.ms)} · ${numFmt.format(l.kwh)} kWh${l.nota ? ' · ' + esc(l.nota) : ''}</label>`).join('')}</div>` : ''}
+      <details style="grid-column:1/-1"><summary>Cargar el consumo a mano (opcional)</summary>
+        <p class="ayuda">Si lo dejás vacío se calcula con las lecturas. Con una sola pareja de lecturas hace falta el de stand by.</p>
+        <label>En producción (kW)<input name="kw_marcha" inputmode="decimal" value="${esc(v('kw_marcha'))}"></label>
+        <label>En stand by (kW)<input name="kw_standby" inputmode="decimal" value="${esc(v('kw_standby'))}"></label>
+      </details>
+      <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
 }
 
 // ---------- EVENTOS (máquinas de hielo): marcha y parada de la producción + historial ----------
@@ -894,12 +980,26 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
   try {
     if (DEMO) throw new Error('En la demo no se guardan cambios');
-    if (f.id === 'form-renombrar') {
+    if (f.id === 'form-costos') {
+      const id = f.dataset.id, ant = S.maquinas[id]?.costos || {};
+      const num = k => { const v = String(fd.get(k) ?? '').trim().replace(',', '.'); if (v === '') return null; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error('Revisá el valor de ' + k.replace(/_/g, ' ')); return n; };
+      const borrar = new Set(fd.getAll('borrar').map(Number));
+      const lecturas = (ant.lecturas || []).filter(l => !borrar.has(l.ms));
+      const ms = deLocal(fd.get('l_ms')), kwh = num('l_kwh');
+      if (kwh != null || fd.get('l_ms')) {
+        if (ms == null || kwh == null) throw new Error('Para agregar una lectura cargá la fecha, la hora y los kWh del medidor');
+        if (ms > ahora() + 5 * 60000) throw new Error('La lectura no puede ser futura');
+        if (lecturas.some(l => l.ms === ms)) throw new Error('Ya hay una lectura con esa fecha y hora');
+        lecturas.push({ ms, kwh, nota: String(fd.get('l_nota') || '').trim().slice(0, 120), quien: S.email, cargado_ms: ahora() });
+      }
+      lecturas.sort((a, b) => a.ms - b.ms);
+      await guardarMaquina(id, { costos: { precio_kwh: num('precio_kwh'), costo_bolsa: num('costo_bolsa'), kw_marcha: num('kw_marcha'), kw_standby: num('kw_standby'), lecturas } });
+    } else if (f.id === 'form-renombrar') {
       const nombre = String(fd.get('nombre') || '').trim();
       if (!nombre) throw new Error('Poné un nombre');
       await guardarMaquina(f.dataset.id, { nombre, sede: String(fd.get('sede') || '').trim(), cliente: String(fd.get('cliente') || '').trim() });
@@ -987,6 +1087,7 @@ function alHacerClick(e) {
   if (b.dataset.nuevoCierre !== undefined) return formCierre();
   if (b.dataset.renombrar) return formRenombrar(b.dataset.renombrar);
   if (b.dataset.editarMaquina !== undefined) return formMaquina(b.dataset.editarMaquina);
+  if (b.dataset.costos) return formCostos(b.dataset.costos);
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);
   if (b.dataset.quitarAcceso) { if (confirm('¿Quitar el acceso de ' + b.dataset.quitarAcceso + '? Deja de ver el panel.')) borrarAcceso(b.dataset.quitarAcceso).then(() => { $('#modal').close(); avisar('Acceso quitado'); }).catch(er => avisar(er.message)); return; }
   if (b.dataset.actualizar) return enviarComando(b.dataset.actualizar, { accion: 'actualizar' }).catch(errComando);

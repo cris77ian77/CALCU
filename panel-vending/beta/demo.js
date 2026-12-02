@@ -1,6 +1,6 @@
 // Datos de MUESTRA para la demo pública del panel. No son ventas reales.
 // Se generan con una semilla fija para que la demo se vea igual cada vez.
-import { DIA, inicioDia, partesAR } from './calculos.js';
+import { DIA, inicioDia, partesAR, produccion } from './calculos.js';
 
 function azar(semilla) {
   let a = semilla >>> 0;
@@ -128,6 +128,13 @@ export function generarDemo(ahora = Date.now()) {
   }
   const h = demoHielo(r, maquinas['HIELO-DEMO03'], ahora, temps);
   ventas.push(...h.ventas);
+  // medidor de muestra: 2,1 kW fabricando y 0,15 kW en stand by, con algo de ruido en cada lectura
+  const ini = ahora - 12 * DIA + 3 * 3600000;
+  const lecturas = [ini, ahora - 7 * DIA, ahora - 3 * DIA + 5 * 3600000, ahora - 2 * 3600000].map((ms, i) => {
+    const p = produccion(h.eventos, ini, ms, ms);
+    return { ms, kwh: Math.round((8000 + (p.tot.marcha * 2.1 + (p.tot.lleno + p.tot.falla) * 0.15) / 3600000 + (i ? (r() - 0.5) * 0.6 : 0)) * 10) / 10, nota: i === 0 ? 'Primera lectura' : '' };
+  });
+  maquinas['HIELO-DEMO03'].costos = { precio_kwh: 165, costo_bolsa: 48, lecturas };
   return { maquinas, ventas, devoluciones, tramos, temps, cierres, eventos: h.eventos, comandos: h.comandos };
 }
 
