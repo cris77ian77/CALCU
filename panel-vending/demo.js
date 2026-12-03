@@ -40,7 +40,8 @@ export function generarDemo(ahora = Date.now()) {
         config: { formato: 'ice', raw: 'MUESTRA', reloj: '', luz_on: '19:00', luz_off: '07:00', ph0: 1, retardo_bolsa: 380, sellado: 42, bolsas: 37,
           pulso_moneda: '100.00', pulso_billete: '1000.00', tarjeta_ic: '0.00', vuelto: '100.00',
           canales: [[2, 2000, 2740], [4, 3000, 5480], [5, 4000, 6850], [7, 5000, 9590]].map(([kg, precio, ad], i) => ({ canal: i + 1, peso_ad: ad, precio: precio.toFixed(2), cantidad: kg.toFixed(2) }))
-            .concat(Array.from({ length: 8 }, (_, i) => ({ canal: i + 5, peso_ad: 0, precio: '0.00', cantidad: '0.00' }))) }, config_ms: ahora - 3 * 3600000 } },
+            .concat(Array.from({ length: 8 }, (_, i) => ({ canal: i + 5, peso_ad: 0, precio: '0.00', cantidad: '0.00' }))),
+          ph1: [1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0], ph2: 1 }, config_ms: ahora - 3 * 3600000 } },
   };
   const temps = {};
   for (let d = dias; d >= 0; d--) {

@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.1';
+export const VERSION_PANEL = '3.2';
 export const FECHA_PANEL = '02/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -467,13 +467,22 @@ const ESTADO_APP_HIELO = [
   ['S12', 'Error de alta presión', FALLA], ['S13', 'Error de baja presión', FALLA], ['S14', 'Bloqueo', ['Bloqueada', 'aviso', 'Desbloqueada', 'off']],
   ['S15', 'Rociado', SI], ['S16', 'Puerta', ['Cerrada', 'off', 'Abierta', 'aviso']], ['S17', 'Balanza', FALLA],
 ];
-// Mismo orden que la pantalla "Function Settings" de la app.
+// ph0, ph1 y ph2 del bloque de ajustes: la app de Pukui no los muestra. Comparando con la pantalla Setting de la placa
+// (planilla vending-cashier-parametros, 01/12/2026): ph0 = Weight(unit), ph1 = Selection type de cada canal, ph2 = Bags type.
+// Los ajustes leídos antes del servidor del 03/12 traen solo ph0/ph1/ph2: acá se completan los nombres.
+function cfAjustes(cf) {
+  const ph1 = Array.isArray(cf.ph1) ? cf.ph1 : [];
+  return { ...cf, unidad_peso: cf.unidad_peso ?? cf.ph0, tipo_bolsa: cf.tipo_bolsa ?? cf.ph2,
+    canales: (cf.canales || []).map((c, i) => ({ ...c, seleccion: c.seleccion ?? ph1[i] })) };
+}
+const SELECCION_TXT = { 0: 'Sin uso', 1: 'Bolsa', 2: 'Granel' };
+const seleccionTxt = v => v == null ? 'Sin dato' : (SELECCION_TXT[v] || 'Código ' + v);
+const unidadTxt = v => v == null ? null : String(v) + (Number(v) === 1 ? ' (KG)' : '');
+// Mismo orden que la pantalla "Function Settings" de la app, más lo que la app no muestra (tipo de bolsa y unidad).
 function filasAjustesHielo(c) {
-  const c1 = (c.canales || [])[0] || {};
   return [['Encendido de la luz', c.luz_on], ['Apagado de la luz', c.luz_off], ['Pulso de moneda', c.pulso_moneda], ['Pulso de billete', c.pulso_billete],
     ['Descuento previo tarjeta IC', c.tarjeta_ic], ['Valor del vuelto', c.vuelto], ['Retardo de caída de bolsa', c.retardo_bolsa], ['Tiempo de sellado', c.sellado],
-    ['Canal / cantidad (kg)', c1.canal != null ? c1.canal + '/' + c1.cantidad : null], ['Precio / peso (AD)', c1.canal != null ? c1.precio + '/' + c1.peso_ad : null],
-    ['Cantidad de bolsas', c.bolsas]];
+    ['Cantidad de bolsas', c.bolsas], ['Tipo de bolsa (Bags type)', c.tipo_bolsa], ['Unidad de peso (Weight unit)', unidadTxt(c.unidad_peso)]];
 }
 const ESTADO_COMANDO = { pendiente: 'Esperando al servidor', enviando: 'Enviado a la máquina', ok: 'Confirmado por la máquina', error: 'La máquina respondió con error',
   sin_respuesta: 'La máquina no confirmó', vencido: 'No se envió (llegó tarde)', rechazado: 'Rechazado por el servidor' };
@@ -485,8 +494,8 @@ const textoComando = c => c.accion === 'control' ? (CONTROLES_HIELO.find(x => x.
 const AJ_GENERALES = [['luz_on', 'Encendido de la luz', 'hora'], ['luz_off', 'Apagado de la luz', 'hora'],
   ['pulso_moneda', 'Pulso de moneda', 'cent'], ['pulso_billete', 'Pulso de billete', 'cent'], ['tarjeta_ic', 'Descuento previo tarjeta IC', 'cent'],
   ['vuelto', 'Valor del vuelto', 'cent'], ['retardo_bolsa', 'Retardo de caída de bolsa', 'entero'], ['sellado', 'Tiempo de sellado', 'entero'],
-  ['bolsas', 'Cantidad de bolsas', 'entero']];
-const AJ_CANAL = [['cantidad', 'cantidad (kg)', 'cent'], ['precio', 'precio', 'cent'], ['peso_ad', 'peso (AD)', 'entero']];
+  ['bolsas', 'Cantidad de bolsas', 'entero'], ['tipo_bolsa', 'Tipo de bolsa (Bags type)', 'entero'], ['unidad_peso', 'Unidad de peso (Weight unit, 1 = KG)', 'entero']];
+const AJ_CANAL = [['seleccion', 'tipo de venta', 'entero'], ['cantidad', 'cantidad (kg)', 'cent'], ['precio', 'precio', 'cent'], ['peso_ad', 'peso (AD)', 'entero']];
 function etqAjuste(k) {
   const g = AJ_GENERALES.find(x => x[0] === k); if (g) return g[1];
   const m = k.match(/^c(\d+)_(.+)$/), c = m && AJ_CANAL.find(x => x[0] === m[2]);
@@ -504,8 +513,8 @@ function normAjuste(tipo, v, etq) {
   if (tipo === 'entero') { if (!/^\d+$/.test(s)) throw new Error(etq + ': tiene que ser un número entero'); return String(Number(s)); }
   if (!/^\d+(\.\d{1,2})?$/.test(s)) throw new Error(etq + ': número con hasta 2 decimales'); return Number(s).toFixed(2);
 }
-function valoresAjustes(cf) {                            // { clave: [tipo, etiqueta, valor actual normalizado] }
-  const out = {};
+function valoresAjustes(cf0) {                           // { clave: [tipo, etiqueta, valor actual normalizado] }
+  const out = {}, cf = cfAjustes(cf0);
   for (const [k, etq, tipo] of AJ_GENERALES) out[k] = [tipo, etq, normAjuste(tipo, cf[k], etq)];
   for (const c of cf.canales || []) for (const [k, etq, tipo] of AJ_CANAL) out[`c${c.canal}_${k}`] = [tipo, 'Canal ' + c.canal + ' ' + etq, normAjuste(tipo, c[k], etq)];
   return out;
@@ -629,13 +638,14 @@ function vEstado() {
       `<tr><td>${C.fechaHoraTxt(c.ms, true)}</td><td>${esc(textoComando(c))}</td><td>${esc(c.quien || '')}</td><td><span class="chip cmd-${esc(c.estado)}">${esc(ESTADO_COMANDO[c.estado] || c.estado)}</span>${c.detalle ? `<br><span class="muted">${esc(c.detalle)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
     h += tarjeta('Control remoto' + titulo, ctrl);
     // 3) Ajustes de funcionamiento (como "Function Settings")
-    const cf = hl.config || {};
+    const cf = cfAjustes(hl.config || {});
     let aj;
     if (cf.formato === 'ice') {
-      const canales = (cf.canales || []).filter(c => c.peso_ad || Number(c.precio) || Number(c.cantidad));
+      const canales = cf.canales || [], enUso = canales.filter(c => Number(c.seleccion) > 0).length;
       aj = `<div class="app-filas">${filasAjustesHielo(cf).map(([etq, v]) => filaApp(esc(etq), v == null || v === '' ? 'Sin dato' : esc(String(v)), 'dato', 'azul')).join('')}</div>
-        ${canales.length ? `<details class="canales"><summary>Ver los ${canales.length} canales con precio</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Canal</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>${canales.map(c =>
-          `<tr><td>${c.canal}</td><td class="num">${esc(c.cantidad)}</td><td class="num">${esc(c.precio)}</td><td class="num">${c.peso_ad}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+        ${canales.length ? `<h3>Canales (botones)</h3><p class="sub">${enUso} de ${canales.length} en uso según el tipo de venta</p><div class="tabla-scroll"><table class="tabla tabla-canales"><thead><tr><th>Canal</th><th>Tipo de venta</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>${canales.map(c =>
+          `<tr class="${Number(c.seleccion) > 0 ? '' : 'sin-uso'}"><td>${c.canal}</td><td>${esc(seleccionTxt(c.seleccion))}</td><td class="num">${esc(c.cantidad)}</td><td class="num">${esc(c.precio)}</td><td class="num">${c.peso_ad}</td></tr>`).join('')}</tbody></table></div>
+          <p class="ayuda">Tipo de venta, tipo de bolsa y unidad de peso son ajustes de la placa que la app de Pukui no muestra; los nombres salen de la pantalla Setting de la placa (Selection type, Bags type y Weight unit).</p>` : ''}
         <p class="ayuda">Leídos el ${C.fechaHoraTxt(hl.config_ms)}${cf.reloj ? ' · reloj de la máquina: ' + esc(cf.reloj) : ''}.${puedeControlar() ? ' Se cambian con «Cambiar ajustes»: la máquina los toma en el momento y se vuelven a leer para confirmar.' : ' Los cambia Polair o el técnico.'}</p>
         ${puedeControlar() && cf.raw ? `<button class="btn" data-ajustes="${esc(m.id)}">✎ Cambiar ajustes</button>` : ''}`;
     } else if (Object.keys(cf).length) {
@@ -848,14 +858,90 @@ function formAjustes(id) {
   const m = S.maquinas[id] || {}, cf = m.hielo?.config || {};
   if (cf.formato !== 'ice' || !cf.raw) return avisar('Todavía no se leyeron los ajustes de esta máquina. Probá con «Actualizar ahora».');
   const val = valoresAjustes(cf);
-  const inp = (k, ancho = '') => { const [tipo, etq, v] = val[k]; return `<input name="${k}" ${tipo === 'hora' ? 'type="time"' : 'inputmode="decimal"'} value="${esc(v ?? '')}" aria-label="${esc(etq)}"${ancho}>`; };
+  const inp = k => {
+    const [tipo, etq, v] = val[k];
+    if (/_seleccion$/.test(k)) return `<select name="${k}" aria-label="${esc(etq)}">${v == null ? '<option value="">Sin dato</option>' : ''}${Object.entries(SELECCION_TXT).map(([c, t]) =>
+      `<option value="${c}"${String(v) === c ? ' selected' : ''}>${c} · ${t}</option>`).join('')}</select>`;
+    return `<input name="${k}" ${tipo === 'hora' ? 'type="time"' : 'inputmode="decimal"'} value="${esc(v ?? '')}" aria-label="${esc(etq)}">`;
+  };
   abrirModal(`<h2>Cambiar ajustes · ${esc(m.nombre || id)}</h2>
     <form id="form-ajustes" class="form" data-id="${esc(id)}">
+      <div class="sets-aj" style="grid-column:1/-1"><h3>Sets de ajustes guardados</h3>
+        <div class="sets-fila"><select id="set-elegido" aria-label="Set guardado"><option value="">Cargando…</option></select>
+          <button type="button" class="btn" data-set="cargar">Cargar en el formulario</button>
+          <button type="button" class="btn" data-set="guardar">Guardar el formulario como set</button>
+          ${S.rol === 'admin' ? '<button type="button" class="btn" data-set="borrar">Borrar el set</button>' : ''}</div>
+        <p class="ayuda" id="set-info">Cargar un set solo completa el formulario: no se envía nada hasta que apretás «Enviar a la máquina». Los valores que quedan distintos de los de la máquina se marcan en amarillo.</p></div>
       ${AJ_GENERALES.map(([k, etq]) => `<label>${esc(etq)}${inp(k)}</label>`).join('')}
-      <div style="grid-column:1/-1"><h3>Canales</h3><div class="tabla-scroll"><table class="tabla tabla-aj"><thead><tr><th>Canal</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>
-        ${(cf.canales || []).map(c => `<tr><td>${c.canal}</td>${AJ_CANAL.map(([k]) => `<td class="num">${inp(`c${c.canal}_${k}`)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
-      <p class="ayuda" style="grid-column:1/-1">Leídos el ${C.fechaHoraTxt(m.hielo.config_ms)}. Solo se envían los valores que cambies. La máquina los toma en el momento, aunque haya alguien comprando, y también se pone en hora su reloj. Si alguien los cambió en la máquina mientras tanto, no se envía nada.</p>
+      <div style="grid-column:1/-1"><h3>Canales</h3><div class="tabla-scroll"><table class="tabla tabla-aj"><thead><tr><th>Canal</th><th>Tipo de venta</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>
+        ${(cf.canales || []).map(c => `<tr><td>${c.canal}</td>${AJ_CANAL.map(([k]) => `<td class="${k === 'seleccion' ? '' : 'num'}">${inp(`c${c.canal}_${k}`)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+      <p class="ayuda" style="grid-column:1/-1">Leídos el ${C.fechaHoraTxt(m.hielo.config_ms)}. Solo se envían los valores que cambies. La máquina los toma en el momento, aunque haya alguien comprando, y también se pone en hora su reloj. Si alguien los cambió en la máquina mientras tanto, no se envía nada. El peso (AD) es la calibración de la balanza: cambialo solo después de medir con hielo y báscula.</p>
       <div class="acc"><button class="btn primario">Enviar a la máquina</button></div><p class="form-msg"></p></form>`);
+  cargarSetsAjustes();
+}
+
+// ---------- Sets de ajustes (vending_ajustes_sets): juegos completos de ajustes guardados para pasar de una placa a otra ----------
+// { nombre, nota?, valores: { clave: valor como en el formulario }, origen?: { maquina_id, maquina, mcn, config_ms }, creado_por, uid, creado_ms }
+async function cargarSetsAjustes() {
+  const sel = $('#set-elegido'); if (!sel) return;
+  try {
+    if (DEMO) S.setsAjustes = S.setsAjustes || [];
+    else {
+      const { collection, getDocs } = fb.fs;
+      const snap = await getDocs(collection(fb.db, 'vending_ajustes_sets'));
+      S.setsAjustes = []; snap.forEach(d => S.setsAjustes.push({ id: d.id, ...d.data() }));
+    }
+    S.setsAjustes.sort((a, b) => (b.creado_ms || 0) - (a.creado_ms || 0));
+    sel.innerHTML = S.setsAjustes.length ? '<option value="">Elegí un set…</option>' + S.setsAjustes.map(s =>
+      `<option value="${esc(s.id)}">${esc(s.nombre)}${s.creado_ms ? ' · ' + C.fechaTxt(s.creado_ms) : ''}</option>`).join('') : '<option value="">Todavía no hay sets guardados</option>';
+  } catch (e) { sel.innerHTML = '<option value="">No se pudieron leer los sets</option>'; console.warn('sets', e.code || e); }
+}
+function marcarDistintos(f) {
+  const val = valoresAjustes(S.maquinas[f.dataset.id]?.hielo?.config || {});
+  let n = 0;
+  for (const [k, [tipo, etq, actual]] of Object.entries(val)) {
+    const el = f.elements[k]; if (!el) continue;
+    let v; try { v = normAjuste(tipo, el.value, etq); } catch { v = '?'; }
+    const dist = v != null && v !== actual; el.classList.toggle('aj-distinto', dist); if (dist) n++;
+  }
+  return n;
+}
+async function accionSet(que) {
+  const f = $('#form-ajustes'), sel = $('#set-elegido'), info = $('#set-info'); if (!f || !sel) return;
+  const set = (S.setsAjustes || []).find(s => s.id === sel.value);
+  if (que === 'cargar') {
+    if (!set) return info.textContent = 'Elegí primero un set de la lista.';
+    let puestos = 0;
+    for (const [k, v] of Object.entries(set.valores || {})) { const el = f.elements[k]; if (el) { el.value = v; puestos++; } }
+    const n = marcarDistintos(f);
+    info.textContent = `Set «${set.nombre}» cargado (${puestos} valores${set.origen?.maquina ? ', tomados de ' + set.origen.maquina : ''}). ${n ? n + ' quedan distintos de los de la máquina (en amarillo).' : 'Todos coinciden con los de la máquina.'} Revisalos y, si está bien, apretá «Enviar a la máquina».`
+      + (set.nota ? ' Nota del set: ' + set.nota : '');
+    return;
+  }
+  if (que === 'guardar') {
+    const nombre = (prompt('Nombre del set (por ejemplo: «Placa repuesto» o «Precios verano 2027»):') || '').trim();
+    if (!nombre) return;
+    const id = f.dataset.id, m = S.maquinas[id] || {}, val = valoresAjustes(m.hielo?.config || {}), valores = {};
+    try { for (const [k, [tipo, etq]] of Object.entries(val)) { const v = normAjuste(tipo, f.elements[k]?.value, etq); if (v != null) valores[k] = v; } }
+    catch (er) { return info.textContent = er.message; }
+    const datos = { nombre: nombre.slice(0, 80), valores, origen: { maquina_id: id, maquina: m.nombre || id, mcn: m.mcn || (id.startsWith('HIELO-') ? id.slice(6) : ''), config_ms: m.hielo?.config_ms || null },
+      creado_por: S.email, uid: S.uid, creado_ms: ahora() };
+    if (DEMO) { S.setsAjustes = [{ id: 'demo-' + ahora(), ...datos }, ...(S.setsAjustes || [])]; }
+    else {
+      try { const { collection, addDoc } = fb.fs; await addDoc(collection(fb.db, 'vending_ajustes_sets'), datos); if (S.rol === 'admin') auditar('set_ajustes_guardado', { nombre, maquina_id: id }).catch(() => {}); }
+      catch (er) { return info.textContent = er.code === 'permission-denied' ? 'Tu acceso no permite guardar sets.' : (er.message || String(er)); }
+    }
+    await cargarSetsAjustes();
+    info.textContent = `Guardado el set «${nombre}» con ${Object.keys(valores).length} valores del formulario.`;
+    return;
+  }
+  if (que === 'borrar') {
+    if (!set) return info.textContent = 'Elegí primero el set a borrar.';
+    if (!confirm(`¿Borrar el set «${set.nombre}»? No cambia nada en las máquinas.`)) return;
+    try { if (!DEMO) { const { doc, deleteDoc } = fb.fs; await deleteDoc(doc(fb.db, 'vending_ajustes_sets', set.id)); auditar('set_ajustes_borrado', { nombre: set.nombre }).catch(() => {}); } else S.setsAjustes = S.setsAjustes.filter(s => s.id !== set.id); }
+    catch (er) { return info.textContent = er.message || String(er); }
+    await cargarSetsAjustes(); info.textContent = `Set «${set.nombre}» borrado.`;
+  }
 }
 
 // ---------- EVENTOS (máquinas de hielo): marcha y parada de la producción + historial ----------
@@ -1338,6 +1424,7 @@ document.addEventListener('change', e => {
   if (e.target.id === 'cierre-maq') { const u = ultimoCierre(e.target.value); $('#cierre-desde').value = u ? aLocal(u.ms) : ''; }
   if (e.target.id === 'notif-usuario') { S.notifUsuario = e.target.value; render(); return; }
   const fn = e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn));
+  const fa = e.target.closest?.('#form-ajustes'); if (fa && e.target.id !== 'set-elegido') marcarDistintos(fa);
 });
 document.addEventListener('input', e => { const fn = e.target.name === 'whatsapp' && e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn)); });
 document.addEventListener('submit', async e => {
@@ -1520,6 +1607,7 @@ function alHacerClick(e) {
   if (b.dataset.editarMaquina !== undefined) return formMaquina(b.dataset.editarMaquina);
   if (b.dataset.costos) return formCostos(b.dataset.costos);
   if (b.dataset.ajustes) return formAjustes(b.dataset.ajustes);
+  if (b.dataset.set) return accionSet(b.dataset.set);
   if (b.dataset.stock) return formStock(b.dataset.stock);
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);
   if (b.dataset.quitarAcceso) { if (confirm('¿Quitar el acceso de ' + b.dataset.quitarAcceso + '? Deja de ver el panel.')) borrarAcceso(b.dataset.quitarAcceso).then(() => { $('#modal').close(); avisar('Acceso quitado'); }).catch(er => avisar(er.message)); return; }
