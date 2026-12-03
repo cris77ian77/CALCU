@@ -2,10 +2,10 @@
 // Lee Firestore (proyecto de la calculadora). Admin Polair ve todas las máquinas; cada persona con acceso, solo las suyas.
 // El panel solo consulta y gestiona registros: el cobro, la cancelación y los pulsos siguen en el sistema de vending.
 import * as C from './calculos.js';
-import { barras, ranking, proporcion, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
+import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.2';
-export const FECHA_PANEL = '02/12/2026';
+export const VERSION_PANEL = '3.3';
+export const FECHA_PANEL = '03/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
 const $ = s => document.querySelector(s);
@@ -19,6 +19,7 @@ const S = {
   rol: null, email: null, uid: null, acceso: null, verDinero: true,
   maquinas: {}, ventas: new Map(), devoluciones: new Map(), tramos: new Map(), cierres: new Map(), accesos: [], temps: {}, tempHora: {}, tempHoraDemo: null,
   eventos: new Map(), comandos: new Map(),   // máquinas de hielo: historial de la máquina y comandos enviados desde el panel
+  comandosQr: new Map(),                     // cambios de precios del QR de la Vending 1 (solo admin)
   periodo: 'hoy', desdeTxt: '', hastaTxt: '', f: { sede: '', maquina: '', producto: '', medio: '' },
   elegida: null,            // null = todavía no eligió; '' = todas; id = una máquina
   tab: 'inicio', serieVal: 'ventas', filtroLista: '',
@@ -139,7 +140,7 @@ function arrancarDatos() {
   if (ids && ids.length === 1) S.elegida = ids[0];
   else if (pedida != null && (pedida === '' || !ids || ids.includes(pedida))) S.elegida = pedida;
   suscribirMaquinas();
-  if (S.rol === 'admin') suscribirAccesos();
+  if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); }
   suscribirPeriodo();
   mostrarPanel();
 }
@@ -174,6 +175,14 @@ function suscribirAccesos() {
   S.desuscribir.push(onSnapshot(collection(fb.db, 'vending_accesos'), snap => {
     S.accesos = []; snap.forEach(d => S.accesos.push({ email: d.id, ...d.data() })); pedirRender();
   }, e => console.warn('accesos', e.code)));
+}
+// Órdenes de precios del QR (Vending 1) de los últimos 30 días, con el resultado que anota el servidor.
+function suscribirComandosQr() {
+  const { collection, query, where, onSnapshot } = fb.fs;
+  S.desuscribir.push(onSnapshot(query(collection(fb.db, 'vending_comandos_qr'), where('ms', '>=', ahora() - 30 * C.DIA)), snap => {
+    snap.docChanges().forEach(ch => { if (ch.type === 'removed') S.comandosQr.delete(ch.doc.id); else S.comandosQr.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
+    pedirRender();
+  }, e => console.warn('comandos QR', e.code)));
 }
 let subsPeriodo = [];
 function rangoCarga() {
@@ -483,6 +492,41 @@ function filasAjustesHielo(c) {
   return [['Encendido de la luz', c.luz_on], ['Apagado de la luz', c.luz_off], ['Pulso de moneda', c.pulso_moneda], ['Pulso de billete', c.pulso_billete],
     ['Descuento previo tarjeta IC', c.tarjeta_ic], ['Valor del vuelto', c.vuelto], ['Retardo de caída de bolsa', c.retardo_bolsa], ['Tiempo de sellado', c.sellado],
     ['Cantidad de bolsas', c.bolsas], ['Tipo de bolsa (Bags type)', c.tipo_bolsa], ['Unidad de peso (Weight unit)', unidadTxt(c.unidad_peso)]];
+}
+const ESTADO_PRECIOS_QR = { pendiente: 'Esperando al servidor', aplicando: 'Guardando', ok: 'Aplicado', rechazado: 'No se cambió', vencido: 'No se cambió (llegó tarde)', error: 'Error' };
+// Cambio de precios del QR desde el panel: solo la máquina que cobra con el QR de Firebase (Vending 1) y solo el admin.
+const esQrFirebase = m => !!m && (m.id === 'VENDING-1' || !!m.precios_qr);
+function bloquePreciosQr(m) {
+  const pq = m.precios_qr;
+  let h = pq ? `<p class="muted">Precios guardados en Firebase QR · versión ${pq.version} · ${pesos(pq.valor_pulso)} por pulso. La pantalla los vuelve a leer antes de cada compra.</p>` : '';
+  if (S.rol !== 'admin' && S.rol !== 'demo') return h;
+  h += `<div class="acc-maq"><button class="btn primario" data-precios-qr="${esc(m.id)}" ${pq ? '' : 'disabled title="Todavía no se leyeron los precios de Firebase"'}>Cambiar precios del QR</button></div>`;
+  const cmds = [...S.comandosQr.values()].filter(c => c.maquina_id === m.id).sort((a, b) => b.ms - a.ms).slice(0, 5);
+  const txt = p => C.PRODUCTOS_QR.map(([k, t]) => t + ' ' + pesos(p?.[k])).join(' · ');
+  if (cmds.length) h += `<h3>Últimos cambios de precios</h3><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Precios pedidos</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c => {
+    const demorado = c.estado === 'pendiente' && ahora() - c.ms > 2 * 60000 ? ' · el servidor todavía no la tomó' : '';
+    return `<tr><td>${C.fechaHoraTxt(c.ms, true)}</td><td>${esc(txt(c.precios))}</td><td>${esc(c.quien || '')}</td><td><span class="chip cmd-${esc(c.estado)}">${esc(ESTADO_PRECIOS_QR[c.estado] || c.estado)}</span>${c.detalle || demorado ? `<br><span class="muted">${esc((c.detalle || '') + demorado)}</span>` : ''}</td></tr>`;
+  }).join('')}</tbody></table></div>`;
+  return h;
+}
+function formPreciosQr(id) {
+  const m = S.maquinas[id] || {}, pq = m.precios_qr;
+  if (!pq) return avisar('Todavía no se leyeron los precios de Firebase para esta máquina.');
+  abrirModal(`<h2>Precios del QR · ${esc(nombreMaq(id))}</h2>
+    <form id="form-precios-qr" class="form" data-id="${esc(id)}" data-version="${pq.version}" data-vp="${pq.valor_pulso}">
+      ${C.PRODUCTOS_QR.map(([k, t]) => `<label>${t}<input name="${k}" type="number" min="100" max="1000000" step="100" required value="${esc(pq[k] ?? '')}"><span class="muted pqr" data-pqr="${k}"></span></label>`).join('')}
+      <p class="ayuda" style="grid-column:1/-1">Valor por pulso: ${pesos(pq.valor_pulso)} (se cambia en la pantalla de la máquina). Cada precio tiene que ser múltiplo de $100 y dar de 1 a 100 pulsos.
+        El cambio vale desde la próxima compra; si en ese momento hay una compra en curso, no se cambia nada y lo volvés a enviar.</p>
+      <div class="acc"><button class="btn primario">Enviar precios</button> <button type="button" class="btn" data-cerrar>Cancelar</button></div><p class="form-msg"></p></form>`);
+  pulsosPreciosQr($('#form-precios-qr'));
+}
+const leerPreciosQr = f => Object.fromEntries(C.PRODUCTOS_QR.map(([k]) => { const v = String(f.elements[k].value).trim(); return [k, v === '' ? null : Number(v)]; }));
+function pulsosPreciosQr(f) {
+  const vp = Number(f.dataset.vp), p = leerPreciosQr(f);
+  for (const [k] of C.PRODUCTOS_QR) {
+    const a = p[k], n = Math.floor(a / vp), el = f.querySelector(`[data-pqr="${k}"]`);
+    el.textContent = !Number.isFinite(a) || a <= 0 ? '' : n + (n === 1 ? ' pulso' : ' pulsos') + (a - n * vp ? ` · sobran ${pesosFmt.format(a - n * vp)}` : '');
+  }
 }
 const ESTADO_COMANDO = { pendiente: 'Esperando al servidor', enviando: 'Enviado a la máquina', ok: 'Confirmado por la máquina', error: 'La máquina respondió con error',
   sin_respuesta: 'La máquina no confirmó', vencido: 'No se envió (llegó tarde)', rechazado: 'Rechazado por el servidor' };
@@ -797,6 +841,7 @@ function vCostos() {
         ${caja('falla', 'Costo total', pesos(c.costo), c.completo ? 'electricidad + bolsas' : 'incompleto: faltan datos')}
         ${caja('marcha', 'Ganancia real', pesos(c.ganancia), c.margen != null ? pctFmt.format(c.margen) + ' del ingreso' : '—')}
       </div>
+      ${tortaCostos(c)}
       ${c.porKg ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Por kilo vendido</th><th class="num">$ / kg</th></tr></thead><tbody>
         <tr><td>Precio cobrado</td><td class="num">${pesos(c.porKg.precio)}</td></tr>
         <tr><td>Electricidad</td><td class="num">${c.porKg.elec != null ? pesos(c.porKg.elec) : 'Sin dato'}</td></tr>
@@ -831,6 +876,23 @@ function vCostos() {
         <td class="num">${x.costoBolsas != null ? pesos(x.costoBolsas) : x.bolsas}</td><td class="num">${pesos(x.ingreso)}</td><td class="num"><b>${pesos(x.ganancia)}</b></td></tr>`).join('')}</tbody></table></div>`, { ancha: true });
   }
   return h + '</div>';
+}
+// Torta de los costos: en qué se va lo cobrado (electricidad, bolsas y lo que queda de ganancia).
+// Si hubo pérdida, la ganancia no entra en una torta: se muestra cómo se reparte el costo y cuánto faltó.
+function tortaCostos(c) {
+  const elec = c.costoElec ?? 0, bol = c.costoBolsas ?? 0, gan = c.ganancia ?? 0;
+  if (!(c.ingreso > 0) && !(elec + bol > 0)) return '';
+  const partes = [
+    { nombre: 'Electricidad', valor: elec, txt: c.costoElec != null ? pesos(elec) : 'sin dato', clase: 's1' },
+    { nombre: 'Bolsas', valor: bol, txt: c.costoBolsas != null ? pesos(bol) : 'sin dato', clase: 's2' },
+  ];
+  const perdida = gan < 0;
+  if (!perdida) partes.push({ nombre: 'Ganancia', valor: gan, txt: pesos(gan), clase: 's3' });
+  const nota = [perdida ? `Los costos superaron a lo cobrado en ${pesos(-gan)}: la torta muestra cómo se reparte el costo.` : '',
+    !c.completo ? 'Faltan datos de costos: la ganancia real puede ser menor.' : ''].filter(Boolean);
+  return `<h3>${perdida ? 'Cómo se reparte el costo' : 'En qué se va lo cobrado'}</h3>
+    ${torta(partes, perdida ? { centro: pesos(elec + bol), subcentro: 'costo total' } : { centro: pesos(c.ingreso), subcentro: 'cobrado' })}
+    ${nota.map(n => `<p class="ayuda">${esc(n)}</p>`).join('')}`;
 }
 function formCostos(id) {
   const m = S.maquinas[id] || {}, c = m.costos || {}, v = k => c[k] ?? '';
@@ -1177,6 +1239,7 @@ function vMaquinas() {
         : `<div class="muted">${t.ultimo_contacto_ms ? 'Sin desconexiones en el período' : 'Sin datos de conexión: esta máquina todavía no informa su conexión al panel.' + (t.ultima_actividad_ms ? ' Arriba se ve su última actividad.' : '')}</div>`}
       ${hielo && !C.tieneCobroAparte(m) ? `<h3>Precios y cantidades</h3><p class="muted">Se ven y se cambian en la pestaña <button class="btn-link" data-tab="estado">Estado</button> («Cambiar ajustes»), o en la pantalla de la máquina; cada venta guarda el importe y los kilos que registró la máquina.</p>` : `<h3>Catálogo vigente</h3>
       ${(t.productos || m.productos || []).length ? `<table class="tabla"><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Kg</th><th class="num">Bolsas</th></tr></thead><tbody>${(t.productos || m.productos).map(p => `<tr><td>${esc(p.nombre)} <span class="muted">${esc(p.detalle || '')}</span></td><td class="num">${pesos(p.precio)}</td><td class="num">${p.kg ?? 'Sin dato'}</td><td class="num">${p.bolsas ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table><p class="ayuda">Cada venta guarda el precio, los kilos y las bolsas que correspondían cuando se cobró.</p>` : '<div class="vacio">Sin dato</div>'}`}
+      ${esQrFirebase(m) ? bloquePreciosQr(m) : ''}
       ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button></div>` : ''}`);
   }
   return h + '</div>';
@@ -1426,12 +1489,33 @@ document.addEventListener('change', e => {
   const fn = e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn));
   const fa = e.target.closest?.('#form-ajustes'); if (fa && e.target.id !== 'set-elegido') marcarDistintos(fa);
 });
-document.addEventListener('input', e => { const fn = e.target.name === 'whatsapp' && e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn)); });
+document.addEventListener('input', e => { const fq = e.target.closest?.('#form-precios-qr'); if (fq) { pulsosPreciosQr(fq); fq.querySelector('.form-msg').textContent = ''; } });
+document.addEventListener('input', e => { const fn =e.target.name === 'whatsapp' && e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn)); });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
+  if (f.id === 'form-precios-qr') {
+    try {
+      const id = f.dataset.id, pq = S.maquinas[id]?.precios_qr || {}, vp = Number(f.dataset.vp), precios = leerPreciosQr(f);
+      const v = C.validarPreciosQr(precios, vp);
+      if (!v.ok) throw new Error(v.error);
+      const lineas = C.PRODUCTOS_QR.filter(([k]) => precios[k] !== pq[k]).map(([k, t]) =>
+        `${t}: ${pesosFmt.format(pq[k] || 0)} → ${pesosFmt.format(precios[k])} (${v.detalle[k].pulsos} pulsos${v.detalle[k].sobran ? ', sobran ' + pesosFmt.format(v.detalle[k].sobran) : ''})`);
+      if (!lineas.length) throw new Error('No cambiaste ningún precio');
+      if (Object.values(v.detalle).some(x => x.sobran) && !confirm('Hay precios que no son múltiplo del valor por pulso: la máquina entrega los pulsos enteros y lo que sobra se cobra igual. ¿Seguir?')) return;
+      if (!confirm(`Cambiar los precios del QR de ${nombreMaq(id)}:\n\n${lineas.join('\n')}\n\nValen desde la próxima compra. ¿Enviar?`)) return;
+      if (DEMO) { avisar('En la demo no se cambian precios.'); $('#modal').close(); return; }
+      const { collection, addDoc } = fb.fs;
+      await addDoc(collection(fb.db, 'vending_comandos_qr'), { maquina_id: id, accion: 'precios', precios, version_esperada: Number(f.dataset.version),
+        quien: String(S.email || '').toLowerCase(), uid: S.uid, ms: ahora(), estado: 'pendiente' });
+      auditar('precios_qr', { maquina_id: id, precios, antes: Object.fromEntries(C.PRODUCTOS_QR.map(([k]) => [k, pq[k] ?? null])) }).catch(() => {});
+      avisar('Precios enviados. En unos 15 segundos el resultado aparece en «Últimos cambios de precios».');
+      $('#modal').close();
+    } catch (er) { msg.textContent = er.code === 'permission-denied' ? 'Tu acceso no permite cambiar los precios.' : (er.message || String(er)); }
+    return;
+  }
   if (f.id === 'form-ajustes') {
     try {
       const id = f.dataset.id, cf = S.maquinas[id]?.hielo?.config || {}, val = valoresAjustes(cf), cambios = {}, lineas = [];
@@ -1607,6 +1691,7 @@ function alHacerClick(e) {
   if (b.dataset.editarMaquina !== undefined) return formMaquina(b.dataset.editarMaquina);
   if (b.dataset.costos) return formCostos(b.dataset.costos);
   if (b.dataset.ajustes) return formAjustes(b.dataset.ajustes);
+  if (b.dataset.preciosQr) return formPreciosQr(b.dataset.preciosQr);
   if (b.dataset.set) return accionSet(b.dataset.set);
   if (b.dataset.stock) return formStock(b.dataset.stock);
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);

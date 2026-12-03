@@ -305,3 +305,25 @@ test('notificaciones: avisos según la máquina y WhatsApp en formato internacio
   assert.equal(C.normalizarWhatsapp('0341 15 1234567').ok, false);
   assert.equal(C.normalizarWhatsapp('543411234567').ok, false);                  // falta el 9
 });
+
+test('precios del QR: mismas reglas que el backend', () => {
+  const P = { p200: 2000, p400: 3000, p500: 4000, p700: 5000 };
+  const ok = C.validarPreciosQr(P, 1000);
+  assert.equal(ok.ok, true); assert.deepEqual(ok.detalle.p200, { pulsos: 2, sobran: 0 });
+  assert.deepEqual(C.validarPreciosQr({ ...P, p200: 2500 }, 1000).detalle.p200, { pulsos: 2, sobran: 500 });
+  assert.match(C.validarPreciosQr({ ...P, p200: 2050 }, 1000).error, /múltiplo de \$100/);
+  assert.match(C.validarPreciosQr({ ...P, p200: 500 }, 1000).error, /0 pulsos/);
+  assert.match(C.validarPreciosQr({ ...P, p700: 200000 }, 1000).error, /200 pulsos/);
+  assert.match(C.validarPreciosQr({ ...P, p400: null }, 1000).error, /Falta el precio de 4 kg/);
+  assert.equal(C.validarPreciosQr(P, 0).ok, false);
+});
+test('torta de costos: una sola porción, porciones en cero y vacía', async () => {
+  const { torta } = await import('../graficos.js');
+  const una = torta([{ nombre: 'Electricidad', valor: 500, txt: 'x', clase: 's1' }, { nombre: 'Bolsas', valor: 0, txt: 'sin dato', clase: 's2' }], { centro: '$ 500' });
+  assert.ok(una.includes('<circle'));                       // una sola porción = anillo completo
+  assert.ok(una.includes('Bolsas · <b>0 %'));               // la que vale cero sigue en la leyenda
+  const tres = torta([{ nombre: 'A', valor: 1, txt: '', clase: 's1' }, { nombre: 'B', valor: 1, txt: '', clase: 's2' }, { nombre: 'C', valor: 2, txt: '', clase: 's3' }]);
+  assert.equal((tres.match(/<path /g) || []).length, 3);
+  assert.ok(tres.includes('C · <b>50 %'));
+  assert.ok(torta([{ nombre: 'A', valor: 0, txt: '', clase: 's1' }]).includes('vacio'));
+});

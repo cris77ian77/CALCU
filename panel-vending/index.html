@@ -25,7 +25,7 @@
   color-scheme: light;
   --plano: #f3f5f8; --sup: #ffffff; --tinta: #0b1526; --tinta2: #4a5468; --muted: #6b7488; --borde: #e3e7ee;
   --grid: #e8ebf0; --base: #c3c8d2; --marca: #0d3b66; --marca2: #1a6fa8;
-  --s1: #2a78d6; --s2: #eb6834; --hover: rgba(42,120,214,.08); --vacio-celda: #eef1f5;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #00b894; --hover: rgba(42,120,214,.08); --vacio-celda: #eef1f5;
   --bueno: #0b7a0b; --bueno-bg: #e3f5e3; --aviso: #8a5a00; --aviso-bg: #fff3d6; --serio: #b0461c; --serio-bg: #fde8df;
   --critico: #b42323; --critico-bg: #fde4e4; --neutro-bg: #eef1f5;
 }
@@ -34,7 +34,7 @@
     color-scheme: dark;
     --plano: #0d0f13; --sup: #171a20; --tinta: #eef0f4; --tinta2: #c3c8d2; --muted: #8e96a6; --borde: #2a2f38;
     --grid: #262a31; --base: #3a404a; --marca: #0d3b66; --marca2: #1a6fa8;
-    --s1: #3987e5; --s2: #d95926; --hover: rgba(57,135,229,.12); --vacio-celda: #1f232a;
+    --s1: #3987e5; --s2: #d95926; --s3: #00a888; --hover: rgba(57,135,229,.12); --vacio-celda: #1f232a;
     --bueno: #3fcf3f; --bueno-bg: #12301a; --aviso: #fab219; --aviso-bg: #3a2e0e; --serio: #ec835a; --serio-bg: #3a1f14;
     --critico: #ff7b7b; --critico-bg: #3d1717; --neutro-bg: #232830;
   }
@@ -117,6 +117,17 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .prop { display: flex; gap: 2px; height: 18px; border-radius: 4px; overflow: hidden; }
 .seg { cursor: pointer; } .seg.s1, .ley i.s1 { background: var(--s1); } .seg.s2, .ley i.s2 { background: var(--s2); }
 .leyenda { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: .8rem; }
+.ley i.s3 { background: var(--s3); }
+.torta { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin: 10px 0; }
+.torta svg { width: 180px; height: 180px; flex: none; }
+.torta path, .torta circle { stroke: var(--sup); stroke-width: 2; cursor: pointer; }
+.torta circle[class] { fill: none; stroke-width: 34; }
+.torta .s1 { fill: var(--s1); } .torta .s2 { fill: var(--s2); } .torta .s3 { fill: var(--s3); }
+.torta circle.s1 { stroke: var(--s1); } .torta circle.s2 { stroke: var(--s2); } .torta circle.s3 { stroke: var(--s3); }
+.torta path:hover { opacity: .85; }
+.torta .t-centro { text-anchor: middle; font-size: 17px; font-weight: 700; fill: var(--tinta); }
+.torta .t-sub { text-anchor: middle; font-size: 11px; fill: var(--muted); }
+.leyenda-col { flex-direction: column; gap: 6px; font-size: .86rem; margin-top: 0; }
 .ley i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 .calor { display: grid; grid-template-columns: 34px repeat(24, 1fr); gap: 2px; font-size: .66rem; color: var(--muted); }
 .calor .cel { aspect-ratio: 1; border-radius: 3px; cursor: pointer; }

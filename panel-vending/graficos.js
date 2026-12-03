@@ -57,6 +57,28 @@ export function proporcion(partes) {
   return `<div class="prop">${barra}</div><div class="leyenda">${ley}</div>`;
 }
 
+// Gráfico de torta (anillo) de una parte del todo: pocas porciones (hasta 4), separadas por una línea del color del fondo,
+// con el total en el centro, porcentaje y monto en la leyenda (no solo el color) y el detalle al pasar el mouse.
+export function torta(partes, { centro = '', subcentro = '', vacio = 'Sin datos en el período' } = {}) {
+  const ps = partes.filter(p => p.valor > 0), tot = ps.reduce((s, p) => s + p.valor, 0);
+  if (!tot) return `<div class="vacio">${esc(vacio)}</div>`;
+  const R = 90, r = 56, c = 100, pct = p => Math.round(p.valor / tot * 100);
+  const punto = (a, rad) => [c + rad * Math.sin(a), c - rad * Math.cos(a)].map(n => n.toFixed(2)).join(' ');
+  let a0 = 0;
+  const porciones = ps.map(p => {
+    const tip = esc(p.nombre + ': ' + p.txt + ' (' + pct(p) + ' %)');
+    if (ps.length === 1) return `<circle class="${p.clase}" cx="${c}" cy="${c}" r="${(R + r) / 2}" data-tip="${tip}"/>`;
+    const a1 = a0 + p.valor / tot * 2 * Math.PI, g = a1 - a0 > Math.PI ? 1 : 0;
+    const d = `M ${punto(a0, R)} A ${R} ${R} 0 ${g} 1 ${punto(a1, R)} L ${punto(a1, r)} A ${r} ${r} 0 ${g} 0 ${punto(a0, r)} Z`;
+    a0 = a1;
+    return `<path class="${p.clase}" d="${d}" data-tip="${tip}"/>`;
+  }).join('');
+  const ley = partes.map(p => `<span class="ley"><i class="${p.clase}"></i>${esc(p.nombre)} · <b>${p.valor > 0 ? pct(p) : 0} %</b> <span class="muted">${esc(p.txt)}</span></span>`).join('');
+  return `<div class="torta"><svg viewBox="0 0 200 200" role="img" aria-label="${esc(partes.map(p => p.nombre + ' ' + (p.valor > 0 ? pct(p) : 0) + ' %').join(', '))}">${porciones}
+    <text x="100" y="${subcentro ? 96 : 104}" class="t-centro">${esc(centro)}</text>${subcentro ? `<text x="100" y="116" class="t-sub">${esc(subcentro)}</text>` : ''}</svg>
+    <div class="leyenda leyenda-col">${ley}</div></div>`;
+}
+
 // Mapa de calor día × hora (secuencial de un solo tono).
 const PASOS = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
 export function calor(grid, dias, { fmtTip }) {

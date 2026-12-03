@@ -691,3 +691,22 @@ export function normalizarWhatsapp(txt) {
   if (d.startsWith('54') && !d.startsWith('549')) return { ok: false, error: 'Para celulares de Argentina va 549 + característica sin 0 + número sin 15 (ej. 5493411234567)' };
   return { ok: true, numero: d };
 }
+
+// ---------- precios del QR de la Vending 1 (03/12/2026) ----------
+// Mismas reglas que el backend QR (checkedPrices): entero, múltiplo de $100, de $100 a $1.000.000 y de 1 a 100 pulsos
+// con el valor por pulso de la máquina. Si el precio no es múltiplo del valor por pulso, la máquina entrega los pulsos
+// enteros y el resto se cobra igual (el backend lo guarda como remainderArs): se avisa como "sobran".
+export const PRODUCTOS_QR = [['p200', '2 kg'], ['p400', '4 kg'], ['p500', '5 kg'], ['p700', '7 kg']];
+export function validarPreciosQr(precios, valorPulso) {
+  const vp = Number(valorPulso);
+  if (!Number.isInteger(vp) || vp <= 0) return { ok: false, error: 'La máquina no tiene un valor por pulso válido' };
+  const detalle = {};
+  for (const [k, txt] of PRODUCTOS_QR) {
+    const a = precios?.[k], pulsos = Math.floor(a / vp);
+    if (!Number.isSafeInteger(a)) return { ok: false, error: `Falta el precio de ${txt} (en pesos, sin centavos)` };
+    if (a < 100 || a > 1000000 || a % 100 !== 0) return { ok: false, error: `El precio de ${txt} tiene que ser múltiplo de $100, entre $100 y $1.000.000` };
+    if (pulsos < 1 || pulsos > 100) return { ok: false, error: `El precio de ${txt} da ${pulsos} pulsos con $${vp} por pulso; tiene que dar de 1 a 100` };
+    detalle[k] = { pulsos, sobran: a - pulsos * vp };
+  }
+  return { ok: true, detalle };
+}
