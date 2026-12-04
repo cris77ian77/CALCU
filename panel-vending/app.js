@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.4';
+export const VERSION_PANEL = '3.5';
 export const FECHA_PANEL = '04/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -19,6 +19,7 @@ const S = {
   rol: null, email: null, uid: null, acceso: null, verDinero: true,
   maquinas: {}, ventas: new Map(), devoluciones: new Map(), tramos: new Map(), cierres: new Map(), accesos: [], temps: {}, tempHora: {}, tempHoraDemo: null,
   eventos: new Map(), comandos: new Map(),   // máquinas de hielo: historial de la máquina y comandos enviados desde el panel
+  estados: new Map(),                        // máquinas de hielo: cambios de estado que guarda el servidor (vending_estados)
   comandosQr: new Map(),                     // cambios de precios del QR de la Vending 1 (solo admin)
   periodo: 'hoy', desdeTxt: '', hastaTxt: '', f: { sede: '', maquina: '', producto: '', medio: '' },
   elegida: null,            // null = todavía no eligió; '' = todas; id = una máquina
@@ -51,6 +52,7 @@ async function iniciarDemo() {
   d.tramos.forEach(v => S.tramos.set(v.id, v));
   d.cierres.forEach(v => S.cierres.set(v.id, v));
   (d.eventos || []).forEach(v => S.eventos.set(v.id, v));
+  (d.estados || []).forEach(v => S.estados.set(v.id, v));
   (d.comandos || []).forEach(v => S.comandos.set(v.id, v));
   S.ultimaAct = ahora();
   $('#demo-banda').hidden = false;
@@ -194,7 +196,7 @@ function suscribirPeriodo() {
   if (DEMO) return;
   const { collection, query, where, onSnapshot } = fb.fs;
   const { desde, hasta } = rangoCarga();
-  S.ventas.clear(); S.devoluciones.clear(); S.tramos.clear(); S.cierres.clear(); S.eventos.clear(); S.comandos.clear();
+  S.ventas.clear(); S.devoluciones.clear(); S.tramos.clear(); S.cierres.clear(); S.eventos.clear(); S.estados.clear(); S.comandos.clear();
   const ids = misMaquinas();
   const grupos = ids ? ids.map(id => [where('maquina_id', '==', id)]) : [[]];
   // eventos y comandos solo existen en las máquinas de hielo (HIELO-<MCN> o una máquina a la que se le cargó la MCN);
@@ -211,6 +213,7 @@ function suscribirPeriodo() {
   escuchar('vending_conexion', 'desde_ms', desde - 30 * C.DIA, null, S.tramos);
   escuchar('vending_cierres', 'ms', desde - 120 * C.DIA, null, S.cierres);   // incluye el cierre anterior para el formulario
   escuchar('vending_eventos', 'ms', desde, null, S.eventos, { soloHielo: true });
+  escuchar('vending_estados', 'ms', desde, null, S.estados, { soloHielo: true });   // cambios de estado (fabricando, lleno, falta hielo)
   escuchar('vending_comandos', 'ms', ahora() - 7 * C.DIA, null, S.comandos, { soloHielo: true });
 }
 
@@ -323,6 +326,12 @@ function cierresFiltrados() { return S.f.producto || S.f.medio ? [] : [...S.cier
 function maquinasVisibles() { return Object.values(S.maquinas).filter(m => enSeleccion(m.id)).sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id)); }
 const nombreMaq = id => S.maquinas[id]?.nombre || id;
 // cortes del sistema de cobro (en una HIELO-<MCN>, los de la placa, que es la que cobra)
+// Producción y stock de una máquina de hielo: cambios de estado guardados y cortes de conexión de la placa
+// (desenchufada o sin internet no se cuenta como fabricando).
+function extraHielo(m) {
+  return { estados: [...S.estados.values()].filter(e => e.maquina_id === m.id),
+    cortes: [...S.tramos.values()].filter(t => t.maquina_id === m.id && C.tramoDeMaquina(m, t)) };
+}
 function tramosDe(id) { const m = S.maquinas[id] || { id }; return [...S.tramos.values()].filter(t => t.maquina_id === id && (C.esHieloPropia(m) || t.sistema !== 'maquina')); }
 function tramosTodosDe(id) { return [...S.tramos.values()].filter(t => t.maquina_id === id); }
 function det(titulo, lista) { const k = 'd' + S.detalles.size; S.detalles.set(k, { titulo, lista }); return k; }
@@ -685,8 +694,9 @@ function vEstado() {
         <p class="ayuda">Cada orden la envía el servidor a la máquina y queda registrada con tu usuario. Las que pueden cortar la venta piden confirmación.</p>`;
     } else ctrl = '<p class="ayuda">Los comandos a la máquina los envía Polair o el técnico. Podés pedir que se actualicen los datos con «Actualizar ahora».</p>';
     const cmds = [...S.comandos.values()].filter(c => c.maquina_id === m.id).sort((a, b) => b.ms - a.ms).slice(0, 8);
-    if (cmds.length) ctrl += `<h3>Últimos comandos</h3><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Orden</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c =>
-      `<tr><td>${C.fechaHoraTxt(c.ms, true)}</td><td>${esc(textoComando(c))}</td><td>${esc(c.quien || '')}</td><td><span class="chip cmd-${esc(c.estado)}">${esc(ESTADO_COMANDO[c.estado] || c.estado)}</span>${c.detalle ? `<br><span class="muted">${esc(c.detalle)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+    // la tabla de comandos va aparte, abajo y a todo el ancho (en la columna del control quedaba apretada)
+    const tablaCmds = cmds.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Orden</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c =>
+      `<tr><td>${C.fechaHoraTxt(c.ms, true)}</td><td>${esc(textoComando(c))}</td><td>${esc(c.quien || '')}</td><td><span class="chip cmd-${esc(c.estado)}">${esc(ESTADO_COMANDO[c.estado] || c.estado)}</span>${c.detalle ? ` <span class="muted">${esc(c.detalle)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '';
     h += tarjeta('Control remoto' + titulo, ctrl);
     // 3) Ajustes de funcionamiento (como "Function Settings")
     const cf = cfAjustes(hl.config || {});
@@ -703,6 +713,7 @@ function vEstado() {
       aj = `<div class="app-filas">${Object.entries(cf).sort((a, b) => +a[0].slice(1) - +b[0].slice(1)).map(([k, v]) => filaApp(esc(CONFIG_HIELO[k] || k), esc(String(v)), 'dato', 'azul')).join('')}</div>`;
     } else aj = '<div class="vacio">Todavía no se leyeron los ajustes de la máquina</div>';
     h += tarjeta('Ajustes de funcionamiento' + titulo, aj, { ayuda: 'Lo mismo que muestra la app de la máquina en «Function Settings».' });
+    if (tablaCmds) h += tarjeta('Últimos comandos' + titulo, tablaCmds, { ancha: true, ayuda: 'Las últimas 8 órdenes enviadas a la máquina, con quién las mandó y qué contestó.' });
   }
   h += `<p class="muted" style="grid-column:1/-1">El historial de la máquina y los tiempos de marcha y parada están en la pestaña <button class="btn-link" data-tab="eventos">Eventos</button>.</p>`;
   return h + '</div>';
@@ -728,11 +739,10 @@ function vStock() {
     const vs = todasVentas().filter(v => v.maquina_id === m.id);
     const hl = m.hielo || {}, val = hl.valores || {};
     const par = C.parametrosStock(m);
-    // del estado actual se usa solo «depósito lleno» (sensor de lleno). «Falta hielo» puede seguir prendido mientras
-    // se llena desde vacío: para el vacío vale el aviso 061 del historial, que marca el momento exacto.
-    const estado = hl.estado_ms ? { ms: hl.estado_ms, lleno: val.S5 === 1 } : null;
-    const temp = tempDe(par), conTemp = C.usaTemperatura(par, temp);
-    const st = C.stockHielo(par, evs, vs, r.desde, r.hasta, t0, estado, temp);
+    // estado actual (vale desde que cambió, hielo.estado_ms): «Falta hielo» = 0 mientras siga prendido · «Depósito lleno» = capacidad
+    const estado = hl.estado_ms && val.S5 != null ? { ms: hl.estado_ms, lleno: val.S5 === 1, vacio: val.S6 === 1 } : null;
+    const temp = tempDe(par), conTemp = C.usaTemperatura(par, temp), ex = extraHielo(m);
+    const st = C.stockHielo(par, evs, vs, r.desde, r.hasta, t0, estado, temp, ex);
     const mAhora = C.derretimientoEn(par, temp, t0), Tahora = conTemp ? temp(t0) : null;
     const lugar = par.ubicacion ? (par.ubicacion.ciudad || 'la ubicación cargada') : '';
     const mTxt = conTemp && Tahora != null ? `con ${numFmt.format(Tahora)} °C en ${lugar}` : 'fijo';
@@ -758,7 +768,7 @@ function vStock() {
           ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(mAhora, 1)}/h de derretimiento (${esc(mTxt)})`)}
           ${caja('marcha', 'Si sigue fabricando', neto >= 0 ? 'Alcanza' : '~' + horasTxt(a.kg / -neto), siFabrica)}
           ${caja('ciclo', 'Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', hl.bolsas == null ? 'La máquina no informó' : bolsasDias != null ? `dato de la máquina · alcanzan ~${horasTxt(bolsasDias * 24)} a ${numFmt.format(Math.round(rit.bolsasDia * 10) / 10)} por día` : 'dato de la máquina · sin ventas en bolsa en 7 días')}
-        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(par.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)}; ahora ${kgTxt(mAhora, 2)}/h)` : ''}. Se corrige sola cada vez que la máquina avisa «Depósito lleno» o «Falta hielo». El margen crece con el tiempo desde el último aviso.` });
+        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(par.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)}; ahora ${kgTxt(mAhora, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo» y está conectada: desenchufada o sin internet no suma. Mientras dice «Falta hielo» el depósito está en 0 (aunque ya esté fabricando). Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. El margen crece con el tiempo desde el último aviso.` });
       // 2) en el período
       const span = Math.min(r.hasta, t0) - r.desde;
       const ticks = [];
@@ -772,8 +782,8 @@ function vStock() {
       const marcas = st.correcciones.map(c => ({ ms: c.ms, kg: c.real, clase: c.tipo, tip: `${c.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo'} · ${C.fechaHoraTxt(c.ms)} · el modelo estimaba ${kgTxt(c.modelado)} (${c.error >= 0 ? '+' : ''}${kgTxt(c.error)})` }));
       if (st.ancla && st.ancla.ms >= r.desde && !marcas.some(x => x.ms === st.ancla.ms)) marcas.push({ ms: st.ancla.ms, kg: st.ancla.kg, clase: st.ancla.tipo, tip: anTxt });
       const graf = linea({ serie: st.serie, desde: r.desde, hasta: fin, max: par.capacidad_kg, fmtY: v => v + ' kg', ticks, muestras, marcas, vacio: 'Sin estimación en el período (todavía no había un aviso de la máquina)',
-        bandas: (st.tramos || []).filter(t => t.estado === 'marcha' || t.estado === 'falla').map(t => ({ desde: t.desde, hasta: t.hasta, clase: t.estado })) });
-      const ley = `<div class="prod-ley"><span><i class="lleno"></i>Hielo estimado (línea) · aviso de lleno</span><span><i class="marcha"></i>Fabricando</span><span><i class="falla"></i>Parada por falla · aviso de vacío</span></div>`;
+        bandas: (st.tramos || []).filter(t => ['marcha', 'falla', 'sin_conexion'].includes(t.estado)).map(t => ({ desde: t.desde, hasta: t.hasta, clase: t.estado })) });
+      const ley = `<div class="prod-ley"><span><i class="lleno"></i>Hielo estimado (línea) · aviso de lleno</span><span><i class="marcha"></i>Fabricando</span><span><i class="falla"></i>Parada por falla · aviso de vacío</span><span><i class="sin_conexion"></i>Sin conexión (no se cuenta que fabrica)</span></div>`;
       const cs = st.correcciones.slice().reverse();
       const mae = cs.length ? cs.reduce((s, c) => s + Math.abs(c.error), 0) / cs.length : null;
       const tablaC = cs.length ? `<details class="canales"><summary>Ver cuánto se equivocó el modelo en los ${cs.length} avisos${mae != null ? ' (en promedio ' + kgTxt(mae) + ')' : ''}</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Aviso</th><th class="num">El modelo estimaba</th><th class="num">Real</th><th class="num">Diferencia</th><th class="num">Desde el aviso anterior</th></tr></thead><tbody>${cs.slice(0, 60).map(c =>
@@ -782,7 +792,7 @@ function vStock() {
       h += tarjeta('Hielo en el depósito durante el período' + titulo, ley + graf + tablaC, { ancha: true, ayuda: 'Pasá el dedo o el mouse por el gráfico para ver los kilos estimados. Los puntos son los avisos de la máquina: ahí el cálculo se corrige al valor real.' });
     }
     // 3) variables del modelo
-    const pd = C.produccionSegunDatos(par, evs, vs, t0, temp);
+    const pd = C.produccionSegunDatos(par, evs, vs, t0, temp, ex);
     const ORIGEN = { cargado: 'Cargado', por_defecto: 'Por defecto', sin_cargar: 'Sin cargar' };
     const llT = par.produccion_kg_h > mAhora ? par.capacidad_kg / (par.produccion_kg_h - mAhora) : null;
     const filasV = C.VARIABLES_STOCK.map(([k, etq, uni, para]) => {
@@ -831,7 +841,7 @@ function vCostos() {
   for (const m of maqs) {
     const evs = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
     const vs = todasVentas().filter(v => v.maquina_id === m.id);
-    const c = C.costosHielo(m, vs, evs, r.desde, r.hasta, t0), mod = c.modelo, cf = m.costos || {};
+    const exC = extraHielo(m), c = C.costosHielo(m, vs, evs, r.desde, r.hasta, t0, exC), mod = c.modelo, cf = m.costos || {};
     const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
     const boton = editable ? `<button class="btn" data-costos="${esc(m.id)}">Cargar lecturas y precios</button>` : '';
     const faltan = [!c.precio && 'el precio del kWh', c.bolsaPrecio == null && 'el costo de la bolsa', c.kwh == null && 'el consumo de la máquina (lecturas del medidor)'].filter(Boolean);
@@ -875,7 +885,7 @@ function vCostos() {
     // 3) por día
     const dias = [];
     for (let d = C.inicioDia(r.desde); d < Math.min(r.hasta, t0); d += C.DIA) {
-      const x = C.costosHielo(m, vs, evs, d, d + C.DIA, t0);
+      const x = C.costosHielo(m, vs, evs, d, d + C.DIA, t0, exC);
       if (x.ventas || x.horas.marcha) dias.push([d, x]);
     }
     if (dias.length > 1) h += tarjeta('Día por día' + titulo, `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Día</th><th class="num">Marcha</th><th class="num">kWh</th><th class="num">Electricidad</th><th class="num">Bolsas</th><th class="num">Ingreso</th><th class="num">Ganancia</th></tr></thead><tbody>${dias.reverse().map(([d, x]) =>
@@ -1032,13 +1042,13 @@ function vEventos() {
   };
   for (const m of maqs) {
     const evsM = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
-    const p = C.produccion(evsM, r.desde, r.hasta, t0);
+    const p = C.produccion(evsM, r.desde, r.hasta, t0, extraHielo(m));
     const titulo = 'Producción de hielo' + (maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '');
     if (!p.tramos.length || p.tot.sin_dato === p.tramos.reduce((s, t) => s + t.hasta - t.desde, 0)) {
       h += tarjeta(titulo, '<div class="vacio">Sin eventos de fabricación de la máquina en el período</div>', { ancha: true });
       continue;
     }
-    const conDato = p.tot.marcha + p.tot.lleno + p.tot.falla;
+    const conDato = p.tot.marcha + p.tot.lleno + p.tot.falla + p.tot.parada;
     const pct = x => conDato ? ' · ' + pctFmt.format(x / conDato) : '';
     const v = (m.hielo || {}).valores || {};
     const ahoraTxt = v.S4 == null ? '' : `<p class="sub">Ahora, según el estado de la máquina: <b>${v.S4 ? 'fabricando hielo' : v.S5 ? 'depósito lleno, sin fabricar' : 'sin fabricar'}</b>${(m.hielo || {}).estado_ms ? ' · leído ' + C.fechaHoraTxt(m.hielo.estado_ms) : ''}</p>`;
@@ -1046,6 +1056,8 @@ function vEventos() {
       <div class="prod-kpi marcha"><span>En marcha</span><b>${hs(p.tot.marcha)}</b><span>${pct(p.tot.marcha).slice(3) || '—'} del tiempo con datos</span></div>
       <div class="prod-kpi lleno"><span>Parada · depósito lleno</span><b>${hs(p.tot.lleno)}</b><span>${pct(p.tot.lleno).slice(3) || '—'}</span></div>
       <div class="prod-kpi falla"><span>${esc(C.ESTADO_PRODUCCION.falla)}</span><b>${hs(p.tot.falla)}</b><span>${pct(p.tot.falla).slice(3) || '—'}</span></div>
+      ${p.tot.parada ? `<div class="prod-kpi parada"><span>${esc(C.ESTADO_PRODUCCION.parada)}</span><b>${hs(p.tot.parada)}</b><span>${pct(p.tot.parada).slice(3) || '—'}</span></div>` : ''}
+      ${p.tot.sin_conexion ? `<div class="prod-kpi sin_conexion"><span>Sin conexión</span><b>${hs(p.tot.sin_conexion)}</b><span>desenchufada o sin internet: no se cuenta como fabricando</span></div>` : ''}
       <div class="prod-kpi ciclo"><span>Llenado del depósito desde vacío</span><b>${p.llenadoMedioMs ? hs(p.llenadoMedioMs) : '—'}</b><span>${detalleLlenado(p)}</span></div>
     </div>`;
     const dias = C.produccionPorDia(p.tramos, r.desde, Math.min(r.hasta, t0));
@@ -1058,7 +1070,7 @@ function vEventos() {
         <div class="prod-barra">${segs}${marcaAhora}</div><span class="h" title="Horas en marcha ese día">${d.tot.marcha ? hs(d.tot.marcha) : '—'}</span></div>`;
     }).join('');
     const escala = `<div class="prod-escala"><i></i><div>${[0, 6, 12, 18, 24].map(x => `<span style="left:${x / 24 * 100}%">${x} h</span>`).join('')}</div><i></i></div>`;
-    const ley = `<div class="prod-ley">${['marcha', 'lleno', 'falla', 'sin_dato'].map(k => `<span><i class="${k}"></i>${esc(C.ESTADO_PRODUCCION[k])}</span>`).join('')}</div>`;
+    const ley = `<div class="prod-ley">${['marcha', 'lleno', 'falla', 'parada', 'sin_conexion', 'sin_dato'].map(k => `<span><i class="${k}"></i>${esc(C.ESTADO_PRODUCCION[k])}</span>`).join('')}</div>`;
     const lista = p.tramos.filter(t => t.estado !== 'sin_dato').slice().reverse().slice(0, 60);
     const tabla = `<details class="canales"><summary>Ver los ${p.tramos.filter(t => t.estado !== 'sin_dato').length} tramos</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th>Duración</th><th>Estado</th><th>Motivo</th></tr></thead><tbody>${lista.map(t =>
       `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${t.hasta >= t0 - 60000 ? 'sigue' : C.fechaHoraTxt(t.hasta)}</td><td>${hs(t.hasta - t.desde)}</td><td>${esc(C.ESTADO_PRODUCCION[t.estado])}</td><td>${esc(t.motivo || '')}</td></tr>`).join('')}</tbody></table></div></details>`;

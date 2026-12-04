@@ -82,33 +82,66 @@ export const NIVEL_EVENTO = { falla: 'Falla', aviso: 'Aviso', info: 'Informació
 // ---------- producción de hielo (marcha y parada) a partir del historial de la máquina ----------
 // La máquina anota cuándo arranca a fabricar (041) y por qué para: depósito lleno (051) o una falla o protección.
 // Los demás eventos (venta, falta de hielo, bolsas, bloqueo) no cambian si fabrica o no.
-export const ESTADO_PRODUCCION = { marcha: 'En marcha', lleno: 'Parada · depósito lleno', falla: 'Parada · falla, protección o apagada', sin_dato: 'Sin dato' };
+// Además del historial (que solo anota cuando algo se prende), el servidor guarda cada cambio del estado que la máquina
+// manda cada minuto (vending_estados: encendida, fabricando, lleno, falta_hielo): con eso se sabe cuándo terminó cada cosa.
+// Y mientras la máquina no responde al servidor (desenchufada o sin internet) no se cuenta que fabrica: «sin conexión».
+export const ESTADO_PRODUCCION = { marcha: 'En marcha', lleno: 'Parada · depósito lleno', falla: 'Parada · falla, protección o apagada',
+  parada: 'Parada · sin fabricar', sin_conexion: 'Sin conexión · no se cuenta', sin_dato: 'Sin dato' };
 const CODIGOS_PRODUCCION = { '041': 'marcha', '051': 'lleno', '081': 'falla', '091': 'falla', '101': 'falla', '111': 'falla', '121': 'falla', '131': 'falla', '010': 'falla' };
 export const estadoProduccionDeEvento = codigo => CODIGOS_PRODUCCION[String(codigo ?? '').trim()] || null;
+/** Estado de producción según un cambio de estado guardado por el servidor (vending_estados). */
+export const estadoProduccionDeEstado = e => e.encendida === false ? 'falla' : e.fabricando ? 'marcha' : e.lleno ? 'lleno' : 'parada';
+const txtEstado = e => e.encendida === false ? 'Apagada (estado de la máquina)' : e.fabricando ? 'Fabricando hielo (estado de la máquina)'
+  : e.lleno ? 'Depósito de hielo lleno (estado de la máquina)' : 'Sin fabricar (estado de la máquina)';
+const totVacio = () => ({ marcha: 0, lleno: 0, falla: 0, parada: 0, sin_conexion: 0, sin_dato: 0 });
+/** Parte los tramos con los cortes de conexión de la máquina ([{ desde_ms, hasta_ms|null }]): esos pedazos pasan a «sin conexión». */
+export function conCortes(tramos, cortes, ahora = Date.now()) {
+  const cs = (cortes || []).map(c => [c.desde_ms, c.hasta_ms ?? ahora]).filter(([a, b]) => a != null && b > a).sort((x, y) => x[0] - y[0]);
+  if (!cs.length) return tramos;
+  const out = [];
+  const poner = t => { const u = out[out.length - 1]; if (u && u.estado === 'sin_conexion' && t.estado === 'sin_conexion' && u.hasta === t.desde) u.hasta = t.hasta; else out.push(t); };
+  for (const t of tramos) {
+    let ini = t.desde;
+    for (const [a, b] of cs) {
+      if (b <= ini || a >= t.hasta) continue;
+      if (a > ini) poner({ ...t, desde: ini, hasta: a });
+      const fin = Math.min(b, t.hasta);
+      poner({ desde: Math.max(a, ini), hasta: fin, estado: 'sin_conexion', motivo: 'La máquina no respondía al servidor (desenchufada o sin internet)' });
+      ini = fin;
+    }
+    if (t.hasta > ini) poner({ ...t, desde: ini });
+  }
+  return out;
+}
 
 /** Tramos de marcha y parada de una máquina entre desde y hasta (hasta exclusivo; se corta en 'ahora').
- *  eventos: los de esa máquina (pueden incluir anteriores a 'desde', sirven para saber cómo arrancó el período). */
-export function produccion(eventos, desde, hasta, ahora = Date.now()) {
+ *  eventos: los de esa máquina (pueden incluir anteriores a 'desde', sirven para saber cómo arrancó el período).
+ *  extra.estados: cambios de estado (vending_estados) · extra.cortes: tramos sin conexión de la placa (vending_conexion). */
+export function produccion(eventos, desde, hasta, ahora = Date.now(), extra = {}) {
   const fin = Math.min(hasta, ahora);
-  const tot = { marcha: 0, lleno: 0, falla: 0, sin_dato: 0 };
+  const tot = totVacio();
   if (fin <= desde) return { tramos: [], tot, ciclos: [], reposiciones: [], llenadoMedioMs: null, reposicionMediaMs: null, pctMarcha: null, actual: null };
-  const cambios = eventos.map(e => ({ ms: e.ms, estado: estadoProduccionDeEvento(e.codigo), txt: e.txt }))
+  const cambios = [...eventos.map(e => ({ ms: e.ms, estado: estadoProduccionDeEvento(e.codigo), txt: e.txt })),
+    ...(extra.estados || []).map(e => ({ ms: e.ms, estado: estadoProduccionDeEstado(e), txt: txtEstado(e) }))]
     .filter(c => c.estado && c.ms != null).sort((a, b) => a.ms - b.ms);
   let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde;
   for (const c of cambios) { if (c.ms > desde) break; estado = c.estado; motivo = c.txt; }
-  const tramos = [];
-  const cerrar = h => { if (h > ini) { tramos.push({ desde: ini, hasta: h, estado, motivo }); tot[estado] += h - ini; } };
+  let tramos = [];
+  const cerrar = h => { if (h > ini) tramos.push({ desde: ini, hasta: h, estado, motivo }); };
   for (const c of cambios) {
     if (c.ms <= desde) continue;
     if (c.ms >= fin) break;
-    if (c.estado === estado && estado === 'marcha') continue;     // otro "fabricando" sin parada en el medio: sigue igual
+    // el mismo estado otra vez (otro "fabricando", o el aviso y el estado juntos): sigue igual. Las fallas sí se parten (cambia el motivo).
+    if (c.estado === estado && estado !== 'falla') continue;
     cerrar(c.ms);
     estado = c.estado; motivo = c.txt; ini = c.ms;
   }
   cerrar(fin);
+  tramos = conCortes(tramos, extra.cortes, ahora);
+  for (const t of tramos) tot[t.estado] += t.hasta - t.desde;
   const ll = llenados(eventos, desde, fin);
   const prom = l => l.length ? l.reduce((s, c) => s + c.dur, 0) / l.length : null;
-  const conDato = tot.marcha + tot.lleno + tot.falla;
+  const conDato = tot.marcha + tot.lleno + tot.falla + tot.parada;
   return { tramos, tot, ciclos: ll.completos, reposiciones: ll.reposiciones, llenadoMedioMs: prom(ll.completos), reposicionMediaMs: prom(ll.reposiciones),
     pctMarcha: conDato ? tot.marcha / conDato : null, actual: tramos.length ? tramos[tramos.length - 1].estado : estado };
 }
@@ -147,21 +180,22 @@ export function llenados(eventos, desde, hasta) {
 //  - 2 o más tramos con distinta proporción de marcha: se calculan los dos consumos.
 //  - 1 solo tramo: hace falta el de stand by (cargado a mano); con él se despeja el de marcha.
 //  - Los valores cargados a mano en costos.kw_marcha / kw_standby mandan sobre el cálculo.
-export function tramosMedidor(lecturas, eventos) {
+export function tramosMedidor(lecturas, eventos, extra = {}) {
   const ls = (lecturas || []).filter(l => l && l.ms != null && Number.isFinite(Number(l.kwh))).map(l => ({ ...l, kwh: Number(l.kwh) })).sort((a, b) => a.ms - b.ms);
   const out = [];
   for (let i = 1; i < ls.length; i++) {
-    const a = ls[i - 1], b = ls[i], p = produccion(eventos, a.ms, b.ms, b.ms);
+    const a = ls[i - 1], b = ls[i], p = produccion(eventos, a.ms, b.ms, b.ms, extra);
     const h = x => x / 3600000, dur = b.ms - a.ms;
-    const t = { desde: a.ms, hasta: b.ms, kwh: b.kwh - a.kwh, hMarcha: h(p.tot.marcha), hParada: h(p.tot.lleno + p.tot.falla), hSinDato: h(p.tot.sin_dato), horas: h(dur) };
-    t.valido = t.kwh >= 0 && dur > 0 && p.tot.sin_dato <= dur * 0.05;
+    // sin conexión: no se sabe si consumió (desenchufada o sin internet), cuenta como falta de datos
+    const t = { desde: a.ms, hasta: b.ms, kwh: b.kwh - a.kwh, hMarcha: h(p.tot.marcha), hParada: h(p.tot.lleno + p.tot.falla + p.tot.parada), hSinDato: h(p.tot.sin_dato + p.tot.sin_conexion), horas: h(dur) };
+    t.valido = t.kwh >= 0 && dur > 0 && p.tot.sin_dato + p.tot.sin_conexion <= dur * 0.05;
     t.motivo = t.kwh < 0 ? 'La lectura es menor que la anterior' : !t.valido ? 'Faltan eventos de la máquina en ese tramo' : '';
     out.push(t);
   }
   return out;
 }
-export function modeloConsumo(costos, eventos) {
-  const c = costos || {}, tramos = tramosMedidor(c.lecturas, eventos), ok = tramos.filter(t => t.valido);
+export function modeloConsumo(costos, eventos, extra = {}) {
+  const c = costos || {}, tramos = tramosMedidor(c.lecturas, eventos, extra), ok = tramos.filter(t => t.valido);
   const man = k => (c[k] == null || c[k] === '' || !Number.isFinite(Number(c[k])) ? null : Number(c[k]));
   let kwM = null, kwS = null, metodo = 'sin_datos', aviso = '';
   const sMM = ok.reduce((s, t) => s + t.hMarcha ** 2, 0), sSS = ok.reduce((s, t) => s + t.hParada ** 2, 0), sMS = ok.reduce((s, t) => s + t.hMarcha * t.hParada, 0);
@@ -181,9 +215,9 @@ export function modeloConsumo(costos, eventos) {
   return { kwMarcha: man('kw_marcha') ?? kwM, kwStandby: man('kw_standby') ?? kwS, kwMarchaCalc: kwM, kwStandbyCalc: kwS, metodo, aviso, tramos, validos: ok.length, fuente };
 }
 /** Costos y ganancia de una máquina en un período. ventas: las ya consolidadas de esa máquina. */
-export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now()) {
-  const c = m.costos || {}, mod = modeloConsumo(c, eventos), p = produccion(eventos, desde, hasta, ahora);
-  const h = x => x / 3600000, hM = h(p.tot.marcha), hS = h(p.tot.lleno + p.tot.falla), hSin = h(p.tot.sin_dato);
+export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now(), extra = {}) {
+  const c = m.costos || {}, mod = modeloConsumo(c, eventos, extra), p = produccion(eventos, desde, hasta, ahora, extra);
+  const h = x => x / 3600000, hM = h(p.tot.marcha), hS = h(p.tot.lleno + p.tot.falla + p.tot.parada), hSin = h(p.tot.sin_dato + p.tot.sin_conexion);
   const precio = Number(c.precio_kwh) || null, bolsaPrecio = c.costo_bolsa === '' || c.costo_bolsa == null ? null : Number(c.costo_bolsa);
   const kwh = mod.kwMarcha != null ? mod.kwMarcha * hM + (mod.kwStandby ?? 0) * hS : null;
   const vs = ventas.filter(v => esComercial(v) && enRango(v.fecha_ms, desde, hasta));
@@ -254,34 +288,54 @@ const H = 3600000;
 /** Simula el stock del depósito. eventos y ventas: los de esa máquina (cuantos más hacia atrás, mejor).
  *  estado: { ms, lleno, vacio } leído de la máquina (opcional). Devuelve la serie de puntos dentro de [desde, min(hasta, ahora)],
  *  el stock actual, las correcciones en cada aviso (cuánto se equivocó el modelo) y el balance desde el último aviso. */
-export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.now(), estado = null, temp = null) {
+// Reglas (pedido de Cristian, 04/12/2026):
+//  - Solo fabrica cuando el estado dice «Fabricando hielo» y la máquina está conectada (desenchufada no se cuenta).
+//  - Mientras la máquina dice «Falta hielo», el depósito está en 0 (aunque ya esté fabricando): recién cuando se apaga el aviso empieza a sumar.
+//  - Cuando dice «Depósito de hielo lleno», está al 100 %; desde ahí, con la máquina parada, corre el derretimiento por temperatura.
+// extra.estados: cambios de estado guardados por el servidor (vending_estados) · extra.cortes: tramos sin conexión de la placa.
+export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.now(), estado = null, temp = null, extra = {}) {
   const C = params.capacidad_kg, P = params.produccion_kg_h, conTemp = usaTemperatura(params, temp);
   const anclas = eventos.filter(e => e.ms != null && e.ms <= ahora && ['051', '061'].includes(String(e.codigo ?? '').trim()))
     .map(e => ({ ms: e.ms, kg: String(e.codigo).trim() === '051' ? C : 0, tipo: String(e.codigo).trim() === '051' ? 'lleno' : 'vacio', origen: 'evento' }));
-  if (estado && estado.ms != null && estado.ms <= ahora && (estado.lleno || estado.vacio))
-    anclas.push({ ms: estado.ms, kg: estado.lleno ? C : 0, tipo: estado.lleno ? 'lleno' : 'vacio', origen: 'estado' });
+  // cambios de «falta hielo» y «lleno» del estado: el historial guardado más el estado leído ahora (vale desde estado.ms, cuando cambió)
+  const hist = (extra.estados || []).filter(e => e.ms != null && e.ms <= ahora).map(e => ({ ms: e.ms, falta: !!e.falta_hielo, lleno: !!e.lleno }));
+  if (estado && estado.ms != null && estado.ms <= ahora && (estado.lleno != null || estado.vacio != null))
+    hist.push({ ms: estado.ms, falta: !!estado.vacio, lleno: !!estado.lleno, actual: true });
+  hist.sort((a, b) => a.ms - b.ms);
+  let previo = null;
+  for (const e of hist) {
+    if (e.falta && !(previo && previo.falta)) anclas.push({ ms: e.ms, kg: 0, tipo: 'vacio', origen: 'estado' });
+    else if (e.lleno && !(previo && previo.lleno)) anclas.push({ ms: e.ms, kg: C, tipo: 'lleno', origen: 'estado' });
+    previo = e;
+  }
   anclas.sort((a, b) => a.ms - b.ms);
   const fin = Math.min(hasta, ahora);
   const vacio = { params, sinAncla: true, serie: [], correcciones: [], actual: null, ancla: null, balance: null };
   if (!anclas.length) return vacio;
   const previas = anclas.filter(a => a.ms <= desde);
   const ini = previas.length ? previas[previas.length - 1] : anclas[0];
-  const prod = produccion(eventos, ini.ms, ahora + 1, ahora + 1);
-  // puntos donde cambia algo, en orden: cambio de marcha/parada, venta, aviso
+  const prod = produccion(eventos, ini.ms, ahora + 1, ahora + 1, { estados: extra.estados, cortes: extra.cortes });
+  // puntos donde cambia algo, en orden: cambio de marcha/parada, venta, aviso, falta hielo
   const pts = [];
   for (const t of prod.tramos) pts.push({ ms: t.desde, tipo: 'tramo', estado: t.estado });
   for (const v of ventas) if (esKgMaquina(v) && v.fecha_ms > ini.ms && v.fecha_ms <= ahora) pts.push({ ms: v.fecha_ms, tipo: 'venta', kg: v.kg });
   for (const a of anclas) if (a.ms > ini.ms) pts.push({ ...a, tipo: 'ancla', ancla: a.tipo });
+  for (const e of hist) if (e.ms > ini.ms) pts.push({ ms: e.ms, tipo: 'falta', on: e.falta });
   if (conTemp) for (let x = Math.floor(ini.ms / H) * H + H; x < ahora; x += H) pts.push({ ms: x, tipo: 'hora' });   // la temperatura cambia cada hora
   pts.push({ ms: ahora, tipo: 'fin' });
-  pts.sort((a, b) => a.ms - b.ms || (a.tipo === 'tramo' ? -1 : b.tipo === 'tramo' ? 1 : 0));
+  const orden = { tramo: 0, falta: 1 };
+  pts.sort((a, b) => a.ms - b.ms || (orden[a.tipo] ?? 2) - (orden[b.tipo] ?? 2));
   // s = stock mostrado (entre 0 y la capacidad) · libre = el mismo balance sin topes: con él se mide el error en cada aviso
   // (si no, al tocar el tope el modelo parecería acertar siempre)
   let t = ini.ms, s = ini.kg, libre = ini.kg, est = 'sin_dato', ancla = ini;
+  let falta = (() => { let f = false; for (const e of hist) { if (e.ms > ini.ms) break; f = e.falta; } return f; })();
   let bal = { producido: 0, derretido: 0, vendido: 0, horasMarcha: 0, ventas: 0 };
   const serie = [{ ms: t, kg: s }], correcciones = [];
   const avanzar = hasta2 => {
     if (hasta2 <= t) return;
+    // mientras la máquina dice «Falta hielo» el depósito está en 0: no suma lo fabricado ni resta derretimiento.
+    // «Depósito lleno» es el 100 % en el momento del aviso (ancla); después, parada, corre el derretimiento por temperatura.
+    if (falta) { s = libre = 0; t = hasta2; serie.push({ ms: t, kg: s }); return; }
     const M = derretimientoEn(params, temp, t);                    // constante en el tramo: los tramos no cruzan el cambio de hora
     const r = (est === 'marcha' ? P : 0) - M, dt = (hasta2 - t) / H;
     const prodKg = est === 'marcha' ? P * dt : 0;
@@ -296,6 +350,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   for (const p of pts) {
     avanzar(p.ms);
     if (p.tipo === 'tramo') est = p.estado;
+    else if (p.tipo === 'falta') { falta = p.on; if (falta) { s = libre = 0; serie.push({ ms: p.ms, kg: 0 }); } }
     else if (p.tipo === 'venta') { s = Math.max(0, s - p.kg); libre -= p.kg; bal.vendido += p.kg; bal.ventas++; serie.push({ ms: p.ms, kg: s }); }
     else if (p.tipo === 'ancla') {
       if (!(p.origen === 'estado' && Math.abs(libre - p.kg) < 1e-9)) correcciones.push({ ms: p.ms, tipo: p.ancla, origen: p.origen, modelado: libre, mostrado: s, real: p.kg, error: libre - p.kg, horas: (p.ms - ancla.ms) / H });
@@ -310,7 +365,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   if (fin < ahora && enPeriodo.length) enPeriodo.push({ ms: fin, kg: stockEn(serie, fin) });
   return { params, sinAncla: false, serie: enPeriodo, serieCompleta: serie, tramos: prod.tramos,
     correcciones: correcciones.filter(c => c.ms >= desde && c.ms <= fin),
-    actual: { kg: s, pct: C ? s / C : null, margen, ms: ahora, estado: est, derretimiento_kg_h: derretimientoEn(params, temp, ahora) },
+    actual: { kg: s, pct: C ? s / C : null, margen: falta ? 0 : margen, ms: ahora, estado: est, falta, derretimiento_kg_h: derretimientoEn(params, temp, ahora) },
     ancla, balance: bal, conTemp };
 }
 /** Stock en un momento, interpolando la serie (null si es antes del primer punto). */
@@ -323,8 +378,11 @@ export function stockEn(serie, ms) {
   return a.kg + (b.kg - a.kg) * (ms - a.ms) / (b.ms - a.ms);
 }
 /** Producción por hora según los llenados desde vacío: (capacidad + vendido + derretido durante el llenado) ÷ horas fabricando. */
-export function produccionSegunDatos(params, eventos, ventas, ahora = Date.now(), temp = null) {
-  const ll = llenados(eventos, -Infinity, ahora + 1).completos.filter(c => c.marcha > 30 * 60000);
+export function produccionSegunDatos(params, eventos, ventas, ahora = Date.now(), temp = null, extra = {}) {
+  // horas fabricando de cada llenado: sin las pausas por falla ni el tiempo sin conexión (desenchufada)
+  const ll = llenados(eventos, -Infinity, ahora + 1).completos
+    .map(c => ({ ...c, marcha: Math.min(c.marcha, produccion(eventos, c.desde, c.hasta, c.hasta, extra).tot.marcha) }))
+    .filter(c => c.marcha > 30 * 60000);
   if (!ll.length) return null;
   const xs = ll.map(c => {
     const vend = ventas.filter(v => esKgMaquina(v) && v.fecha_ms >= c.desde && v.fecha_ms <= c.hasta).reduce((s, v) => s + v.kg, 0);
@@ -344,7 +402,7 @@ export function ritmoHielo(ventas, ahora = Date.now(), dias = 7) {
 export function produccionPorDia(tramos, desde, hasta) {
   const dias = [];
   for (let d = inicioDia(desde); d < hasta; d += DIA) {
-    const partes = [], tot = { marcha: 0, lleno: 0, falla: 0, sin_dato: 0 };
+    const partes = [], tot = totVacio();
     for (const t of tramos) {
       const a = Math.max(t.desde, d), b = Math.min(t.hasta, d + DIA);
       if (b > a) { partes.push({ ...t, desde: a, hasta: b, ini: (a - d) / DIA, ancho: (b - a) / DIA }); tot[t.estado] += b - a; }

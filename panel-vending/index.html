@@ -215,6 +215,11 @@ details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { 
 .prod-barra s { position: absolute; top: 0; bottom: 0; text-decoration: none; }
 .prod-barra s.marcha, .prod-ley i.marcha { background: var(--pr-marcha); } .prod-barra s.lleno, .prod-ley i.lleno { background: var(--pr-lleno); }
 .prod-barra s.falla, .prod-ley i.falla { background: var(--pr-falla); } .prod-barra s.sin_dato, .prod-ley i.sin_dato { background: var(--pr-sin); border: 1px solid var(--borde); }
+/* parada sin fabricar: gris · sin conexión: rayado gris (no se cuenta) */
+.prod-barra s.parada, .prod-ley i.parada { background: #9aa3b2; }
+.prod-barra s.sin_conexion, .prod-ley i.sin_conexion { background: repeating-linear-gradient(135deg, #6b7280 0 3px, transparent 3px 6px); border: 1px solid #6b7280; }
+.prod-kpi.parada { border-left-color: #9aa3b2; } .prod-kpi.sin_conexion { border-left-color: #6b7280; border-left-style: dashed; }
+.svg .bnd.sin_conexion { fill: #6b7280; opacity: .16; }
 .prod-barra .ahora { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--tinta); }
 .prod-escala { display: grid; grid-template-columns: 74px 1fr 76px; gap: 8px; font-size: .7rem; color: var(--muted); }
 .prod-escala div { position: relative; height: 14px; } .prod-escala div span { position: absolute; transform: translateX(-50%); white-space: nowrap; }

@@ -221,11 +221,11 @@ test('stock de hielo: balance con los eventos reales del 01/12 y valores por def
   assert.equal(c1.tipo, 'lleno'); assert.ok(Math.abs(c1.modelado - 60.425) < 1e-6, String(c1.modelado));
   // lleno 16:39 → 20:57 (−17,2 kg) − 5 kg vendidos (los kilos de catálogo no cuentan) + 21 min en marcha (+5,1625) = 82,9625
   assert.ok(Math.abs(st.correcciones[1].modelado - 82.9625) < 1e-6, String(st.correcciones[1].modelado));
-  // ahora: lleno a las 21:18 y 1 h parada → 96 kg
+  // ahora: lleno a las 21:18 y 1 h parada → 96 kg (después del aviso de lleno, parada, corre el derretimiento)
   assert.ok(Math.abs(st.actual.kg - 96) < 1e-6); assert.equal(st.ancla.tipo, 'lleno'); assert.equal(st.actual.estado, 'lleno');
   assert.ok(Math.abs(C.stockEn(st.serie, AR('2026-12-01T21:48:00')) - 98) < 1e-6);
   assert.equal(st.serie[0].ms, AR('2026-12-01T11:34:00'));          // antes del primer aviso no hay estimación
-  // el estado de la máquina también corrige: «falta hielo» leído a las 22:00 → 0 y después baja con el derretimiento hasta 0
+  // el estado de la máquina también corrige: «falta hielo» leído a las 22:00 → 0 mientras siga prendido
   const st2 = C.stockHielo(par, evs, [], desde, hasta, ahora, { ms: AR('2026-12-01T22:00:00'), vacio: true });
   assert.equal(st2.actual.kg, 0); assert.equal(st2.ancla.origen, 'estado');
   // producción según el llenado desde vacío: (100 kg + 4 kg/h × 5,05 h) ÷ 4,3 h en marcha
@@ -333,4 +333,33 @@ test('torta de costos: una sola porción, porciones en cero y vacía', async () 
   assert.equal((tres.match(/<path /g) || []).length, 3);
   assert.ok(tres.includes('C · <b>50 %'));
   assert.ok(torta([{ nombre: 'A', valor: 0, txt: '', clase: 's1' }]).includes('vacio'));
+});
+test('stock (04/12): fabrica solo conectada, falta hielo = 0 mientras dure, lleno = 100 %', () => {
+  const H = 3600000, t = AR('2026-12-04T06:00:00'), M = 'HIELO-X';
+  const par = { capacidad_kg: 100, produccion_kg_h: 10, derretimiento_kg_h: 0, derretimiento_kg_h_c: null, ubicacion: null };
+  const ev = (ms, codigo) => ({ maquina_id: M, ms, codigo });
+  const es = (ms, o) => ({ maquina_id: M, ms, encendida: true, venta_detenida: false, fabricando: false, lleno: false, falta_hielo: false, ...o });
+  // desenchufada: con el último evento «fabricando», sin el corte contaba 4 h de marcha
+  const eventos = [ev(t, '061'), ev(t + 60000, '041')];
+  const cortes = [{ maquina_id: M, sistema: 'maquina', desde_ms: t + H, hasta_ms: t + 3 * H }];
+  const p = C.produccion(eventos, t, t + 4 * H, t + 4 * H, { cortes });
+  assert.equal(Math.round(p.tot.marcha / 60000), 4 * 60 - 1 - 120);
+  assert.equal(p.tot.sin_conexion, 2 * H);
+  assert.equal(C.produccion(eventos, t, t + 4 * H, t + 4 * H).tot.sin_conexion, 0);
+  // falta hielo prendido 2 h aunque fabrica: queda en 0; después suma 10 kg/h; lleno = 100 aunque el modelo no llegue
+  const estados = [es(t, { falta_hielo: true, fabricando: true }), es(t + 2 * H, { fabricando: true }), es(t + 4 * H, { lleno: true }), es(t + 5 * H, { fabricando: true })];
+  const st = C.stockHielo(par, eventos, [], t, t + 6 * H, t + 6 * H, null, null, { estados });
+  const en = h => Math.round(C.stockEn(st.serieCompleta, t + h * H));
+  assert.equal(en(1), 0); assert.equal(en(2), 0); assert.equal(en(3), 10); assert.equal(en(4), 100); assert.equal(en(4.5), 100); assert.equal(en(5.5), 100);
+  // aviso de lleno = 100 y, parada, se derrite (2 kg/h): a la hora 98
+  const stD = C.stockHielo({ ...par, derretimiento_kg_h: 2 }, eventos, [], t, t + 5 * H, t + 5 * H, null, null, { estados: estados.slice(0, 3) });
+  assert.equal(Math.round(C.stockEn(stD.serieCompleta, t + 4 * H)), 100); assert.equal(Math.round(stD.actual.kg), 98);
+  // con el corte de conexión en el medio no suma mientras no responde
+  const st2 = C.stockHielo(par, eventos, [], t, t + 4 * H, t + 4 * H, null, null, { estados: estados.slice(0, 2), cortes: [{ desde_ms: t + 2.5 * H, hasta_ms: t + 3.5 * H }] });
+  assert.equal(Math.round(st2.actual.kg), 10);
+  // el estado leído ahora: falta hielo prendido = 0 (antes se ignoraba)
+  const st3 = C.stockHielo(par, [ev(t, '051')], [], t, t + 3 * H, t + 3 * H, { ms: t + H, lleno: false, vacio: true });
+  assert.equal(st3.actual.kg, 0); assert.equal(st3.actual.falta, true);
+  assert.equal(C.estadoProduccionDeEstado(es(0, { encendida: false, fabricando: true })), 'falla');
+  assert.equal(C.estadoProduccionDeEstado(es(0, {})), 'parada');
 });
