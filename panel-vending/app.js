@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.5';
+export const VERSION_PANEL = '3.6';
 export const FECHA_PANEL = '04/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
@@ -329,7 +329,7 @@ const nombreMaq = id => S.maquinas[id]?.nombre || id;
 // Producción y stock de una máquina de hielo: cambios de estado guardados y cortes de conexión de la placa
 // (desenchufada o sin internet no se cuenta como fabricando).
 function extraHielo(m) {
-  return { estados: [...S.estados.values()].filter(e => e.maquina_id === m.id),
+  return { estados: [...S.estados.values()].filter(e => e.maquina_id === m.id && !C.esReconexion(e)),
     cortes: [...S.tramos.values()].filter(t => t.maquina_id === m.id && C.tramoDeMaquina(m, t)) };
 }
 function tramosDe(id) { const m = S.maquinas[id] || { id }; return [...S.tramos.values()].filter(t => t.maquina_id === id && (C.esHieloPropia(m) || t.sistema !== 'maquina')); }
@@ -663,6 +663,22 @@ function dispGlobal(maqs, a, b) {
 }
 
 // ---------- ESTADO (máquinas de hielo) ----------
+// Reconexiones de la placa: cada vez que vuelve a conectarse a la nube de Pukui avisa "online". Muchas seguidas = internet inestable.
+const TIPO_RECONEXION = { larga: ['Corte largo', 'h-falla', 'El panel la marcó sin conexión'], corta: ['Corte corto', 'h-aviso', 'Se reconectó sola antes de que el panel la marque sin conexión'], primera: ['Primera registrada', 'h-sin', 'No hay mensajes anteriores para comparar'] };
+function tarjetaReconexiones(m, titulo) {
+  const umbral = (m.hielo?.conexion?.umbral_s || 300) * 1000;
+  const r = C.resumenReconexiones([...S.estados.values()], m.id, ahora(), umbral);
+  const cab = `<div class="ritmo" style="margin-bottom:10px"><div><span class="ritmo-n">${r.n24}</span><span class="muted">Últimas 24 h</span></div>
+    <div><span class="ritmo-n">${r.n7}</span><span class="muted">Últimos 7 días</span></div>
+    <div><span class="ritmo-n">${r.largas7}</span><span class="muted">Cortes largos en 7 días</span></div></div>`;
+  const tabla = r.lista.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo volvió</th><th class="num">Sin mensajes antes</th><th>Qué fue</th></tr></thead><tbody>${r.lista.slice(0, 15).map(e => {
+    const [txt, color, det] = TIPO_RECONEXION[e.tipo];
+    return `<tr><td>${C.fechaHoraTxt(e.ms, true)}</td><td class="num">${e.sin_respuesta_ms == null ? '—' : esc(C.duracionTxt(e.sin_respuesta_ms))}</td><td><span class="chip ${color}">${txt}</span> <span class="muted">${det}</span></td></tr>`;
+  }).join('')}</tbody></table></div>` : '<div class="vacio">Sin reconexiones registradas en el período cargado</div>';
+  return tarjeta('Reconexiones de la placa' + titulo, cab + tabla, { ancha: true,
+    ayuda: 'Cada vez que la placa se vuelve a conectar a internet avisa al servidor. «Sin mensajes antes» es cuánto estuvo callada. ' +
+      'Muchas reconexiones seguidas indican internet inestable (señal de WiFi o 4G débil, router que se reinicia o corte de luz). Se muestran las últimas 15.' });
+}
 function vEstado() {
   const r = periodoActual();
   const maqs = maquinasVisibles().filter(C.esHielo);
@@ -714,6 +730,7 @@ function vEstado() {
     } else aj = '<div class="vacio">Todavía no se leyeron los ajustes de la máquina</div>';
     h += tarjeta('Ajustes de funcionamiento' + titulo, aj, { ayuda: 'Lo mismo que muestra la app de la máquina en «Function Settings».' });
     if (tablaCmds) h += tarjeta('Últimos comandos' + titulo, tablaCmds, { ancha: true, ayuda: 'Las últimas 8 órdenes enviadas a la máquina, con quién las mandó y qué contestó.' });
+    h += tarjetaReconexiones(m, titulo);
   }
   h += `<p class="muted" style="grid-column:1/-1">El historial de la máquina y los tiempos de marcha y parada están en la pestaña <button class="btn-link" data-tab="eventos">Eventos</button>.</p>`;
   return h + '</div>';

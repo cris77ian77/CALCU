@@ -363,3 +363,16 @@ test('stock (04/12): fabrica solo conectada, falta hielo = 0 mientras dure, llen
   assert.equal(C.estadoProduccionDeEstado(es(0, { encendida: false, fabricando: true })), 'falla');
   assert.equal(C.estadoProduccionDeEstado(es(0, {})), 'parada');
 });
+
+test('reconexiones (04/12): cuenta 24 h y 7 días, corta / larga según el umbral, y no tocan producción ni stock', () => {
+  const H = 3600000, ahora = 20 * C.DIA;
+  const rec = (h, min) => ({ maquina_id: 'M', ms: ahora - h * H, origen: 'reconexion', sin_respuesta_ms: min == null ? null : min * 60000 });
+  const est = [rec(1, 1), rec(5, 30), rec(30, 2), rec(200, null), { ...rec(2, 1), maquina_id: 'OTRA' },
+    { maquina_id: 'M', ms: ahora - 10 * H, origen: 'estado', encendida: true, fabricando: true, lleno: false, falta_hielo: false }];
+  const r = C.resumenReconexiones(est, 'M', ahora);
+  assert.equal(r.lista.length, 4); assert.equal(r.n24, 2); assert.equal(r.n7, 3); assert.equal(r.largas7, 1);
+  assert.deepEqual(r.lista.map(e => e.tipo), ['corta', 'larga', 'corta', 'primera']);
+  const p1 = C.produccion([], ahora - 12 * H, ahora, ahora, { estados: est.filter(e => e.maquina_id === 'M') });
+  const p2 = C.produccion([], ahora - 12 * H, ahora, ahora, { estados: est.filter(e => e.maquina_id === 'M' && e.origen === 'estado') });
+  assert.deepEqual(p1.tot, p2.tot);
+});

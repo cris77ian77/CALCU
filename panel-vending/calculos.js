@@ -122,7 +122,7 @@ export function produccion(eventos, desde, hasta, ahora = Date.now(), extra = {}
   const tot = totVacio();
   if (fin <= desde) return { tramos: [], tot, ciclos: [], reposiciones: [], llenadoMedioMs: null, reposicionMediaMs: null, pctMarcha: null, actual: null };
   const cambios = [...eventos.map(e => ({ ms: e.ms, estado: estadoProduccionDeEvento(e.codigo), txt: e.txt })),
-    ...(extra.estados || []).map(e => ({ ms: e.ms, estado: estadoProduccionDeEstado(e), txt: txtEstado(e) }))]
+    ...(extra.estados || []).filter(e => !esReconexion(e)).map(e => ({ ms: e.ms, estado: estadoProduccionDeEstado(e), txt: txtEstado(e) }))]
     .filter(c => c.estado && c.ms != null).sort((a, b) => a.ms - b.ms);
   let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde;
   for (const c of cambios) { if (c.ms > desde) break; estado = c.estado; motivo = c.txt; }
@@ -298,7 +298,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   const anclas = eventos.filter(e => e.ms != null && e.ms <= ahora && ['051', '061'].includes(String(e.codigo ?? '').trim()))
     .map(e => ({ ms: e.ms, kg: String(e.codigo).trim() === '051' ? C : 0, tipo: String(e.codigo).trim() === '051' ? 'lleno' : 'vacio', origen: 'evento' }));
   // cambios de «falta hielo» y «lleno» del estado: el historial guardado más el estado leído ahora (vale desde estado.ms, cuando cambió)
-  const hist = (extra.estados || []).filter(e => e.ms != null && e.ms <= ahora).map(e => ({ ms: e.ms, falta: !!e.falta_hielo, lleno: !!e.lleno }));
+  const hist = (extra.estados || []).filter(e => !esReconexion(e) && e.ms != null && e.ms <= ahora).map(e => ({ ms: e.ms, falta: !!e.falta_hielo, lleno: !!e.lleno }));
   if (estado && estado.ms != null && estado.ms <= ahora && (estado.lleno != null || estado.vacio != null))
     hist.push({ ms: estado.ms, falta: !!estado.vacio, lleno: !!estado.lleno, actual: true });
   hist.sort((a, b) => a.ms - b.ms);
@@ -574,6 +574,18 @@ export function duracionTxt(ms) {
   const h = Math.floor(m / 60), mm = m % 60;
   if (h < 48) return h + ' h' + (mm ? ' ' + mm + ' min' : '');
   return Math.floor(h / 24) + ' días ' + (h % 24) + ' h';
+}
+
+// ---------- reconexiones de la placa (aviso "online" a la nube de Pukui, guardado en vending_estados) ----------
+export const esReconexion = e => !!e && e.origen === 'reconexion';
+/** Reconexiones de una máquina, la más nueva primero, con cuántas hubo en 24 h y en 7 días.
+ *  umbralMs: a partir de cuánto tiempo sin mensajes el panel marca "sin conexión" (corte largo). */
+export function resumenReconexiones(estados, maquina_id, ahora, umbralMs = 5 * 60000) {
+  const lista = (estados || []).filter(e => esReconexion(e) && e.maquina_id === maquina_id && e.ms != null && e.ms <= ahora)
+    .sort((a, b) => b.ms - a.ms)
+    .map(e => ({ ...e, tipo: e.sin_respuesta_ms == null ? 'primera' : e.sin_respuesta_ms >= umbralMs ? 'larga' : 'corta' }));
+  const en = d => lista.filter(e => e.ms > ahora - d).length;
+  return { lista, n24: en(DIA), n7: en(7 * DIA), largas7: lista.filter(e => e.ms > ahora - 7 * DIA && e.tipo === 'larga').length };
 }
 
 // ---------- conexión ----------

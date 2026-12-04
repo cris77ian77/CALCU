@@ -144,7 +144,12 @@ export function generarDemo(ahora = Date.now()) {
     return { ms, kwh: Math.round((8000 + (p.tot.marcha * 2.1 + (p.tot.lleno + p.tot.falla) * 0.15) / 3600000 + (i ? (r() - 0.5) * 0.6 : 0)) * 10) / 10, nota: i === 0 ? 'Primera lectura' : '' };
   });
   maquinas['HIELO-DEMO03'].costos = { precio_kwh: 165, costo_bolsa: 48, lecturas };
-  return { maquinas, ventas, devoluciones, tramos, temps, tempHora, cierres, eventos: h.eventos, comandos: h.comandos };
+  // reconexiones de la placa de muestra: [hace cuántas horas, minutos sin mensajes antes]
+  const estados = [[2, 1.5], [9, 0.8], [30, 42], [55, 1.2], [80, 3], [140, 171]].map(([hs, min]) => {
+    const ms = ahora - Math.round(hs * 3600000);
+    return { id: 'HIELO-DEMO03_' + ms + '_reconexion', maquina_id: 'HIELO-DEMO03', ms, origen: 'reconexion', sin_respuesta_ms: Math.round(min * 60000) };
+  });
+  return { maquinas, ventas, devoluciones, tramos, temps, tempHora, cierres, eventos: h.eventos, comandos: h.comandos, estados };
 }
 
 function cobroQR(maq, vid, ms, monto, bolsa) {
