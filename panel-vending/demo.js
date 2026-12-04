@@ -33,6 +33,7 @@ export function generarDemo(ahora = Date.now()) {
         terminal_id: 'NEWLAND_N950__DEMO2', productos: CATALOGO.map(p => ({ ...p, precio: precio(p.id, ahora, cambio) })) } },
     'HIELO-DEMO03': { id: 'HIELO-DEMO03', tipo: 'hielo', mcn: 'DEMO0000000003AB', nombre: 'Hielo 3 (muestra)', modelo: 'Hielo en bolsa · monedas, billetes, tarjeta y QR de Mercado Pago', programa: 'PukuiCloud ICE',
       cliente: 'Cliente de muestra', sede: 'Roldán · estación de servicio', ciudad: 'Roldán', lat: -32.9, lon: -60.91, instalada_ms: hoy - 40 * DIA,
+      cobro: { sistema: 'QR fire-000', equipo: 'fire-000', ultima_actividad_ms: ahora - 47 * 60000, ultima_actividad_que: 'confirmo_pulsos' },
       stock: { capacidad_kg: 100, produccion_kg_dia: 640, derretimiento_kg_h: 4, derretimiento_kg_h_c: 0.15, ciudad: 'Rosario (muestra)', lat: -32.95, lon: -60.66 },
       tec: { equipo: 'DEMO0000000003AB', ultimo_contacto_ms: ahora - 40000, en_linea: true, umbral_s: 300, servidor_visto_ms: ahora - 60000, servidor_cada_s: 180 },
       hielo: { estado_valido: true, estado_ms: ahora - 40000, encendida: true, bloqueada: false, bolsas: 37,

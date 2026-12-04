@@ -553,8 +553,11 @@ export function estadoConexionDe(t, ahora) {
 // Máquinas que no informan su conexión (Vending 1): la última vez que hizo algo
 // (alguien pidió un QR en la pantalla, la máquina tomó o confirmó pulsos). No dice si está en línea.
 export const ACTIVIDAD_QUE = { pidio_qr: 'pidieron un QR en la pantalla', tomo_pulsos: 'la máquina tomó los pulsos', confirmo_pulsos: 'la máquina confirmó los pulsos', estado: 'la máquina cambió de estado' };
-export function ultimaActividad(maq, ahora) {
-  const t = maq && maq.tec;
+export function ultimaActividad(maq, ahora) { return ultimaActividadDe(maq && maq.tec, ahora); }
+// Máquina de hielo que además cobra con una pantalla QR de la flota (fire-NNN): el estado de ese QR lo escribe
+// el sincronizador en "cobro" ({ sistema, equipo, ultima_actividad_ms, ultima_actividad_que }), porque "tec" es de la placa.
+export const cobroQrHielo = m => esHieloPropia(m) && m.cobro && m.cobro.equipo ? m.cobro : null;
+export function ultimaActividadDe(t, ahora) {
   if (!t || t.ultimo_contacto_ms != null || !t.ultima_actividad_ms) return null;
   const hace = Math.max(0, ahora - t.ultima_actividad_ms);
   return { ms: t.ultima_actividad_ms, hace, txt: 'Última actividad hace ' + duracionTxt(hace), que: ACTIVIDAD_QUE[t.ultima_actividad_que] || '' };

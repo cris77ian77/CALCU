@@ -293,6 +293,13 @@ test('dos sistemas: cobro (ESP32 o Point) y máquina (placa PukuiCloud) por sepa
   assert.equal(C.tramoDeMaquina(v2, { sistema: 'maquina' }), true);
   assert.equal(C.tramoDeMaquina(v2, {}), false);
   assert.equal(C.tramoDeMaquina(h, {}), true);
+  // la HIELO- con pantalla QR de la flota: el cobro va en "cobro", aparte de la placa
+  assert.equal(C.cobroQrHielo(h), null);
+  const hq = { ...h, cobro: { sistema: 'QR fire-002', equipo: 'fire-002', ultima_actividad_ms: ahora - 3600000, ultima_actividad_que: 'confirmo_pulsos' } };
+  assert.equal(C.cobroQrHielo(hq).equipo, 'fire-002');
+  assert.equal(C.ultimaActividadDe(C.cobroQrHielo(hq), ahora).txt, 'Última actividad hace 1 h');
+  assert.equal(C.tieneCobroAparte(hq), false);                                         // sigue sin leer "tec" como cobro
+  assert.equal(C.cobroQrHielo({ id: 'VENDING-1', cobro: { equipo: 'x' } }), null);
 });
 
 test('notificaciones: avisos según la máquina y WhatsApp en formato internacional', () => {

@@ -4,8 +4,8 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.3';
-export const FECHA_PANEL = '03/12/2026';
+export const VERSION_PANEL = '3.4';
+export const FECHA_PANEL = '04/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
 const $ = s => document.querySelector(s);
@@ -399,15 +399,19 @@ function chipPago(v) { const p = C.pagoSimple(v); return `<span class="chip pg-$
 function chipConexion(m) {
   const c = C.estadoConexion(m, ahora());
   const act = c.clave === 'sin_datos' ? C.ultimaActividad(m, ahora()) : null;
-  if (act) return `<span class="chip c-sin_datos" title="Este sistema no informa su conexión. Última vez que ${esc(act.que)}: ${esc(C.fechaHoraTxt(act.ms, true))}">– ${esc(act.txt)}</span>`;
+  if (act) return chipActividad(act);
   return chipEstadoCx(c);
 }
+const chipActividad = act => act ? `<span class="chip c-sin_datos" title="Este sistema no informa su conexión. Última vez que ${esc(act.que)}: ${esc(C.fechaHoraTxt(act.ms, true))}">– ${esc(act.txt)}</span>`
+  : '<span class="chip c-sin_datos">– Sin actividad registrada</span>';
 const chipEstadoCx = c => `<span class="chip c-${c.clave}">${c.clave === 'en_linea' ? '●' : c.clave === 'fuera' ? '○' : '–'} ${esc(c.txt)}</span>`;
 // Una línea por sistema, con su nombre, para que se vea qué está conectado y qué no:
 //  Cobro (QR del ESP32 / Point Smart) y Máquina (placa PukuiCloud: conexión y estado).
 function lineasSistemas(m) {
   let h = '';
   if (C.tieneCobroAparte(m)) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(C.sistemaCobro(m))})</span></span>${chipConexion(m)}</span>`;
+  const qr = C.cobroQrHielo(m);
+  if (qr) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(qr.sistema || 'QR ' + qr.equipo)})</span></span>${chipActividad(C.ultimaActividadDe(qr, ahora()))}</span>`;
   if (C.esHielo(m)) h += `<span class="sis"><span class="sis-n">Máquina <span class="muted">(placa PukuiCloud)</span></span>${chipEstadoCx(C.estadoConexionMaquina(m, ahora()))}${chipHielo(m)}</span>`;
   return h;
 }
@@ -417,7 +421,10 @@ function filaContactoMaquina(m) {
 }
 // fila "Último contacto" o, si la máquina no informa conexión, "Última actividad"
 function filaContacto(m) {
-  if (!C.tieneCobroAparte(m)) return filaContactoMaquina(m);
+  if (!C.tieneCobroAparte(m)) {
+    const qr = C.cobroQrHielo(m), act = qr && C.ultimaActividadDe(qr, ahora());
+    return (qr ? `<dt>Última actividad del cobro (${esc(qr.sistema || 'QR ' + qr.equipo)})</dt><dd>${act ? C.fechaHoraTxt(act.ms, true) + (act.que ? ` <span class="muted">(${esc(act.que)})</span>` : '') : 'Sin actividad registrada'}<br><span class="muted">La pantalla QR no informa su conexión: es la última vez que hizo algo.</span></dd>` : '') + filaContactoMaquina(m);
+  }
   const t = m.tec || {}, act = C.ultimaActividad(m, ahora()), q = C.esHielo(m) ? ' del cobro' : '';
   const fila = act ? `<dt>Última actividad${q}</dt><dd>${C.fechaHoraTxt(act.ms, true)}${act.que ? ` <span class="muted">(${esc(act.que)})</span>` : ''}<br><span class="muted">El sistema de cobro no informa su conexión: es la última vez que hizo algo.</span></dd>`
     : `<dt>Último contacto${q}</dt><dd>${t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd>`;
