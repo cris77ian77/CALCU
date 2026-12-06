@@ -1,0 +1,37 @@
+// Fragmento para pegar en las reglas YA PUBLICADAS de calcula-tu-maquina.
+// El repo no trae el ruleset completo. Este archivo no se puede desplegar solo:
+// no es un ruleset válido y, si se publicara en reemplazo, borraría el acceso
+// de la calculadora y del resto de las colecciones.
+//
+// Paso, cuando se vaya a aplicar (no está aplicado):
+// 1. Firebase Console → Firestore → Reglas, copiar las reglas actuales.
+// 2. Pegar la función vistaSimple() junto a las otras funciones.
+// 3. En cada allow write de estas colecciones, agregar && !vistaSimple()
+//    SIN sacar la condición que ya tienen:
+//      vending_maquinas, vending_accesos, vending_comandos, vending_comandos_qr,
+//      vending_ajustes_sets, vending_cierres, vending_notif
+// 4. Publicar con firebase deploy --only firestore:rules --project calcula-tu-maquina
+//    desde el proyecto que tenga el archivo completo, no este fragmento.
+//
+// Efecto: un acceso con vista == 'simple' no puede escribir configuración,
+// accesos, comandos, cierres ni preferencias de avisos. Tampoco puede
+// reescribir su documento para pasarse a completa. Si el campo no está,
+// vistaSimple() es false y el acceso sigue como hasta hoy.
+
+// function emailAuth() {
+//   return request.auth.token.email.lower();
+// }
+// function vistaSimple() {
+//   return request.auth != null
+//     && request.auth.token.email != null
+//     && exists(/databases/$(database)/documents/vending_accesos/$(emailAuth()))
+//     && get(/databases/$(database)/documents/vending_accesos/$(emailAuth())).data.get('vista', 'completa') == 'simple';
+// }
+//
+// Ejemplo, conservando la condición que ya esté:
+// match /vending_maquinas/{id} {
+//   allow write: if esAdmin() && !vistaSimple();
+// }
+// match /vending_accesos/{email} {
+//   allow write: if esAdmin() && !vistaSimple();
+// }

@@ -107,6 +107,20 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .svg .mk { stroke: var(--sup); stroke-width: 2; cursor: pointer; } .svg .mk.lleno { fill: var(--pr-lleno); } .svg .mk.vacio { fill: var(--pr-falla); }
 .st-medidor { height: 14px; border-radius: 7px; background: var(--vacio-celda); overflow: hidden; margin: 6px 0 2px; }
 .st-medidor span { display: block; height: 100%; background: var(--pr-lleno); border-radius: 7px; }
+.st-medidor.bajo span { background: var(--critico); }
+.periodos-fijos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.periodo-fijo { cursor: default; }
+.periodo-fijo:hover { background: var(--sup); }
+.simple-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.simple-maq { margin-bottom: 0; }
+.simple-maq h2 { font-size: 1.15rem; }
+.simple-cx { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.simple-cx li { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; font-size: .95rem; }
+.simple-cx span { color: var(--muted); }
+.simple-ult, .simple-hielo, .simple-bolsas { margin: 10px 0 0; display: flex; flex-direction: column; gap: 2px; }
+.simple-ult b, .simple-hielo b, .simple-bolsas b { font-size: 1.08rem; font-weight: 700; }
+.simple-avisos { margin: 0 0 12px; }
+.vista-simple .kpi-n { font-size: 1.35rem; }
 .rank { display: flex; flex-direction: column; gap: 4px; }
 .rank-f { display: grid; grid-template-columns: minmax(90px, 38%) 1fr auto; gap: 8px; align-items: center; border: 0; background: none; padding: 5px 4px; border-radius: 6px; cursor: pointer; text-align: left; }
 .rank-f:hover { background: var(--hover); }
@@ -286,7 +300,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 .sel-demo .sel-n { color: var(--tinta2); }
 .sel-acc { margin-top: 18px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: .84rem; }
 .pie-app { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: center; padding: 14px; font-size: .74rem; color: var(--muted); border-top: 1px solid var(--borde); }[hidden] { display: none !important; }
-@media (max-width: 600px) { .filtros select { flex: 1 1 calc(50% - 8px); min-width: 0; } #periodos button { padding: 5px 10px; } .kpi-n { font-size: 1.3rem; } header .der #usuario { display: none; } .dl { grid-template-columns: 1fr; } .dl dt { margin-top: 4px; } }
+@media (max-width: 600px) { .filtros select { flex: 1 1 calc(50% - 8px); min-width: 0; } #periodos button { padding: 5px 10px; } .kpi-n { font-size: 1.3rem; } header .der #usuario { display: none; } .dl { grid-template-columns: 1fr; } .dl dt { margin-top: 4px; } .periodos-fijos { grid-template-columns: 1fr; } .simple-grid { grid-template-columns: 1fr; } .simple-maq { padding: 16px; } .vista-simple .kpi-n { font-size: 1.5rem; } }
 </style>
 </head>
 <body>
@@ -321,6 +335,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <div id="panel" hidden>
   <nav class="tabs">
     <button data-tab="inicio" class="on">Inicio</button>
+    <button data-tab="avisos" id="tab-avisos" hidden>Avisos</button>
 <button data-tab="estado" id="tab-estado" hidden>Estado</button>
 <button data-tab="eventos" id="tab-eventos" hidden>Eventos</button>
 <button data-tab="stock" id="tab-stock" hidden>Stock</button>
