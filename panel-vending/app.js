@@ -6,10 +6,12 @@ import * as V from './vista.js';
 import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.8.0';
+export const VERSION_PANEL = '3.9.0';
 export const FECHA_PANEL = '06/12/2026';
-const DEMO = new URLSearchParams(location.search).has('demo');
+const paramsUrl = new URLSearchParams(location.search);
+const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
+const DEMO_DUENO = paramsUrl.get('demo') === 'dueno';
 const WHATSAPP_BOT = '5493412426568';
 const $ = s => document.querySelector(s);
 const pesosFmt = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
@@ -56,7 +58,7 @@ setInterval(() => { if (S.rol) render(); }, 30000);   // refresca tiempos relati
 async function iniciarDemo() {
   const { generarDemo } = await import('./demo.js');
   const d = generarDemo();
-  S.rol = 'demo'; S.maquinas = d.maquinas; S.temps = d.temps; S.tempHoraDemo = d.tempHora || null;
+  S.rol = 'demo'; S.email = DEMO_DUENO ? V.EMAIL_DUENO : ''; S.maquinas = d.maquinas; S.temps = d.temps; S.tempHoraDemo = d.tempHora || null;
   d.ventas.forEach(v => S.ventas.set(v.id, v));
   d.devoluciones.forEach(v => S.devoluciones.set(v.id, v));
   d.tramos.forEach(v => S.tramos.set(v.id, v));
@@ -69,6 +71,9 @@ async function iniciarDemo() {
   if (DEMO_SIMPLE) {
     const s = $('#demo-banda span');
     if (s) s.innerHTML = '<b>Vista simple de muestra.</b> Así ve alguien con acceso Simple: cómo está la máquina, el hielo, las ventas y los avisos. No son ventas reales.';
+  } else if (DEMO_DUENO) {
+    const s = $('#demo-banda span');
+    if (s) s.innerHTML = '<b>Vista del dueño, con datos de muestra.</b> Los números arrancan en la fecha de instalación. Lo anterior está en «Puesta en marcha», en Inicio, y no se suma.';
   }
   const pedida = new URLSearchParams(location.search).get('m');
   if (pedida != null) S.elegida = pedida;
@@ -178,13 +183,13 @@ function suscribirMaquinas() {
   if (!ids) {
     S.desuscribir.push(onSnapshot(collection(fb.db, 'vending_maquinas'), { includeMetadataChanges: true }, snap => {
       // una HIELO-<MCN> cuya MCN el admin cargó en otra máquina queda oculta (movida_a)
-      S.maquinas = {}; snap.forEach(d => { if (!d.data().movida_a) S.maquinas[d.id] = { id: d.id, ...d.data() }; }); marcarSnapshot(snap); cargarTemperaturas();
+      S.maquinas = {}; snap.forEach(d => { if (!d.data().movida_a) S.maquinas[d.id] = { id: d.id, ...d.data() }; }); asegurarRango(); marcarSnapshot(snap); cargarTemperaturas();
     }, alError));
   } else for (const id of ids) {
     S.desuscribir.push(onSnapshot(doc(fb.db, 'vending_maquinas', id), { includeMetadataChanges: true }, d => {
       if (d.exists() && d.data().movida_a) delete S.maquinas[id];
       else S.maquinas[id] = d.exists() ? { id, ...d.data() } : { id, nombre: id };
-      marcarSnapshot(d); cargarTemperaturas();
+      asegurarRango(); marcarSnapshot(d); cargarTemperaturas();
     }, alError));
   }
 }
@@ -205,13 +210,29 @@ function suscribirComandosQr() {
 let subsPeriodo = [];
 function rangoCarga() {
   const r = periodoActual();
-  return { r, desde: Math.min(r.prevDesde, ahora() - 31 * C.DIA), hasta: r.hasta };
+  let desde = Math.min(r.prevDesde, ahora() - 31 * C.DIA);
+  // El dueño también trae lo anterior a la instalación (hasta 60 días antes) para verlo aparte.
+  // El resto de los accesos no lo pide: si igual entra en la ventana del período, el panel lo aparta.
+  if (V.vePuestaEnMarcha({ rol: S.rol, email: S.email, simple: esSimple() })) {
+    for (const m of Object.values(S.maquinas)) {
+      const inst = C.instalacionDe(m);
+      if (inst != null) desde = Math.min(desde, inst - 60 * C.DIA);
+    }
+  }
+  return { r, desde, hasta: r.hasta };
+}
+let desdeSuscrito = null;
+function asegurarRango() {
+  if (DEMO || !S.rol || desdeSuscrito == null) return;
+  const { desde } = rangoCarga();
+  if (desde < desdeSuscrito - 1000) suscribirPeriodo();
 }
 function suscribirPeriodo() {
   subsPeriodo.forEach(f => f()); subsPeriodo = [];
   if (DEMO) return;
   const { collection, query, where, onSnapshot } = fb.fs;
   const { desde, hasta } = rangoCarga();
+  desdeSuscrito = desde;
   S.ventas.clear(); S.devoluciones.clear(); S.tramos.clear(); S.cierres.clear(); S.eventos.clear(); S.estados.clear(); S.comandos.clear();
   const ids = misMaquinas();
   const grupos = ids ? ids.map(id => [where('maquina_id', '==', id)]) : [[]];
@@ -341,10 +362,16 @@ function periodoActual() { return C.periodo(S.periodo, ahora(), S.desdeTxt, S.ha
 function filtros() { return { ...S.f, maquina: S.elegida || '' }; }
 // Máquina con MCN (PukuiCloud) y cobro por Mercado Pago: para la máquina el QR entra como monedas.
 // Cada cobro aprobado se empareja con una venta en monedas del mismo importe y se cuenta una sola vez.
-let cacheVentas = null;
-function todasVentas() { return cacheVentas ??= C.consolidarMaquinas([...S.ventas.values()], ahora()).ventas; }
-function ventaPorId(id) { return todasVentas().find(v => v.id === id) || S.ventas.get(id); }
+let cachePartidas = null;
+function ventasPartidas() {
+  return cachePartidas ??= C.partirPorInstalacion(C.consolidarMaquinas([...S.ventas.values()], ahora()).ventas, S.maquinas, v => v.fecha_ms);
+}
+function todasVentas() { return ventasPartidas().operacion; }
+function ventasPuesta() { return ventasPartidas().puesta; }
+function ventaPorId(id) { return todasVentas().find(v => v.id === id) || ventasPuesta().find(v => v.id === id) || S.ventas.get(id); }
 function ventasFiltradas() { const f = filtros(); return todasVentas().filter(v => C.pasaFiltros(v, f, S.maquinas)); }
+function corteDe(maqId) { return C.instalacionDe(S.maquinas[maqId]); }
+function esPuesta(ms, maqId) { return C.esPuestaEnMarcha(ms, corteDe(maqId)); }
 function enSeleccion(maqId) {
   if (S.elegida && maqId !== S.elegida) return false;
   if (!S.elegida && S.f.sede && (S.maquinas[maqId]?.sede || 'Sin sede') !== S.f.sede) return false;
@@ -353,27 +380,42 @@ function enSeleccion(maqId) {
 function devFiltradas() {
   const vend = new Map(todasVentas().map(v => [v.venta_id + '|' + v.maquina_id, v]));
   return [...S.devoluciones.values()].filter(d => {
-    if (!enSeleccion(d.maquina_id)) return false;
+    if (!enSeleccion(d.maquina_id) || esPuesta(d.ms, d.maquina_id)) return false;
     const v = vend.get(d.venta_id + '|' + d.maquina_id);
     if ((S.f.producto || S.f.medio) && (!v || !C.pasaFiltros(v, { producto: S.f.producto, medio: S.f.medio }, S.maquinas))) return false;
     return true;
   });
 }
 // El efectivo no tiene producto ni medio electrónico: se suma solo sin esos filtros.
-function cierresFiltrados() { return S.f.producto || S.f.medio ? [] : [...S.cierres.values()].filter(c => enSeleccion(c.maquina_id)); }
+function cierresEnSeleccion(puesta) {
+  return [...S.cierres.values()].filter(c => enSeleccion(c.maquina_id) && esPuesta(c.ms, c.maquina_id) === puesta).sort((a, b) => b.ms - a.ms);
+}
+function cierresFiltrados() { return S.f.producto || S.f.medio ? [] : cierresEnSeleccion(false); }
+function eventosDe(id) { return [...S.eventos.values()].filter(e => e.maquina_id === id && !esPuesta(e.ms, id)); }
+function estadosDe(id) { return [...S.estados.values()].filter(e => e.maquina_id === id && !esPuesta(e.ms, id)); }
+function tramosOperacion(id, pred) {
+  const m = S.maquinas[id] || { id };
+  return [...S.tramos.values()].filter(t => t.maquina_id === id && pred(m, t)).map(t => C.tramoEnOperacion(t, corteDe(id))).filter(Boolean);
+}
 function maquinasVisibles() { return Object.values(S.maquinas).filter(m => enSeleccion(m.id)).sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id)); }
 const nombreMaq = id => S.maquinas[id]?.nombre || id;
 // cortes del sistema de cobro (en una HIELO-<MCN>, los de la placa, que es la que cobra)
 // Producción y stock de una máquina de hielo: cambios de estado guardados y cortes de conexión de la placa
 // (desenchufada o sin internet no se cuenta como fabricando).
 function extraHielo(m) {
-  return { estados: [...S.estados.values()].filter(e => e.maquina_id === m.id && !C.esReconexion(e)),
-    cortes: [...S.tramos.values()].filter(t => t.maquina_id === m.id && C.tramoDeMaquina(m, t)) };
+  return { estados: estadosDe(m.id).filter(e => !C.esReconexion(e)),
+    cortes: tramosOperacion(m.id, (mm, t) => C.tramoDeMaquina(mm, t)) };
 }
-function tramosDe(id) { const m = S.maquinas[id] || { id }; return [...S.tramos.values()].filter(t => t.maquina_id === id && (C.esHieloPropia(m) || t.sistema !== 'maquina')); }
-function tramosTodosDe(id) { return [...S.tramos.values()].filter(t => t.maquina_id === id); }
+function tramosDe(id) { return tramosOperacion(id, (m, t) => C.esHieloPropia(m) || t.sistema !== 'maquina'); }
+function tramosTodosDe(id) { return tramosOperacion(id, () => true); }
 function det(titulo, lista) { const k = 'd' + S.detalles.size; S.detalles.set(k, { titulo, lista }); return k; }
-function monitoreoDesde(m) { return m.tec?.monitoreo_desde_ms ?? m.instalada_ms ?? null; }
+function monitoreoDesde(m) {
+  const base = m.tec?.monitoreo_desde_ms ?? null;
+  const inst = C.instalacionDe(m);
+  if (base == null) return inst;
+  if (inst == null) return base;
+  return Math.max(base, inst);
+}
 
 // ======================= render =======================
 let renderPendiente = false;
@@ -439,7 +481,7 @@ function aplicarTabs() {
 function render() {
   if (!S.rol) return;
   capturarUi();
-  S.detalles.clear(); cacheVentas = null;
+  S.detalles.clear(); cachePartidas = null;
   renderConexion();
   document.body.classList.toggle('vista-simple', esSimple());
   const varias = Object.keys(S.maquinas).length > 1 || S.rol === 'admin';
@@ -475,7 +517,7 @@ function renderFiltros() {
   const r = periodoActual();
   document.querySelectorAll('#periodos button').forEach(b => b.classList.toggle('on', b.dataset.p === S.periodo));
   $('#custom').hidden = S.periodo !== 'custom';
-  $('#rango-txt').textContent = C.fechaTxt(r.desde) + (r.hasta - r.desde > C.DIA ? ' al ' + C.fechaTxt(r.hasta - 1) : '') + ' · hora de Argentina';
+  $('#rango-txt').textContent = C.fechaTxt(r.desde) + (r.hasta - r.desde > C.DIA ? ' al ' + C.fechaTxt(r.hasta - 1) : '') + ' · hora de Argentina' + textoCorteInstalacion();
   const opciones = (sel, items, todos) => {
     const el = $(sel), val = el.value;
     el.innerHTML = `<option value="">${todos}</option>` + items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
@@ -615,7 +657,7 @@ function bloquePreciosQr(m) {
   let h = pq ? `<p class="muted">Precios guardados en Firebase QR · versión ${pq.version} · ${pesos(pq.valor_pulso)} por pulso. La pantalla los vuelve a leer antes de cada compra.</p>` : '';
   if (S.rol !== 'admin' && S.rol !== 'demo') return h;
   h += `<div class="acc-maq"><button class="btn primario" data-precios-qr="${esc(m.id)}" ${pq ? '' : 'disabled title="Todavía no se leyeron los precios de Firebase"'}>Cambiar precios del QR</button></div>`;
-  const cmds = [...S.comandosQr.values()].filter(c => c.maquina_id === m.id).sort((a, b) => b.ms - a.ms).slice(0, 5);
+  const cmds = [...S.comandosQr.values()].filter(c => c.maquina_id === m.id && !esPuesta(c.ms, m.id)).sort((a, b) => b.ms - a.ms).slice(0, 5);
   const txt = p => C.PRODUCTOS_QR.map(([k, t]) => t + ' ' + pesos(p?.[k])).join(' · ');
   if (cmds.length) h += `<h3>Últimos cambios de precios</h3><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Precios pedidos</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c => {
     const demorado = c.estado === 'pendiente' && ahora() - c.ms > 2 * 60000 ? ' · el servidor todavía no la tomó' : '';
@@ -724,7 +766,7 @@ function vSelector() {
 function hieloActual(m) {
   if (!C.esHielo(m)) return null;
   const t0 = ahora();
-  const evs = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+  const evs = eventosDe(m.id);
   const vs = todasVentas().filter(v => v.maquina_id === m.id);
   const hl = m.hielo || {}, val = hl.valores || {};
   const par = C.parametrosStock(m);
@@ -869,7 +911,7 @@ function vAvisos() {
   const actuales = maqs.flatMap(armarAvisos);
   const r = periodoActual();
   const ids = new Set(maqs.map(m => m.id));
-  const evs = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && !C.esReconexion(e) && (e.nivel === 'falla' || e.nivel === 'aviso') && C.enRango(e.ms, r.desde, r.hasta)).sort((a, b) => b.ms - a.ms);
+  const evs = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && !esPuesta(e.ms, e.maquina_id) && !C.esReconexion(e) && (e.nivel === 'falla' || e.nivel === 'aviso') && C.enRango(e.ms, r.desde, r.hasta)).sort((a, b) => b.ms - a.ms);
   const tabla = evs.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th>${maqs.length > 1 ? '<th>Máquina</th>' : ''}<th>Qué pasó</th></tr></thead><tbody>${evs.slice(0, 40).map(e =>
     `<tr><td>${C.fechaHoraTxt(e.ms)}</td>${maqs.length > 1 ? `<td>${esc(nombreMaq(e.maquina_id))}</td>` : ''}<td>${esc(e.txt || '')}</td></tr>`).join('')}</tbody></table></div>${evs.length > 40 ? `<div class="muted pie">Mostrando 40 de ${evs.length}.</div>` : ''}`
     : '<div class="vacio">Sin avisos de la máquina en el período.</div>';
@@ -902,7 +944,8 @@ function vInicio() {
     ${kpi('Disponibilidad', disp ? pctFmt.format(disp.pct) : 'Sin datos', disp?.pct ?? 0, dispPrev ? dispPrev.pct : undefined, null, disp ? 'Sin conexión ' + C.duracionTxt(disp.fueraMs) : 'Sin datos de conexión')}
   </div>`;
   const rt = C.ritmo(vs, r, t0);
-  const r30 = C.ritmo(vs, { desde: t0 - 30 * C.DIA, hasta: t0 }, t0);
+  const ini30 = maqs.length === 1 ? C.desdeOperacion(t0 - 30 * C.DIA, corteDe(maqs[0].id)) : t0 - 30 * C.DIA;
+  const r30 = C.ritmo(vs, { desde: ini30, hasta: t0 }, t0);
   h += '<div class="grid">' + tarjeta('Cada cuánto factura', `<div class="ritmo">
       <div><span class="ritmo-n">${rt.ultima ? 'hace ' + C.duracionTxt(rt.haceMs) : '—'}</span><span class="muted">${rt.ultima ? 'Última venta: ' + esc(rt.ultima.producto) + ' · ' + pesos(rt.ultima.monto) + ' · ' + C.fechaHoraTxt(rt.ultima.fecha_ms) : 'Sin ventas en el período'}</span></div>
       <div><span class="ritmo-n">${rt.cadaMs ? 'cada ' + C.duracionTxt(rt.cadaMs) : '—'}</span><span class="muted">Una venta en promedio, contando de 7 a 24 h</span></div>
@@ -920,7 +963,44 @@ function vInicio() {
   h += tarjeta('Ventas en vivo', tablaVentas(enPeriodo, { max: 30 }), { ancha: true, ayuda: soloHielo
     ? 'Se actualiza sola: el servidor trae las ventas que registró la máquina cada 10 minutos. Tocá una fila para ver el detalle.'
     : 'Se actualiza sola cuando el servidor confirma un pago. Tocá una fila para ver los pasos del pago y de los pulsos.' });
+  h += htmlPuestaEnMarcha();
   return h;
+}
+function textoCorteInstalacion() {
+  const maqs = maquinasVisibles().filter(m => C.instalacionDe(m) != null);
+  if (!maqs.length) return '';
+  const cuando = maqs.length === 1 ? ' · desde la instalación (' + C.fechaTxt(maqs[0].instalada_ms) + ')' : ' · cada máquina desde su instalación';
+  return cuando + (V.vePuestaEnMarcha({ rol: S.rol, email: S.email, simple: esSimple() }) && S.tab !== 'inicio' ? '. Lo anterior está en «Puesta en marcha», en Inicio' : '');
+}
+function htmlPuestaEnMarcha() {
+  if (!V.vePuestaEnMarcha({ rol: S.rol, email: S.email, simple: esSimple() })) return '';
+  const maqs = maquinasVisibles().filter(m => C.instalacionDe(m) != null);
+  if (!maqs.length) return '';
+  const ids = new Set(maqs.map(m => m.id));
+  const ventas = ventasPuesta().filter(v => ids.has(v.maquina_id) && !v.prueba && v.estado_pago === 'aprobado');
+  const devs = [...S.devoluciones.values()].filter(d => ids.has(d.maquina_id) && esPuesta(d.ms, d.maquina_id) && !d.prueba);
+  const eventos = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && esPuesta(e.ms, e.maquina_id));
+  const cierres = cierresEnSeleccion(true).filter(c => ids.has(c.maquina_id));
+  const estados = [...S.estados.values()].filter(e => ids.has(e.maquina_id) && esPuesta(e.ms, e.maquina_id));
+  const comandos = [...S.comandos.values()].filter(c => ids.has(c.maquina_id) && esPuesta(c.ms, c.maquina_id));
+  const tramos = [...S.tramos.values()].filter(t => ids.has(t.maquina_id) && t.hasta_ms != null && t.hasta_ms <= corteDe(t.maquina_id));
+  if (!ventas.length && !devs.length && !eventos.length && !cierres.length && !estados.length && !comandos.length && !tramos.length) return '';
+  const bruto = ventas.reduce((s, v) => s + (v.monto || 0), 0);
+  const kg = ventas.reduce((s, v) => s + (v.kg || 0), 0);
+  const cuenta = (n, uno, varios) => n ? ` · ${n} ${n === 1 ? uno : varios}` : '';
+  const filas = maqs.map(m => {
+    const sv = ventas.filter(v => v.maquina_id === m.id);
+    const se = eventos.filter(e => e.maquina_id === m.id);
+    if (!sv.length && !se.length && !cierres.some(c => c.maquina_id === m.id)) return '';
+    return `<tr><td>${esc(m.nombre || m.id)}</td><td>${C.fechaTxt(m.instalada_ms)}</td><td class="num">${sv.length}</td><td class="num">${pesos(sv.reduce((s, v) => s + (v.monto || 0), 0))}</td><td class="num">${numFmt.format(sv.reduce((s, v) => s + (v.kg || 0), 0))} kg</td><td class="num">${se.length}</td></tr>`;
+  }).join('');
+  const tablaV = ventas.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th>${maqs.length > 1 ? '<th>Máquina</th>' : ''}<th>Producto</th><th class="num">Importe</th></tr></thead><tbody>${[...ventas].sort((a, b) => b.fecha_ms - a.fecha_ms).slice(0, 20).map(v =>
+    `<tr class="fila" data-venta="${esc(v.id)}"><td>${C.fechaHoraTxt(v.fecha_ms)}</td>${maqs.length > 1 ? `<td>${esc(nombreMaq(v.maquina_id))}</td>` : ''}<td>${esc(v.producto)}</td><td class="num">${pesos(v.monto)}</td></tr>`).join('')}</tbody></table></div>${ventas.length > 20 ? `<div class="muted pie">Mostrando 20 de ${ventas.length}.</div>` : ''}` : '';
+  return `<section class="card ancha puesta"><div class="card-h"><h2>Puesta en marcha</h2></div>
+    <p class="ayuda">Movimientos anteriores a la fecha de instalación de cada máquina. No entran en la facturación, los gráficos, los horarios, el stock, los avisos, los cierres ni las exportaciones.</p>
+    <p class="sub">${ventas.length} ${ventas.length === 1 ? 'venta cobrada' : 'ventas cobradas'} · ${pesos(bruto)} · ${numFmt.format(kg)} kg${cuenta(devs.length, 'devolución', 'devoluciones')}${cuenta(cierres.length, 'cierre de efectivo', 'cierres de efectivo')}${cuenta(eventos.length, 'registro de la máquina', 'registros de la máquina')}${cuenta(estados.length, 'reconexión', 'reconexiones')}${cuenta(comandos.length, 'comando', 'comandos')}${cuenta(tramos.length, 'corte de conexión', 'cortes de conexión')}</p>
+    ${filas ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Máquina</th><th>Instalada</th><th class="num">Ventas</th><th class="num">Importe</th><th class="num">Kilos</th><th class="num">Registros</th></tr></thead><tbody>${filas}</tbody></table></div>` : ''}
+    ${tablaV}</section>`;
 }
 function dispGlobal(maqs, a, b) {
   const xs = maqs.map(m => m.tec?.ultimo_contacto_ms != null ? C.disponibilidad(tramosDe(m.id), a, b, ahora(), monitoreoDesde(m)) : null).filter(Boolean);
@@ -934,7 +1014,7 @@ function dispGlobal(maqs, a, b) {
 const TIPO_RECONEXION = { larga: ['Corte largo', 'h-falla', 'El panel la marcó sin conexión'], corta: ['Corte corto', 'h-aviso', 'Se reconectó sola antes de que el panel la marque sin conexión'], primera: ['Primera registrada', 'h-sin', 'No hay mensajes anteriores para comparar'] };
 function tarjetaReconexiones(m, titulo) {
   const umbral = (m.hielo?.conexion?.umbral_s || 300) * 1000;
-  const r = C.resumenReconexiones([...S.estados.values()], m.id, ahora(), umbral);
+  const r = C.resumenReconexiones(estadosDe(m.id), m.id, ahora(), umbral);
   const cab = `<div class="ritmo" style="margin-bottom:10px"><div><span class="ritmo-n">${r.n24}</span><span class="muted">Últimas 24 h</span></div>
     <div><span class="ritmo-n">${r.n7}</span><span class="muted">Últimos 7 días</span></div>
     <div><span class="ritmo-n">${r.largas7}</span><span class="muted">Cortes largos en 7 días</span></div></div>`;
@@ -976,7 +1056,7 @@ function vEstado() {
       ctrl = `<div class="app-filas">${CONTROLES_HIELO.filter(c => c.dato !== '7').map(filaCmd).join('')}${remoto}${filaCmd(CONTROLES_HIELO.find(c => c.dato === '7'))}</div>
         <p class="ayuda">Cada orden la envía el servidor a la máquina y queda registrada con tu usuario. Las que pueden cortar la venta piden confirmación.</p>`;
     } else ctrl = '<p class="ayuda">Los comandos a la máquina los envía Polair o el técnico. Podés pedir que se actualicen los datos con «Actualizar ahora».</p>';
-    const cmds = [...S.comandos.values()].filter(c => c.maquina_id === m.id).sort((a, b) => b.ms - a.ms).slice(0, 8);
+    const cmds = [...S.comandos.values()].filter(c => c.maquina_id === m.id && !esPuesta(c.ms, m.id)).sort((a, b) => b.ms - a.ms).slice(0, 8);
     // la tabla de comandos va aparte, abajo y a todo el ancho (en la columna del control quedaba apretada)
     const tablaCmds = cmds.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Orden</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c =>
       `<tr><td>${C.fechaHoraTxt(c.ms, true)}</td><td>${esc(textoComando(c))}</td><td>${esc(c.quien || '')}</td><td><span class="chip cmd-${esc(c.estado)}">${esc(ESTADO_COMANDO[c.estado] || c.estado)}</span>${c.detalle ? ` <span class="muted">${esc(c.detalle)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '';
@@ -1039,7 +1119,7 @@ function vStock() {
   const editable = S.rol === 'admin' || S.rol === 'demo';
   let h = '<div class="grid">';
   for (const m of maqs) {
-    const evs = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+    const evs = eventosDe(m.id);
     const vs = todasVentas().filter(v => v.maquina_id === m.id);
     const hl = m.hielo || {}, val = hl.valores || {};
     const par = C.parametrosStock(m);
@@ -1048,8 +1128,9 @@ function vStock() {
     const temp = tempDe(par), conTemp = C.usaTemperatura(par, temp), ex = extraHielo(m);
     const meds = C.medicionesProduccion(par, evs, vs, t0, temp, { ...ex, estado });
     const tablaP = C.tablaProduccion(par, meds);
-    const stViejo = C.stockHielo(par, evs, vs, r.desde, r.hasta, t0, estado, temp, ex);
-    const st = C.stockHielo(par, evs, vs, r.desde, r.hasta, t0, estado, temp, { ...ex, tablaProduccion: tablaP });
+    const desdeSt = C.desdeOperacion(r.desde, corteDe(m.id));
+    const stViejo = C.stockHielo(par, evs, vs, desdeSt, r.hasta, t0, estado, temp, ex);
+    const st = C.stockHielo(par, evs, vs, desdeSt, r.hasta, t0, estado, temp, { ...ex, tablaProduccion: tablaP });
     const mAhora = C.derretimientoEn(par, temp, t0), Thora = typeof temp === 'function' ? temp(t0) : null, Tahora = conTemp ? Thora : null;
     const bandaAhora = C.bandaProduccion(tablaP, Thora);
     const pAhora = C.produccionEn(tablaP, temp, t0, par);
@@ -1160,9 +1241,9 @@ function vCostos() {
   const editable = S.rol === 'admin' || S.rol === 'demo';
   let h = '<div class="grid">';
   for (const m of maqs) {
-    const evs = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+    const evs = eventosDe(m.id);
     const vs = todasVentas().filter(v => v.maquina_id === m.id);
-    const exC = extraHielo(m), c = C.costosHielo(m, vs, evs, r.desde, r.hasta, t0, exC), mod = c.modelo, cf = m.costos || {};
+    const exC = extraHielo(m), c = C.costosHielo(m, vs, evs, C.desdeOperacion(r.desde, corteDe(m.id)), r.hasta, t0, exC), mod = c.modelo, cf = m.costos || {};
     const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
     const boton = editable ? `<button class="btn" data-costos="${esc(m.id)}">Cargar lecturas y precios</button>` : '';
     const faltan = [!c.precio && 'el precio del kWh', c.bolsaPrecio == null && 'el costo de la bolsa', c.kwh == null && 'el consumo de la máquina (lecturas del medidor)'].filter(Boolean);
@@ -1363,8 +1444,9 @@ function vEventos() {
     return `Promedio de ${c.length} llenados${pausa >= 60000 ? ' · incluye ' + hs(pausa) + ' de paradas en promedio' : ''}${rep}`;
   };
   for (const m of maqs) {
-    const evsM = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
-    const p = C.produccion(evsM, r.desde, r.hasta, t0, extraHielo(m));
+    const evsM = eventosDe(m.id);
+    const desdeEv = C.desdeOperacion(r.desde, corteDe(m.id));
+    const p = C.produccion(evsM, desdeEv, r.hasta, t0, extraHielo(m));
     const titulo = 'Producción de hielo' + (maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '');
     if (!p.tramos.length || p.tot.sin_dato === p.tramos.reduce((s, t) => s + t.hasta - t.desde, 0)) {
       h += tarjeta(titulo, '<div class="vacio">Sin eventos de fabricación de la máquina en el período</div>', { ancha: true });
@@ -1382,10 +1464,12 @@ function vEventos() {
       ${p.tot.sin_conexion ? `<div class="prod-kpi sin_conexion"><span>Sin conexión</span><b>${hs(p.tot.sin_conexion)}</b><span>desenchufada o sin internet: no se cuenta como fabricando</span></div>` : ''}
       <div class="prod-kpi ciclo"><span>Llenado del depósito desde vacío</span><b>${p.llenadoMedioMs ? hs(p.llenadoMedioMs) : '—'}</b><span>${detalleLlenado(p)}</span></div>
     </div>`;
-    const dias = C.produccionPorDia(p.tramos, r.desde, Math.min(r.hasta, t0));
+    const dias = C.produccionPorDia(p.tramos, desdeEv, Math.min(r.hasta, t0));
     const filas = dias.map(d => {
-      const segs = d.partes.filter(x => x.estado !== 'sin_dato').map(x => `<s class="${x.estado}" style="left:${(x.ini * 100).toFixed(3)}%;width:${(x.ancho * 100).toFixed(3)}%"
-        title="${esc(C.ESTADO_PRODUCCION[x.estado])} · ${C.horaTxt(x.desde)} a ${x.hasta >= d.dia + C.DIA ? '24:00' : C.horaTxt(x.hasta)} (${hs(x.hasta - x.desde)})${x.motivo ? ' · ' + esc(x.motivo) : ''}"></s>`).join('');
+      const segs = d.partes.filter(x => x.estado !== 'sin_dato').map(x => {
+        const tip = esc(C.ESTADO_PRODUCCION[x.estado] + ' · ' + C.horaTxt(x.desde) + ' a ' + (x.hasta >= d.dia + C.DIA ? '24:00' : C.horaTxt(x.hasta)) + ' (' + hs(x.hasta - x.desde) + ')' + (x.motivo ? ' · ' + x.motivo : ''));
+        return `<s class="${x.estado}" style="left:${(x.ini * 100).toFixed(3)}%;width:${(x.ancho * 100).toFixed(3)}%" data-tip="${tip}"></s>`;
+      }).join('');
       const marcaAhora = t0 >= d.dia && t0 < d.dia + C.DIA ? `<i class="ahora" style="left:${((t0 - d.dia) / C.DIA * 100).toFixed(3)}%" title="Ahora"></i>` : '';
       const p0 = C.partesAR(d.dia);
       return `<div class="prod-dia"><span class="d">${C.DIAS_SEM[p0.dow]} ${String(p0.d).padStart(2, '0')}/${String(p0.m).padStart(2, '0')}</span>
@@ -1404,7 +1488,7 @@ function vEventos() {
   }
   // historial
   const ids = new Set(maqs.map(m => m.id));
-  const evs = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && C.enRango(e.ms, r.desde, r.hasta)).sort((a, b) => b.ms - a.ms);
+  const evs = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && !esPuesta(e.ms, e.maquina_id) && C.enRango(e.ms, C.desdeOperacion(r.desde, corteDe(e.maquina_id)), r.hasta)).sort((a, b) => b.ms - a.ms);
   const cuenta = k => evs.filter(e => e.nivel === k).length;
   h += tarjeta('Historial de la máquina', evs.length ? `<p class="sub">${cuenta('falla')} fallas · ${cuenta('aviso')} avisos · ${cuenta('info')} registros informativos en el período</p>
     <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th>${maqs.length > 1 ? '<th>Máquina</th>' : ''}<th>Qué pasó</th><th>Tipo</th></tr></thead><tbody>${evs.slice(0, 200).map(e =>
@@ -1479,23 +1563,30 @@ function vHorarios() {
   const hp = C.horasPico(com), mejor = [...hp].sort((a, b) => b.ventas - a.ventas)[0];
   h += tarjeta('Horas pico', barras(hp.map(x => ({ et: String(x.hora).padStart(2, '0'), valor: x.ventas, tip: String(x.hora).padStart(2, '0') + ' h: ' + x.ventas + ' ventas · ' + pesos(x.monto) })), { ancho: 380, alto: 200, etiquetas: 8 }),
     { ayuda: mejor && mejor.ventas ? `La hora más fuerte es de <b>${mejor.hora} a ${mejor.hora + 1} h</b> con ${mejor.ventas} ventas.` : '' });
-  const ds = C.porDiaSemana(com, r), top = [...ds].sort((a, b) => b.promedio - a.promedio)[0];
+  const rDias = (() => {
+    const conFecha = maquinasVisibles();
+    if (!conFecha.length || conFecha.some(m => C.instalacionDe(m) == null)) return r;
+    return { ...r, desde: C.desdeOperacion(r.desde, Math.min(...conFecha.map(m => C.instalacionDe(m)))) };
+  })();
+  const ds = C.porDiaSemana(com, rDias), top = [...ds].sort((a, b) => b.promedio - a.promedio)[0];
   h += tarjeta('Promedio por día de la semana', barras(ds.map(x => ({ et: x.nombre, valor: x.promedio, tip: x.nombre + ': ' + numFmt.format(x.promedio) + ' ventas por día (' + x.dias + ' días en el período)' })), { ancho: 380, alto: 200, etiquetas: 7 }),
     { ayuda: top && top.promedio ? `El día más fuerte es el <b>${top.nombre.toLowerCase()}</b>. Elegí «Este mes» o un período largo para que el promedio sea representativo.` : '' });
   if (esSimple()) return h + '</div>';
   const porDia = new Map();
   for (const v of com) { const d = C.inicioDia(v.fecha_ms); const x = porDia.get(d) || { y: 0, lista: [] }; x.y++; x.lista.push(v); porDia.set(d, x); }
   const puntos = [];
-  for (let d = C.inicioDia(r.desde); d < r.finVisto; d += C.DIA) if (S.temps[d] != null) { const x = porDia.get(d) || { y: 0, lista: [] }; puntos.push({ x: S.temps[d], y: x.y, dia: d, det: x.lista.length ? det('Ventas del ' + C.fechaTxt(d), x.lista) : null }); }
+  for (let d = C.inicioDia(rDias.desde); d < r.finVisto; d += C.DIA) if (S.temps[d] != null) { const x = porDia.get(d) || { y: 0, lista: [] }; puntos.push({ x: S.temps[d], y: x.y, dia: d, det: x.lista.length ? det('Ventas del ' + C.fechaTxt(d), x.lista) : null }); }
   const sinCoord = !DEMO && !Object.values(S.maquinas).some(m => m.lat != null && m.lat !== '');
   h += tarjeta('Ventas según la temperatura', sinCoord ? '<div class="vacio">Cargá la ubicación (latitud y longitud) de la máquina en «Máquinas» para cruzar las ventas con el clima.</div>'
     : dispersion(puntos, { fmtTip: p => C.fechaTxt(p.dia) + ': ' + p.y + ' ventas con ' + p.x + ' °C' }),
     { ancha: true, ayuda: 'Cada punto es un día del período. La línea muestra la tendencia. Clima de Open-Meteo para la ubicación de la máquina.' });
   const maqs = maquinasVisibles(), diasHist = 30;
-  const hist = vs.filter(v => C.esComercial(v) && C.enRango(v.fecha_ms, ahora() - diasHist * C.DIA, ahora()));
   const filas = maqs.map(m => {
-    const tr = C.tramosEn(tramosDe(m.id), r.desde, r.hasta, ahora());
-    return { m, pe: C.ventasPerdidas(tr, hist.filter(v => v.maquina_id === m.id), diasHist), fuera: tr.reduce((s, t) => s + t.dur, 0) };
+    const desdeHist = C.desdeOperacion(ahora() - diasHist * C.DIA, corteDe(m.id));
+    const diasM = Math.max(1 / 24, (ahora() - desdeHist) / C.DIA);
+    const hist = vs.filter(v => v.maquina_id === m.id && C.esComercial(v) && C.enRango(v.fecha_ms, desdeHist, ahora()));
+    const tr = C.tramosEn(tramosDe(m.id), C.desdeOperacion(r.desde, corteDe(m.id)), r.hasta, ahora());
+    return { m, pe: C.ventasPerdidas(tr, hist, diasM), fuera: tr.reduce((s, t) => s + t.dur, 0) };
   });
   h += tarjeta('Ventas que se pudieron perder por desconexión', `<table class="tabla"><thead><tr><th>Máquina</th><th class="num">Tiempo sin conexión</th><th class="num">Ventas estimadas</th><th class="num">Importe estimado</th></tr></thead><tbody>
     ${filas.map(f => `<tr><td>${esc(f.m.nombre || f.m.id)}</td><td class="num">${f.m.tec ? C.duracionTxt(f.fuera) : 'Sin datos de conexión'}</td><td class="num">${f.pe && f.m.tec ? numFmt.format(f.pe.ventas) : '—'}</td><td class="num">${f.pe && f.m.tec ? pesos(f.pe.monto) : '—'}</td></tr>`).join('')}</tbody></table>`,
@@ -1523,7 +1614,7 @@ function vCierres() {
     { ancha: true, extra: '<button class="btn" data-exportar="csv">Exportar CSV</button> <button class="btn" data-exportar="xlsx">Exportar Excel</button>',
       ayuda: 'La venta electrónica se registra el día del cobro y la devolución el día en que ocurrió. El efectivo de cada cierre se reparte en los días desde el cierre anterior, según las ventas electrónicas de cada día. Tocá un día para ver sus ventas.' });
   // cierres de efectivo
-  const lista = [...S.cierres.values()].filter(c => enSeleccion(c.maquina_id)).sort((a, b) => b.ms - a.ms);
+  const lista = cierresEnSeleccion(false);
   const conCierre = maquinasVisibles().filter(m => !C.esHielo(m));
   if (!conCierre.length) h += tarjeta('Efectivo', '<p class="ayuda">Esta máquina de hielo registra cada venta, también las de monedas y billetes, así que el efectivo ya está sumado venta por venta. No hace falta cargar cierres de monedero y billetero.</p>', { ancha: true });
   else h += tarjeta('Cierres de monedero y billetero', `${puedeCargarCierre() ? '<button class="btn primario" data-nuevo-cierre>+ Registrar cierre</button>' : ''}
@@ -1554,7 +1645,7 @@ function vMaquinas() {
     const ultCobrada = suyas.find(C.esComercial), ultEntrega = suyas.find(v => ['pulsos_confirmados', 'falla'].includes(v.estado_entrega));
     const disp = t.ultimo_contacto_ms != null ? C.disponibilidad(tramosDe(m.id), r.desde, r.hasta, t0, monitoreoDesde(m)) : null;
     const dos = hielo && C.tieneCobroAparte(m), tm = C.datosConexionMaquina(m) || {};
-    const trM = [...S.tramos.values()].filter(x => x.maquina_id === m.id && C.tramoDeMaquina(m, x));
+    const trM = tramosOperacion(m.id, (mm, t) => C.tramoDeMaquina(mm, t));
     const dispM = dos && tm.ultimo_contacto_ms != null ? C.disponibilidad(trM, r.desde, r.hasta, t0, tm.monitoreo_desde_ms ?? null) : null;
     const tr = C.tramosEn(dos ? tramosTodosDe(m.id) : tramosDe(m.id), r.desde, r.hasta, t0);
     const roi = C.retorno(m, suyas.filter(v => C.esComercial(v) && v.fecha_ms >= t0 - 30 * C.DIA));
@@ -1805,6 +1896,7 @@ function formMaquina(id) {
       ${campo('lat', 'Latitud (para el clima)', 'number', 'step="any"')}${campo('lon', 'Longitud', 'number', 'step="any"')}
       ${campo('precio_usd', 'Precio de compra (USD, para el retorno)', 'number', 'step="1"')}${campo('tipo_cambio', 'Tipo de cambio ($ por USD)', 'number', 'step="1"')}
       <label>Fecha de instalación<input name="instalada" type="date" value="${m.instalada_ms ? C.claveDia(m.instalada_ms) : ''}"></label>
+      <p class="ayuda" style="grid-column:1/-1">Desde este día se cuentan las ventas, los gráficos, los horarios, el stock, los avisos, los eventos, los cierres y las exportaciones. Lo anterior queda como puesta en marcha y solo lo ves vos: no se mezcla con los números.</p>
       <label class="check"><input name="ocultar_precio" type="checkbox" ${m.ocultar_precio ? 'checked' : ''}> No mostrar el precio de compra</label>
       <p class="ayuda" style="grid-column:1/-1">El retorno de la inversión solo se muestra si la máquina se paga en menos de un año.</p>
       <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);

@@ -971,3 +971,44 @@ export function validarPreciosQr(precios, valorPulso) {
   }
   return { ok: true, detalle };
 }
+
+// ---------- fecha de instalación ----------
+// En la ficha, "Fecha de instalación" se guarda como instalada_ms: las 00:00 de Argentina de ese día.
+// Sin fecha no hay corte y el panel muestra todo, igual que antes. Lo anterior a esa fecha es la
+// puesta en marcha: no entra en ventas, gráficos, stock, cierres ni exportaciones.
+export function instalacionDe(maquina) {
+  const raw = maquina?.instalada_ms;
+  const ms = raw && typeof raw.toMillis === 'function' ? raw.toMillis() : raw;
+  return Number.isFinite(ms) ? ms : null;
+}
+/** El instante cuenta para la operación (desde la instalación, inclusive). Sin fecha, todo cuenta. */
+export function enOperacion(ms, instalada_ms) {
+  if (instalada_ms == null || ms == null) return true;
+  return ms >= instalada_ms;
+}
+/** Anterior a la instalación. Sin fecha, nada es puesta en marcha. */
+export function esPuestaEnMarcha(ms, instalada_ms) {
+  return instalada_ms != null && ms != null && ms < instalada_ms;
+}
+/** Separa ítems de una o varias máquinas. maquinas: { id: { instalada_ms } }. Sin instante, queda en la operación. */
+export function partirPorInstalacion(items, maquinas, msDe) {
+  const operacion = [], puesta = [];
+  for (const it of items || []) {
+    const corte = instalacionDe(maquinas?.[it.maquina_id]);
+    if (esPuestaEnMarcha(msDe(it), corte)) puesta.push(it);
+    else operacion.push(it);
+  }
+  return { operacion, puesta };
+}
+/** Recorta un tramo de conexión al arranque de la operación. null si terminó antes de la instalación. */
+export function tramoEnOperacion(tramo, instalada_ms) {
+  if (!tramo || instalada_ms == null) return tramo || null;
+  if (tramo.hasta_ms != null && tramo.hasta_ms <= instalada_ms) return null;
+  if (tramo.desde_ms == null || tramo.desde_ms >= instalada_ms) return tramo;
+  return { ...tramo, desde_ms: instalada_ms };
+}
+/** Un gráfico o un total no arranca antes de la instalación. */
+export function desdeOperacion(desde, instalada_ms) {
+  if (instalada_ms == null || desde == null) return desde;
+  return Math.max(desde, instalada_ms);
+}

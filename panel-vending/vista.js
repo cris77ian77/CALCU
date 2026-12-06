@@ -92,3 +92,14 @@ export const ESCRITURAS_BLOQUEADAS = ['maquina', 'acceso', 'stock', 'costos', 'a
 export function puedeEscribir(accion, simple) {
   return !(simple && ESCRITURAS_BLOQUEADAS.includes(accion));
 }
+
+// La puesta en marcha (lo anterior a la fecha de instalación) la ve solo el dueño.
+// No la ve ningún acceso, ni en completa ni en simple. La demo la muestra con ?demo=dueno,
+// que entra con este mismo email y la vista completa; no es un acceso guardado.
+export const EMAIL_DUENO = 'pollacristian@gmail.com';
+
+export function vePuestaEnMarcha({ rol, email, simple } = {}) {
+  if (simple) return false;
+  if (String(email || '').toLowerCase() !== EMAIL_DUENO) return false;
+  return rol === 'admin' || rol === 'demo';
+}

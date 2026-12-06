@@ -21,7 +21,8 @@ export function barras(items, { fmt = x => x, alto = 220, ancho: W = 720, etique
   items.forEach((it, i) => {
     const x = ml + i * ancho + (ancho - bw) / 2, yy = y(it.valor), h = Math.max(0, y(0) - yy);
     if (h > 0) s += `<path d="${barraRedondeada(x, yy, bw, h)}" class="m1"/>`;
-    s += `<rect x="${ml + i * ancho}" y="${mt}" width="${ancho}" height="${H - mt - mb}" class="hit" data-tip="${esc(it.tip)}"${it.det != null ? ` data-det="${esc(it.det)}"` : ''}/>`;
+    // El área tocable llega hasta el borde de abajo: el número del eje no es un texto aparte que el celular pueda buscar.
+    s += `<rect x="${ml + i * ancho}" y="${mt}" width="${ancho}" height="${H - mt}" class="hit" data-tip="${esc(it.tip)}"${it.det != null ? ` data-det="${esc(it.det)}"` : ''}/>`;
     if (i % cada === 0) s += `<text x="${ml + i * ancho + ancho / 2}" y="${H - 8}" class="eje" text-anchor="middle">${esc(it.et)}</text>`;
   });
   return s + '</svg>';
@@ -83,8 +84,8 @@ export function torta(partes, { centro = '', subcentro = '', vacio = 'Sin datos 
 const PASOS = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
 export function calor(grid, dias, { fmtTip }) {
   const max = Math.max(1, ...grid.flat().map(c => c.ventas));
-  let s = '<div class="calor"><span></span>';
-  for (let h = 0; h < 24; h++) s += `<span class="hr">${h % 3 === 0 ? h : ''}</span>`;
+  let s = '<div class="calor-box"><div class="calor"><span></span>';
+  for (let h = 0; h < 24; h++) s += `<span class="hr${h % 6 ? ' hr-fino' : ''}">${h % 3 === 0 ? h : ''}</span>`;
   grid.forEach((fila, d) => {
     s += `<span class="et">${dias[d]}</span>`;
     fila.forEach((c, h) => {
@@ -92,7 +93,7 @@ export function calor(grid, dias, { fmtTip }) {
       s += `<span class="cel" style="background:${bg}" data-tip="${esc(fmtTip(d, h, c))}"${c.ventas ? ` data-det="calor:${d}:${h}"` : ''}></span>`;
     });
   });
-  s += '</div><div class="escala"><span class="muted">Menos</span>' + PASOS.map(p => `<i style="background:${p}"></i>`).join('') + '<span class="muted">Más</span></div>';
+  s += '</div><div class="escala"><span class="muted">Menos</span>' + PASOS.map(p => `<i style="background:${p}"></i>`).join('') + '<span class="muted">Más</span></div></div>';
   return s;
 }
 
@@ -137,17 +138,60 @@ export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], mues
   return s + '</svg>';
 }
 
-// Tooltip único para todo el panel.
+// Tooltip único para todo el panel. Con el mouse sigue al cursor. Con el dedo queda fijo al tocar,
+// porque en el celular no hay "hover" y Chrome, si el número del eje es texto, abre "Presiona para buscar".
+const MARCA_GRAFICO = '.svg [data-tip], .calor [data-tip], .torta [data-tip], .seg[data-tip], .prod-barra [data-tip]';
 export function activarTooltips(raiz) {
-  const tip = document.createElement('div'); tip.className = 'tooltip'; tip.hidden = true; document.body.appendChild(tip);
+  const tip = document.createElement('div'); tip.className = 'tooltip'; tip.hidden = true; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip);
+  let anclado = null, toque = null, fueToque = false;
+  const tactil = e => e.pointerType === 'touch' || e.pointerType === 'pen';
+  const colocar = (cx, cy) => {
+    const w = tip.offsetWidth, h = tip.offsetHeight, m = 8;
+    const left = Math.max(m, Math.min(cx - w / 2, window.innerWidth - w - m));
+    let top = cy - h - 14;
+    if (top < m) top = Math.min(cy + 18, window.innerHeight - h - m);
+    tip.style.transform = `translate(${left}px, ${top}px)`;
+  };
+  const mostrar = (el, x, y) => {
+    const txt = el?.dataset?.tip;
+    if (!txt) { tip.hidden = true; anclado = null; return; }
+    tip.textContent = txt; tip.hidden = false; colocar(x, y);
+  };
   raiz.addEventListener('pointerover', e => {
+    if (tactil(e) || anclado) return;
     const el = e.target.closest('[data-tip]'); if (!el) return;
-    tip.textContent = el.dataset.tip; tip.hidden = false;
+    mostrar(el, e.clientX, e.clientY);
   });
   raiz.addEventListener('pointermove', e => {
-    if (tip.hidden) return;
-    const x = Math.min(window.innerWidth - tip.offsetWidth - 8, e.clientX + 14), y = e.clientY + 16 + tip.offsetHeight > window.innerHeight ? e.clientY - tip.offsetHeight - 10 : e.clientY + 16;
-    tip.style.transform = `translate(${Math.max(8, x)}px, ${y}px)`;
+    if (anclado || tip.hidden || tactil(e)) return;
+    colocar(e.clientX, e.clientY);
   });
-  raiz.addEventListener('pointerout', e => { if (e.target.closest('[data-tip]') && !e.relatedTarget?.closest?.('[data-tip]')) tip.hidden = true; });
+  raiz.addEventListener('pointerout', e => {
+    if (anclado) return;
+    if (e.target.closest('[data-tip]') && !e.relatedTarget?.closest?.('[data-tip]')) tip.hidden = true;
+  });
+  raiz.addEventListener('pointerdown', e => {
+    if (!tactil(e)) { fueToque = false; return; }
+    toque = { x: e.clientX, y: e.clientY };
+    fueToque = true;
+  });
+  raiz.addEventListener('pointerup', e => {
+    if (!tactil(e)) return;
+    const movido = toque && Math.hypot(e.clientX - toque.x, e.clientY - toque.y) > 12;
+    toque = null;
+    if (movido) return;
+    const el = e.target.closest('[data-tip]');
+    if (!el) { tip.hidden = true; anclado = null; return; }
+    anclado = el;
+    mostrar(el, e.clientX, e.clientY);
+  });
+  // El tap en una barra o un cuadro muestra el dato y no abre el listado (eso queda para el mouse).
+  raiz.addEventListener('click', e => {
+    if (!fueToque) return;
+    fueToque = false;
+    if (e.target.closest(MARCA_GRAFICO)) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  raiz.addEventListener('contextmenu', e => { if (e.target.closest('.svg, .calor, .torta, .prod-barra, .rank, .prop')) e.preventDefault(); });
+  raiz.addEventListener('selectstart', e => { if (e.target.closest('.svg, .calor, .torta, .prod-barra, .rank, .prop')) e.preventDefault(); });
+  window.addEventListener('scroll', () => { if (anclado) { tip.hidden = true; anclado = null; } }, true);
 }
