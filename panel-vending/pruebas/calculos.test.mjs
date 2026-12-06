@@ -376,3 +376,79 @@ test('reconexiones (04/12): cuenta 24 h y 7 días, corta / larga según el umbra
   const p2 = C.produccion([], ahora - 12 * H, ahora, ahora, { estados: est.filter(e => e.maquina_id === 'M' && e.origen === 'estado') });
   assert.deepEqual(p1.tot, p2.tot);
 });
+
+test('deduplicar avisos: mismo tipo en menos de 5 min queda el primero; tipos distintos no se unen', () => {
+  const t0 = AR('2026-12-05T06:34:00');
+  const xs = [
+    { ms: t0, tipo: 'lleno', origen: 'evento' },
+    { ms: t0 + 60000, tipo: 'lleno', origen: 'estado' },
+    { ms: t0 + 4 * 60000, tipo: 'vacio', origen: 'evento' },
+    { ms: t0 + 6 * 60000, tipo: 'lleno', origen: 'evento' },
+  ];
+  const d = C.deduplicarAvisos(xs);
+  assert.equal(d.length, 3);
+  assert.equal(d[0].ms, t0);
+  assert.equal(d[0].origen, 'evento');
+  assert.equal(d[1].tipo, 'vacio');
+  assert.equal(d[2].ms, t0 + 6 * 60000);           // 6 min después: otro aviso
+  const juntos = C.deduplicarAvisos([
+    { ms: t0, tipo: 'vacio', origen: 'evento' },
+    { ms: t0 + 60000, tipo: 'vacio', origen: 'estado' },
+  ]);
+  assert.equal(juntos.length, 1);
+  assert.equal(juntos[0].origen, 'evento');
+  assert.equal(C.DEDUP_AVISOS_MS, 5 * 60000);
+});
+
+test('avisos de depósito lleno del 05/12: el evento y el estado un minuto después cuentan como uno (2 avisos, 18 kg de error promedio)', () => {
+  // Caso de Cristián (05/12): «Depósito lleno» a las 06:34 y 10:59, y un minuto después «Depósito lleno (estado)».
+  // Sin unificar: 4 avisos y 9 kg de promedio (36, 0, 0, 0). Con unificar: 2 avisos y 18 kg (36 y 0).
+  const par = C.parametrosStock({ stock: { capacidad_kg: 100, produccion_kg_dia: 136 * 24, derretimiento_kg_h: 0 } });
+  const ev = (ms, codigo) => ({ ms, codigo });
+  const es = (ms, o) => ({ ms, encendida: true, fabricando: false, lleno: false, falta_hielo: false, ...o });
+  const tVacio = AR('2026-12-05T05:34:00');
+  const t634 = AR('2026-12-05T06:34:00');
+  const t635 = AR('2026-12-05T06:35:00');
+  const t1059 = AR('2026-12-05T10:59:00');
+  const t1100 = AR('2026-12-05T11:00:00');
+  const desde = AR('2026-12-05T00:00:00'), hasta = AR('2026-12-06T00:00:00'), ahora = AR('2026-12-05T12:00:00');
+  const brutos = [
+    { ms: t634, tipo: 'lleno', origen: 'evento' },
+    { ms: t635, tipo: 'lleno', origen: 'estado' },
+    { ms: t1059, tipo: 'lleno', origen: 'evento' },
+    { ms: t1100, tipo: 'lleno', origen: 'estado' },
+  ];
+  const unicos = C.deduplicarAvisos(brutos);
+  assert.equal(unicos.length, 2);
+  assert.deepEqual(unicos.map(a => [C.fechaHoraTxt(a.ms), a.origen]), [['05/12/2026 06:34', 'evento'], ['05/12/2026 10:59', 'evento']]);
+
+  const eventos = [ev(tVacio, '061'), ev(tVacio, '041'), ev(t634, '051'), ev(t1059, '051')];
+  const estados = [es(t635, { lleno: true }), es(t1100, { lleno: true })];
+  const st = C.stockHielo(par, eventos, [], desde, hasta, ahora, null, null, { estados });
+  assert.equal(st.correcciones.length, 2);
+  assert.equal(st.correcciones[0].tipo, 'lleno');
+  assert.equal(st.correcciones[0].origen, 'evento');
+  assert.equal(st.correcciones[0].ms, t634);
+  assert.ok(Math.abs(st.correcciones[0].error - 36) < 1e-6, String(st.correcciones[0].error));
+  assert.equal(st.correcciones[1].ms, t1059);
+  assert.ok(Math.abs(st.correcciones[1].error - 0) < 1e-6, String(st.correcciones[1].error));
+  const mae = st.correcciones.reduce((s, c) => s + Math.abs(c.error), 0) / st.correcciones.length;
+  assert.ok(Math.abs(mae - 18) < 1e-6, String(mae));
+  // el modelo se ajusta en el primer aviso, no otra vez un minuto después
+  assert.equal(st.ancla.ms, t1059);
+  assert.equal(st.ancla.origen, 'evento');
+});
+
+test('a igual instante queda el evento, y dos eventos del mismo ms no se invierten', () => {
+  const t = AR('2026-12-05T06:34:00');
+  const par = C.parametrosStock({ stock: { capacidad_kg: 100, produccion_kg_dia: 0, derretimiento_kg_h: 0 } });
+  const mismo = C.stockHielo(par, [{ ms: t, codigo: '051' }], [], t, t + 60000, t + 60000, null, null, {
+    estados: [{ ms: t, encendida: true, fabricando: false, lleno: true, falta_hielo: false }],
+  });
+  assert.equal(mismo.ancla.origen, 'evento');
+  assert.equal(mismo.ancla.tipo, 'lleno');
+  // 061 y después 051 en el mismo ms: se conserva el orden de llegada y queda el lleno
+  const dos = C.stockHielo(par, [{ ms: t, codigo: '061' }, { ms: t, codigo: '051' }], [], t, t + 60000, t + 60000);
+  assert.equal(dos.ancla.tipo, 'lleno');
+  assert.equal(dos.ancla.kg, 100);
+});

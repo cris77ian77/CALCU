@@ -4,8 +4,8 @@
 import * as C from './calculos.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.6';
-export const FECHA_PANEL = '04/12/2026';
+export const VERSION_PANEL = '3.6.1';
+export const FECHA_PANEL = '06/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const WHATSAPP_BOT = '5493412426568';
 const $ = s => document.querySelector(s);

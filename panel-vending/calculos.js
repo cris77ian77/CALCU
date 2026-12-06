@@ -293,6 +293,20 @@ const H = 3600000;
 //  - Mientras la máquina dice «Falta hielo», el depósito está en 0 (aunque ya esté fabricando): recién cuando se apaga el aviso empieza a sumar.
 //  - Cuando dice «Depósito de hielo lleno», está al 100 %; desde ahí, con la máquina parada, corre el derretimiento por temperatura.
 // extra.estados: cambios de estado guardados por el servidor (vending_estados) · extra.cortes: tramos sin conexión de la placa.
+/** Ventana para unir el aviso del evento y el del estado (p. ej. «Depósito lleno» y «Depósito lleno (estado)»). */
+export const DEDUP_AVISOS_MS = 5 * 60000;
+/** Avisos del mismo tipo a menos de `ventanaMs` cuentan como uno: se queda el primero. «Depósito lleno» y «Depósito lleno (estado)» son el mismo tipo. */
+export function deduplicarAvisos(anclas, ventanaMs = DEDUP_AVISOS_MS) {
+  const out = [];
+  for (const a of anclas) {
+    let prev = null;
+    for (let i = out.length - 1; i >= 0; i--) if (out[i].tipo === a.tipo) { prev = out[i]; break; }
+    if (prev && a.ms - prev.ms <= ventanaMs) continue;
+    out.push(a);
+  }
+  return out;
+}
+
 export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.now(), estado = null, temp = null, extra = {}) {
   const C = params.capacidad_kg, P = params.produccion_kg_h, conTemp = usaTemperatura(params, temp);
   const anclas = eventos.filter(e => e.ms != null && e.ms <= ahora && ['051', '061'].includes(String(e.codigo ?? '').trim()))
@@ -308,18 +322,20 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
     else if (e.lleno && !(previo && previo.lleno)) anclas.push({ ms: e.ms, kg: C, tipo: 'lleno', origen: 'estado' });
     previo = e;
   }
-  anclas.sort((a, b) => a.ms - b.ms);
+  // a igual instante, el evento va antes que el estado, para que al unificar quede el aviso original
+  anclas.sort((a, b) => a.ms - b.ms || (a.origen === b.origen ? 0 : a.origen === 'evento' ? -1 : 1));
+  const avisos = deduplicarAvisos(anclas);
   const fin = Math.min(hasta, ahora);
   const vacio = { params, sinAncla: true, serie: [], correcciones: [], actual: null, ancla: null, balance: null };
-  if (!anclas.length) return vacio;
-  const previas = anclas.filter(a => a.ms <= desde);
-  const ini = previas.length ? previas[previas.length - 1] : anclas[0];
+  if (!avisos.length) return vacio;
+  const previas = avisos.filter(a => a.ms <= desde);
+  const ini = previas.length ? previas[previas.length - 1] : avisos[0];
   const prod = produccion(eventos, ini.ms, ahora + 1, ahora + 1, { estados: extra.estados, cortes: extra.cortes });
   // puntos donde cambia algo, en orden: cambio de marcha/parada, venta, aviso, falta hielo
   const pts = [];
   for (const t of prod.tramos) pts.push({ ms: t.desde, tipo: 'tramo', estado: t.estado });
   for (const v of ventas) if (esKgMaquina(v) && v.fecha_ms > ini.ms && v.fecha_ms <= ahora) pts.push({ ms: v.fecha_ms, tipo: 'venta', kg: v.kg });
-  for (const a of anclas) if (a.ms > ini.ms) pts.push({ ...a, tipo: 'ancla', ancla: a.tipo });
+  for (const a of avisos) if (a.ms > ini.ms) pts.push({ ...a, tipo: 'ancla', ancla: a.tipo });
   for (const e of hist) if (e.ms > ini.ms) pts.push({ ms: e.ms, tipo: 'falta', on: e.falta });
   if (conTemp) for (let x = Math.floor(ini.ms / H) * H + H; x < ahora; x += H) pts.push({ ms: x, tipo: 'hora' });   // la temperatura cambia cada hora
   pts.push({ ms: ahora, tipo: 'fin' });
