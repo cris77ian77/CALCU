@@ -3,6 +3,7 @@
 // El panel solo consulta y gestiona registros: el cobro, la cancelación y los pulsos siguen en el sistema de vending.
 import * as C from './calculos.js';
 import * as V from './vista.js';
+import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
 export const VERSION_PANEL = '3.8.0';
@@ -380,6 +381,45 @@ function pedirRender() { if (!renderPendiente) { renderPendiente = true; request
 function mostrarPanel() { $('#login').hidden = true; render(); }
 function avisar(t) { const a = $('#aviso'); a.textContent = t; a.hidden = false; clearTimeout(avisar.t); avisar.t = setTimeout(() => { a.hidden = true; }, 8000); }
 
+let uiAbiertos = new Set();
+let uiScrolls = new Map();
+function leerUi(root) {
+  if (!root) return { detalles: [], scrolls: [] };
+  const detalles = [...root.querySelectorAll('details')].map(el => ({
+    clave: Ui.claveDetalle({ persist: el.dataset.persist || '', resumen: el.querySelector('summary')?.textContent || '', tarjeta: el.closest('.card')?.querySelector('h2')?.textContent || '' }),
+    abierto: !!el.open,
+  }));
+  const scrolls = [...root.querySelectorAll('.tabla-scroll')].map(el => {
+    const card = el.closest('.card') || root;
+    return {
+      clave: Ui.claveScroll({ persist: el.dataset.persist || '', tarjeta: card.querySelector('h2')?.textContent || '', encabezado: el.querySelector('thead')?.textContent || '', indice: [...card.querySelectorAll('.tabla-scroll')].indexOf(el) }),
+      scrollLeft: el.scrollLeft || 0,
+    };
+  });
+  return { detalles, scrolls };
+}
+function capturarUi() {
+  const partes = ['#contenido', '#selector', '#modal-cuerpo'].map(s => leerUi(document.querySelector(s)));
+  uiAbiertos = Ui.fusionarAbiertos(uiAbiertos, partes.flatMap(p => p.detalles));
+  uiScrolls = Ui.fusionarScrolls(uiScrolls, partes.flatMap(p => p.scrolls));
+}
+function restaurarUi(root) {
+  if (!root) return;
+  root.querySelectorAll('details').forEach(el => {
+    const clave = Ui.claveDetalle({ persist: el.dataset.persist || '', resumen: el.querySelector('summary')?.textContent || '', tarjeta: el.closest('.card')?.querySelector('h2')?.textContent || '' });
+    if (Ui.debeEstarAbierto(uiAbiertos, clave)) el.open = true;
+  });
+  const pendientes = [];
+  root.querySelectorAll('.tabla-scroll').forEach(el => {
+    const card = el.closest('.card') || root;
+    const clave = Ui.claveScroll({ persist: el.dataset.persist || '', tarjeta: card.querySelector('h2')?.textContent || '', encabezado: el.querySelector('thead')?.textContent || '', indice: [...card.querySelectorAll('.tabla-scroll')].indexOf(el) });
+    const x = Ui.scrollDe(uiScrolls, clave);
+    if (x) pendientes.push([el, x]);
+  });
+  const aplicar = () => pendientes.forEach(([el, x]) => { el.scrollLeft = x; });
+  aplicar();
+  if (pendientes.length) requestAnimationFrame(aplicar);
+}
 function aplicarTabs() {
   const simple = esSimple();
   const conHielo = maquinasVisibles().some(C.esHielo);
@@ -398,6 +438,7 @@ function aplicarTabs() {
 }
 function render() {
   if (!S.rol) return;
+  capturarUi();
   S.detalles.clear(); cacheVentas = null;
   renderConexion();
   document.body.classList.toggle('vista-simple', esSimple());
@@ -407,6 +448,7 @@ function render() {
   if (S.elegida === null && !(misMaquinas()?.length === 1)) {
     $('#selector').hidden = false; $('#panel').hidden = true; $('#nombre-maq').textContent = '';
     $('#selector').innerHTML = vSelector();
+    restaurarUi($('#selector'));
     return;
   }
   $('#selector').hidden = true; $('#panel').hidden = false;
@@ -417,6 +459,7 @@ function render() {
     ? { inicio: vInicioSimple, ventas: vVentasSimple, horarios: vHorarios, avisos: vAvisos }
     : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos };
   $('#contenido').innerHTML = (vistas[S.tab] || (esSimple() ? vInicioSimple : vInicio))();
+  restaurarUi($('#contenido'));
 }
 
 function renderConexion() {
@@ -1056,7 +1099,7 @@ function vStock() {
       const viejo = new Map(stViejo.correcciones.map(c => [c.ms + '|' + c.tipo, c]));
       const cmp = mae != null && maeV != null ? (Math.abs(mae - maeV) >= 0.05 ? ` (con la producción fija, ${kgTxt(maeV)})` : ' (igual que con la producción fija)') : '';
       const difTxt = e => e == null || !Number.isFinite(e) ? '—' : (e >= 0 ? '+' : '') + kgTxt(e);
-      const tablaC = cs.length ? `<details class="canales"><summary>Ver cuánto se equivocó el modelo en los ${cs.length} avisos${mae != null ? ' (en promedio ' + kgTxt(mae) + cmp + ')' : ''}</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Aviso</th><th class="num">Con la tabla</th><th class="num">Con producción fija</th><th class="num">Real</th><th class="num">Diferencia</th><th class="num">Antes</th><th class="num">Desde el aviso anterior</th></tr></thead><tbody>${cs.slice(0, 60).map(c => {
+      const tablaC = cs.length ? `<details class="canales" data-persist="modelo-${esc(m.id)}"><summary>Ver cuánto se equivocó el modelo en los ${cs.length} avisos${mae != null ? ' (en promedio ' + kgTxt(mae) + cmp + ')' : ''}</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Aviso</th><th class="num">Con la tabla</th><th class="num">Con producción fija</th><th class="num">Real</th><th class="num">Diferencia</th><th class="num">Antes</th><th class="num">Desde el aviso anterior</th></tr></thead><tbody>${cs.slice(0, 60).map(c => {
         const v = viejo.get(c.ms + '|' + c.tipo);
         return `<tr><td>${C.fechaHoraTxt(c.ms)}</td><td>${c.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo'}${c.origen === 'estado' ? ' (estado)' : ''}</td><td class="num">${kgTxt(c.modelado)}</td><td class="num">${v ? kgTxt(v.modelado) : '—'}</td><td class="num">${kgTxt(c.real)}</td><td class="num">${difTxt(c.error)}</td><td class="num">${difTxt(v ? v.error : null)}</td><td class="num">${horasTxt(c.horas)}</td></tr>`;
       }).join('')}</tbody></table></div>
@@ -1201,7 +1244,7 @@ function formCostos(id) {
       <label>kWh que marca el medidor<input name="l_kwh" inputmode="decimal" placeholder="Ej. 12345,6"></label>
       <label style="grid-column:1/-1">Nota (opcional)<input name="l_nota" maxlength="120" placeholder="Ej. depósito lleno, máquina parada"></label>
       ${ls.length ? `<div style="grid-column:1/-1"><h3>Lecturas cargadas</h3>${ls.map(l => `<label class="check"><input type="checkbox" name="borrar" value="${l.ms}"> Borrar ${C.fechaHoraTxt(l.ms)} · ${numFmt.format(l.kwh)} kWh${l.nota ? ' · ' + esc(l.nota) : ''}</label>`).join('')}</div>` : ''}
-      <details style="grid-column:1/-1"><summary>Cargar el consumo a mano (opcional)</summary>
+      <details data-persist="costos-manual" style="grid-column:1/-1"><summary>Cargar el consumo a mano (opcional)</summary>
         <p class="ayuda">Si lo dejás vacío se calcula con las lecturas. Con una sola pareja de lecturas hace falta el de stand by.</p>
         <label>En producción (kW)<input name="kw_marcha" inputmode="decimal" value="${esc(v('kw_marcha'))}"></label>
         <label>En stand by (kW)<input name="kw_standby" inputmode="decimal" value="${esc(v('kw_standby'))}"></label>
@@ -1351,10 +1394,10 @@ function vEventos() {
     const escala = `<div class="prod-escala"><i></i><div>${[0, 6, 12, 18, 24].map(x => `<span style="left:${x / 24 * 100}%">${x} h</span>`).join('')}</div><i></i></div>`;
     const ley = `<div class="prod-ley">${['marcha', 'lleno', 'falla', 'parada', 'sin_conexion', 'sin_dato'].map(k => `<span><i class="${k}"></i>${esc(C.ESTADO_PRODUCCION[k])}</span>`).join('')}</div>`;
     const lista = p.tramos.filter(t => t.estado !== 'sin_dato').slice().reverse().slice(0, 60);
-    const tabla = `<details class="canales"><summary>Ver los ${p.tramos.filter(t => t.estado !== 'sin_dato').length} tramos</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th>Duración</th><th>Estado</th><th>Motivo</th></tr></thead><tbody>${lista.map(t =>
+    const tabla = `<details class="canales" data-persist="tramos-${esc(m.id)}"><summary>Ver los ${p.tramos.filter(t => t.estado !== 'sin_dato').length} tramos</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th>Duración</th><th>Estado</th><th>Motivo</th></tr></thead><tbody>${lista.map(t =>
       `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${t.hasta >= t0 - 60000 ? 'sigue' : C.fechaHoraTxt(t.hasta)}</td><td>${hs(t.hasta - t.desde)}</td><td>${esc(C.ESTADO_PRODUCCION[t.estado])}</td><td>${esc(t.motivo || '')}</td></tr>`).join('')}</tbody></table></div></details>`;
     const lls = [...p.ciclos.map(c => ({ ...c, tipo: 'Desde vacío' })), ...p.reposiciones.map(c => ({ ...c, tipo: 'Reposición' }))].sort((a, b) => b.desde - a.desde);
-    const tablaLl = lls.length ? `<details class="canales"><summary>Ver los ${lls.length} llenados del depósito</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Empezó</th><th>Se llenó</th><th>Tipo</th><th>Tiempo total</th><th>Fabricando</th><th>Paradas</th></tr></thead><tbody>${lls.slice(0, 60).map(c =>
+    const tablaLl = lls.length ? `<details class="canales" data-persist="llenados-${esc(m.id)}"><summary>Ver los ${lls.length} llenados del depósito</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Empezó</th><th>Se llenó</th><th>Tipo</th><th>Tiempo total</th><th>Fabricando</th><th>Paradas</th></tr></thead><tbody>${lls.slice(0, 60).map(c =>
       `<tr><td>${C.fechaHoraTxt(c.desde)}</td><td>${C.fechaHoraTxt(c.hasta)}</td><td>${c.tipo}</td><td>${hs(c.dur)}</td><td>${hs(c.marcha)}</td><td>${c.pausa ? hs(c.pausa) : '—'}</td></tr>`).join('')}</tbody></table></div></details>` : '';
     h += tarjeta(titulo, ahoraTxt + kpis + ley + escala + `<div class="prod-dias">${filas}</div>` + tablaLl + tabla, { ancha: true,
       ayuda: 'Armado con el historial de la máquina: arranca cuando anota «Fabricando hielo» y para cuando anota «Depósito de hielo lleno» o una falla o protección (alta o baja presión, agua, fabricación). Pasá el dedo o el mouse por la barra para ver cada tramo. El llenado desde vacío cuenta desde que arranca a fabricar después de «Falta hielo» hasta «Depósito lleno», con las paradas del medio incluidas; si vuelve a fabricar después de vender algunas bolsas, es una reposición.' });
