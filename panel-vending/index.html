@@ -214,8 +214,10 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .btn-app:hover { filter: brightness(1.08); } .btn-app.rojo, .app-fila .val.btn-app.rojo { background: #d9534f; }
 .app-fila .val.btn-app { background: #4caf50; color: #fff; border: 0; padding: 0; }
 .app-fila .val.btn-app.rojo { background: #d9534f; }
-.app-fila .val.par { gap: 6px; padding: 4px 6px; } .app-fila .val.par .btn-app { flex: 1; padding: 0 10px; }
-.app-fila .val.par input { width: 52px; border: 1px solid var(--borde); border-radius: 6px; padding: 5px 6px; font: inherit; background: var(--sup); color: var(--tinta); }
+.app-fila .val.par { gap: 6px; padding: 4px 6px; } .app-fila .val.par .btn-app { flex: 0 0 auto; padding: 0 10px; }
+.app-fila.remoto { grid-template-columns: minmax(0, 1fr) minmax(168px, 1.35fr); }
+@media (max-width: 720px) { .app-fila.remoto { grid-template-columns: 1fr; } }
+.app-fila .val.par input, .app-fila .val.par select { flex: 1 1 auto; min-width: 0; width: 100%; border: 1px solid var(--borde); border-radius: 6px; padding: 5px 6px; font: inherit; background: var(--sup); color: var(--tinta); }
 details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { cursor: pointer; color: var(--marca2); }
 .btn-link { border: 0; background: none; padding: 0; color: var(--marca2); text-decoration: underline; cursor: pointer; font-size: inherit; }
 .txt-alerta { color: var(--critico); font-size: .74rem; font-weight: 600; }

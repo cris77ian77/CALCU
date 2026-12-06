@@ -5,8 +5,9 @@ import * as C from './calculos.js';
 import * as V from './vista.js';
 import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
+import { nombreCanal } from './nombre-canal.js';
 
-export const VERSION_PANEL = '3.9.0';
+export const VERSION_PANEL = '3.10.0';
 export const FECHA_PANEL = '06/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -525,7 +526,7 @@ function renderFiltros() {
   };
   const maqs = Object.values(S.maquinas);
   opciones('#f-sede', [...new Set(maqs.map(m => m.sede || 'Sin sede'))].sort().map(s => [s, s]), 'Todas las ubicaciones');
-  const prods = new Map(); for (const v of todasVentas()) if (!S.elegida || v.maquina_id === S.elegida) prods.set(v.producto_id + '|' + v.producto, v.producto + (v.producto_detalle ? ' · ' + v.producto_detalle.toLowerCase() : ''));
+  const prods = new Map(); for (const v of todasVentas()) if (!S.elegida || v.maquina_id === S.elegida) { const det = textoDetalle(v); prods.set(v.producto_id + '|' + v.producto, v.producto + (det ? ' · ' + det.toLowerCase() : '')); }
   opciones('#f-producto', [...prods].sort((a, b) => a[0].localeCompare(b[0])), 'Todos los productos');
   // solo los medios que aparecen en las ventas cargadas de la selección (más el elegido, para no perderlo)
   const usados = new Set(todasVentas().filter(v => !S.elegida || v.maquina_id === S.elegida).map(v => v.medio));
@@ -576,6 +577,13 @@ function filaContacto(m) {
     : `<dt>Último contacto${q}</dt><dd>${t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd>`;
   return fila + (C.esHielo(m) ? filaContactoMaquina(m) : '');
 }
+// "Canal N" no es un producto: se cambia por el nombre (kg y tipo guardados, o la config actual).
+function textoDetalle(v) {
+  const det = String(v?.producto_detalle || '').trim();
+  if (!/^canal\s+\d+$/i.test(det)) return v?.producto_detalle || '';
+  const canal = v.canal ?? v.registro_maquina?.canal ?? det.match(/\d+/)[0];
+  return nombreCanal(S.maquinas[v.maquina_id], canal, v);
+}
 function textoPulsos(v) {
   if (v.origen === 'pukuicloud') return `<span class="muted">${v.kg != null ? numFmt.format(v.kg) + ' kg pesados' : 'Sin dato'}</span>`;
   return v.estado_entrega === 'no_corresponde' ? '<span class="muted">—</span>' : `<span class="muted">${esc(C.ESTADO_ENTREGA[v.estado_entrega] || 'Sin dato')}</span>`;
@@ -588,9 +596,10 @@ function tablaVentas(lista, { max = 50, conMaquina = !S.elegida && Object.keys(S
   const pie = ord.length > max ? `<div class="muted pie">Mostrando ${max} de ${ord.length}${simple ? '' : '. La exportación incluye todas'}.</div>` : '';
   const filas = ord.slice(0, max).map(v => {
     const noPago = C.pagoSimple(v).clave === 'no';
+    const det = textoDetalle(v);
     return `<tr class="fila${noPago ? ' tenue' : ''}" data-venta="${esc(v.id)}" tabindex="0">
       <td>${C.fechaTxt(v.fecha_ms).slice(0, 5)} ${C.horaTxt(v.fecha_ms)}</td>${conMaquina ? `<td>${esc(nombreMaq(v.maquina_id))}</td>` : ''}
-      <td>${esc(v.producto)} ${simple && /^canal\s+\d+$/i.test(v.producto_detalle || '') ? '' : `<span class="muted">${esc(v.producto_detalle || '')}</span>`}${v.prueba ? ' <span class="chip prueba">Prueba</span>' : ''}</td>
+      <td>${esc(v.producto)}${det ? ` <span class="muted">${esc(det)}</span>` : ''}${v.prueba ? ' <span class="chip prueba">Prueba</span>' : ''}</td>
       <td class="num">${pesos(v.monto)}${v.devuelto ? `<br><span class="muted">− ${pesos(v.devuelto)} devuelto</span>` : ''}</td>
       <td>${esc(C.MEDIOS[v.medio] || 'Sin dato')}</td><td>${chipPago(v)}</td>${simple ? '' : `<td>${textoPulsos(v)}</td>`}</tr>`;
   }).join('');
@@ -687,8 +696,8 @@ function pulsosPreciosQr(f) {
 const ESTADO_COMANDO = { pendiente: 'Esperando al servidor', enviando: 'Enviado a la máquina', ok: 'Confirmado por la máquina', error: 'La máquina respondió con error',
   sin_respuesta: 'La máquina no confirmó', vencido: 'No se envió (llegó tarde)', rechazado: 'Rechazado por el servidor' };
 const textoComando = c => c.accion === 'control' ? (CONTROLES_HIELO.find(x => x.dato === c.dato)?.txt || 'Control ' + c.dato)
-  : c.accion === 'remoto' ? 'Entregar hielo sin cobro (canal ' + c.canal + ')' : c.accion === 'actualizar' ? 'Actualizar los datos'
-  : c.accion === 'ajustes' ? 'Cambiar ajustes: ' + Object.keys(c.cambios || {}).map(etqAjuste).join(', ') : c.accion;
+  : c.accion === 'remoto' ? 'Entregar hielo sin cobro (' + nombreCanal(S.maquinas[c.maquina_id], c.canal) + ')' : c.accion === 'actualizar' ? 'Actualizar los datos'
+  : c.accion === 'ajustes' ? 'Cambiar ajustes: ' + Object.keys(c.cambios || {}).map(k => etqAjuste(k, S.maquinas[c.maquina_id])).join(', ') : c.accion;
 
 // Ajustes que se pueden cambiar desde el panel (mismas claves que el servidor polair-hielo, src/mapeo.js AJUSTES_HIELO).
 const AJ_GENERALES = [['luz_on', 'Encendido de la luz', 'hora'], ['luz_off', 'Apagado de la luz', 'hora'],
@@ -696,10 +705,10 @@ const AJ_GENERALES = [['luz_on', 'Encendido de la luz', 'hora'], ['luz_off', 'Ap
   ['vuelto', 'Valor del vuelto', 'cent'], ['retardo_bolsa', 'Retardo de caída de bolsa', 'entero'], ['sellado', 'Tiempo de sellado', 'entero'],
   ['bolsas', 'Cantidad de bolsas', 'entero'], ['tipo_bolsa', 'Tipo de bolsa (Bags type)', 'entero'], ['unidad_peso', 'Unidad de peso (Weight unit, 1 = KG)', 'entero']];
 const AJ_CANAL = [['seleccion', 'tipo de venta', 'entero'], ['cantidad', 'cantidad (kg)', 'cent'], ['precio', 'precio', 'cent'], ['peso_ad', 'peso (AD)', 'entero']];
-function etqAjuste(k) {
+function etqAjuste(k, maquina) {
   const g = AJ_GENERALES.find(x => x[0] === k); if (g) return g[1];
   const m = k.match(/^c(\d+)_(.+)$/), c = m && AJ_CANAL.find(x => x[0] === m[2]);
-  return c ? 'canal ' + m[1] + ' ' + c[1] : k;
+  return c ? nombreCanal(maquina, m[1], 'tecnico') + ' ' + c[1] : k;
 }
 // Valor escrito -> forma normal ('07:05', '500.00', '42'); vacío = null. Lanza un error si no es válido.
 function normAjuste(tipo, v, etq) {
@@ -714,10 +723,32 @@ function normAjuste(tipo, v, etq) {
   if (!/^\d+(\.\d{1,2})?$/.test(s)) throw new Error(etq + ': número con hasta 2 decimales'); return Number(s).toFixed(2);
 }
 function valoresAjustes(cf0) {                           // { clave: [tipo, etiqueta, valor actual normalizado] }
-  const out = {}, cf = cfAjustes(cf0);
+  const out = {}, cf = cfAjustes(cf0), maq = { hielo: { config: cf } };
   for (const [k, etq, tipo] of AJ_GENERALES) out[k] = [tipo, etq, normAjuste(tipo, cf[k], etq)];
-  for (const c of cf.canales || []) for (const [k, etq, tipo] of AJ_CANAL) out[`c${c.canal}_${k}`] = [tipo, 'Canal ' + c.canal + ' ' + etq, normAjuste(tipo, c[k], etq)];
+  for (const c of cf.canales || []) for (const [k, etq, tipo] of AJ_CANAL) out[`c${c.canal}_${k}`] = [tipo, nombreCanal(maq, c.canal, 'tecnico') + ' ' + etq, normAjuste(tipo, c[k], etq)];
   return out;
+}
+
+// Canales en uso arriba. Los de seleccion 0 van en un desplegable cerrado, que el redibujado recuerda si se abrió.
+function bloqueCanales(id, canales, fila, { form = false } = {}) {
+  const uso = [], sin = [];
+  for (const c of canales || []) (Number(c.seleccion) === 0 ? sin : uso).push(c);
+  const cls = form ? 'tabla tabla-aj' : 'tabla tabla-canales';
+  const head = `<thead><tr><th>Canal</th><th>Tipo de venta</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead>`;
+  const tabla = lista => `<div class="tabla-scroll"><table class="${cls}">${head}<tbody>${lista.map(fila).join('')}</tbody></table></div>`;
+  let h = uso.length ? tabla(uso) : '';
+  if (sin.length) {
+    const persist = (form ? 'canales-sin-uso-form-' : 'canales-sin-uso-') + id;
+    h += `<details class="canales" data-persist="${esc(persist)}"><summary>Canales sin uso (${sin.length})</summary>${tabla(sin)}</details>`;
+  }
+  return h;
+}
+function htmlRemoto(m) {
+  const canales = (cfAjustes(m.hielo?.config || {}).canales || []).filter(c => Number(c.seleccion) > 0);
+  if (!canales.length) return `<div class="app-fila verde remoto"><span class="et">Hielo remoto (sin cobro)</span><span class="val">Sin canales en uso</span></div>`;
+  const opts = canales.map(c => `<option value="${c.canal}">${esc(nombreCanal(m, c.canal))}</option>`).join('');
+  return `<div class="app-fila verde remoto"><span class="et">Hielo remoto (sin cobro)</span>
+    <span class="val par"><select id="canal-${esc(m.id)}" aria-label="Producto a entregar">${opts}</select><button class="btn-app" data-remoto="${esc(m.id)}">▶</button></span></div>`;
 }
 
 function tarjeta(titulo, cuerpo, { ayuda = '', ancha = false, extra = '' } = {}) {
@@ -886,7 +917,7 @@ function vVentasSimple() {
       <button class="estado-f" data-det="${det('No se pagaron', grupos.no)}"><span class="chip pg-no">No se pagó</span><b>${grupos.no.length}</b></button></div>`);
   const medios = C.agrupar(com, v => v.medio, v => C.MEDIOS[v.medio] || 'Sin dato');
   h += tarjeta('Medio de pago', ranking(medios.map(m => ({ nombre: m.nombre, valor: m.ventas, txt: m.ventas + ' · ' + pesos(m.monto), det: det('Pagos con ' + m.nombre, m.lista) }))));
-  const prods = C.agrupar(com, v => v.producto_id + '|' + v.producto, v => v.producto + ' ' + (v.producto_detalle || '').toLowerCase());
+  const prods = C.agrupar(com, v => v.producto_id + '|' + v.producto, v => v.producto + ' ' + (textoDetalle(v) || '').toLowerCase());
   h += tarjeta('Ranking de productos', ranking(prods.map(p => ({ nombre: p.nombre, valor: p.ventas, txt: p.ventas + ' u · ' + pesos(p.monto) + ' · ' + numFmt.format(p.kg) + ' kg', det: det('Ventas de ' + p.nombre, p.lista) }))));
   if (!S.elegida && Object.keys(S.maquinas).length > 1) {
     const mq = C.agrupar(com, v => v.maquina_id, v => nombreMaq(v.maquina_id));
@@ -1051,8 +1082,7 @@ function vEstado() {
     let ctrl;
     if (puedeControlar()) {
       const filaCmd = c => `<div class="app-fila verde"><span class="et">${esc(c.txt)}</span><button class="val btn-app${c.rojo ? ' rojo' : ''}" data-comando="${c.dato}" data-maq="${esc(m.id)}">${c.rojo ? '■' : '▶'}</button></div>`;
-      const remoto = S.rol === 'admin' || S.rol === 'demo' ? `<div class="app-fila verde remoto"><span class="et">Hielo remoto (sin cobro)</span>
-        <span class="val par"><label>Canal <input type="number" id="canal-${esc(m.id)}" min="1" max="12" value="1"></label><button class="btn-app" data-remoto="${esc(m.id)}">▶</button></span></div>` : '';
+      const remoto = S.rol === 'admin' || S.rol === 'demo' ? htmlRemoto(m) : '';
       ctrl = `<div class="app-filas">${CONTROLES_HIELO.filter(c => c.dato !== '7').map(filaCmd).join('')}${remoto}${filaCmd(CONTROLES_HIELO.find(c => c.dato === '7'))}</div>
         <p class="ayuda">Cada orden la envía el servidor a la máquina y queda registrada con tu usuario. Las que pueden cortar la venta piden confirmación.</p>`;
     } else ctrl = '<p class="ayuda">Los comandos a la máquina los envía Polair o el técnico. Podés pedir que se actualicen los datos con «Actualizar ahora».</p>';
@@ -1066,9 +1096,9 @@ function vEstado() {
     let aj;
     if (cf.formato === 'ice') {
       const canales = cf.canales || [], enUso = canales.filter(c => Number(c.seleccion) > 0).length;
+      const filaCanal = c => `<tr class="${Number(c.seleccion) > 0 ? '' : 'sin-uso'}"><td>${esc(nombreCanal(m, c.canal, 'tecnico'))}</td><td>${esc(seleccionTxt(c.seleccion))}</td><td class="num">${esc(c.cantidad)}</td><td class="num">${esc(c.precio)}</td><td class="num">${esc(c.peso_ad)}</td></tr>`;
       aj = `<div class="app-filas">${filasAjustesHielo(cf).map(([etq, v]) => filaApp(esc(etq), v == null || v === '' ? 'Sin dato' : esc(String(v)), 'dato', 'azul')).join('')}</div>
-        ${canales.length ? `<h3>Canales (botones)</h3><p class="sub">${enUso} de ${canales.length} en uso según el tipo de venta</p><div class="tabla-scroll"><table class="tabla tabla-canales"><thead><tr><th>Canal</th><th>Tipo de venta</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>${canales.map(c =>
-          `<tr class="${Number(c.seleccion) > 0 ? '' : 'sin-uso'}"><td>${c.canal}</td><td>${esc(seleccionTxt(c.seleccion))}</td><td class="num">${esc(c.cantidad)}</td><td class="num">${esc(c.precio)}</td><td class="num">${c.peso_ad}</td></tr>`).join('')}</tbody></table></div>
+        ${canales.length ? `<h3>Canales (botones)</h3><p class="sub">${enUso} de ${canales.length} en uso según el tipo de venta</p>${bloqueCanales(m.id, canales, filaCanal)}
           <p class="ayuda">Tipo de venta, tipo de bolsa y unidad de peso son ajustes de la placa que la app de Pukui no muestra; los nombres salen de la pantalla Setting de la placa (Selection type, Bags type y Weight unit).</p>` : ''}
         <p class="ayuda">Leídos el ${C.fechaHoraTxt(hl.config_ms)}${cf.reloj ? ' · reloj de la máquina: ' + esc(cf.reloj) : ''}.${puedeControlar() ? ' Se cambian con «Cambiar ajustes»: la máquina los toma en el momento y se vuelven a leer para confirmar.' : ' Los cambia Polair o el técnico.'}</p>
         ${puedeControlar() && cf.raw ? `<button class="btn" data-ajustes="${esc(m.id)}">✎ Cambiar ajustes</button>` : ''}`;
@@ -1354,8 +1384,7 @@ function formAjustes(id) {
           ${S.rol === 'admin' ? '<button type="button" class="btn" data-set="borrar">Borrar el set</button>' : ''}</div>
         <p class="ayuda" id="set-info">Cargar un set solo completa el formulario: no se envía nada hasta que apretás «Enviar a la máquina». Los valores que quedan distintos de los de la máquina se marcan en amarillo.</p></div>
       ${AJ_GENERALES.map(([k, etq]) => `<label>${esc(etq)}${inp(k)}</label>`).join('')}
-      <div style="grid-column:1/-1"><h3>Canales</h3><div class="tabla-scroll"><table class="tabla tabla-aj"><thead><tr><th>Canal</th><th>Tipo de venta</th><th class="num">Cantidad (kg)</th><th class="num">Precio</th><th class="num">Peso (AD)</th></tr></thead><tbody>
-        ${(cf.canales || []).map(c => `<tr><td>${c.canal}</td>${AJ_CANAL.map(([k]) => `<td class="${k === 'seleccion' ? '' : 'num'}">${inp(`c${c.canal}_${k}`)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+      <div style="grid-column:1/-1"><h3>Canales</h3>${bloqueCanales(id, cfAjustes(cf).canales || [], c => `<tr class="${Number(c.seleccion) === 0 ? 'sin-uso' : ''}"><td>${esc(nombreCanal(m, c.canal, 'tecnico'))}</td>${AJ_CANAL.map(([k]) => `<td class="${k === 'seleccion' ? '' : 'num'}">${inp(`c${c.canal}_${k}`)}</td>`).join('')}</tr>`, { form: true })}</div>
       <p class="ayuda" style="grid-column:1/-1">Leídos el ${C.fechaHoraTxt(m.hielo.config_ms)}. Solo se envían los valores que cambies. La máquina los toma en el momento, aunque haya alguien comprando, y también se pone en hora su reloj. Si alguien los cambió en la máquina mientras tanto, no se envía nada. El peso (AD) es la calibración de la balanza: cambialo solo después de medir con hielo y báscula.</p>
       <div class="acc"><button class="btn primario">Enviar a la máquina</button></div><p class="form-msg"></p></form>`);
   cargarSetsAjustes();
@@ -1521,7 +1550,7 @@ function vVentas() {
   h += tarjeta('Medio de pago', ranking(medios.map(m => ({ nombre: m.nombre, valor: m.ventas, txt: m.ventas + ' · ' + pesos(m.monto), det: det('Pagos con ' + m.nombre, m.lista) }))),
     { ayuda: 'En la Vending 1 todo se cobra con el QR de la pantalla. En la Vending 2, si Mercado Pago no informa el medio real se muestra «Point Smart · medio sin dato».'
       + (maquinasVisibles().some(C.esHielo) ? ' Las máquinas de hielo informan monedas, billetes, tarjeta IC o crédito.' : '') });
-  const prods = C.agrupar(com, v => v.producto_id + '|' + v.producto, v => v.producto + ' ' + (v.producto_detalle || '').toLowerCase());
+  const prods = C.agrupar(com, v => v.producto_id + '|' + v.producto, v => v.producto + ' ' + (textoDetalle(v) || '').toLowerCase());
   h += tarjeta('Ranking de productos', ranking(prods.map(p => ({ nombre: p.nombre, valor: p.ventas, txt: p.ventas + ' u · ' + pesos(p.monto) + ' · ' + numFmt.format(p.kg) + ' kg', det: det('Ventas de ' + p.nombre, p.lista) }))));
   if (!S.elegida && Object.keys(S.maquinas).length > 1) {
     const mq = C.agrupar(com, v => v.maquina_id, v => nombreMaq(v.maquina_id));
@@ -1830,7 +1859,8 @@ function detalleVenta(id) {
   const v = ventaPorId(id); if (!v) return;
   if (esSimple()) {
     const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
-    abrirModal(`<h2>${esc(v.producto)} ${esc(v.producto_detalle || '')}</h2>
+    const detV = textoDetalle(v);
+    abrirModal(`<h2>${esc(v.producto)}${detV ? ' ' + esc(detV) : ''}</h2>
       <p>${chipPago(v)} <b>${pesos(v.monto)}</b></p>
       <dl class="dl">
         ${fila('Cuándo', C.fechaHoraTxt(v.fecha_ms))}
@@ -1848,7 +1878,8 @@ function detalleVenta(id) {
   for (const d of v.devoluciones || []) pasos.push({ tipo: 'devolucion', ms: d.ms, txt: 'Devolución de ' + pesos(d.monto) });
   pasos.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0));
   const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`, hie = v.origen === 'pukuicloud';
-  abrirModal(`<h2>${esc(v.producto)} ${esc(v.producto_detalle || '')} · ${pesos(v.monto)}</h2>
+  const detV = textoDetalle(v);
+  abrirModal(`<h2>${esc(v.producto)}${detV ? ' ' + esc(detV) : ''} · ${pesos(v.monto)}</h2>
     <p>${chipPago(v)} ${v.prueba ? '<span class="chip prueba">Cobro de prueba</span>' : ''}</p>
     <h3>Pasos</h3><ol class="crono">${pasos.map(p => `<li><b>${C.fechaHoraTxt(p.ms, true)}</b> ${esc(p.txt || nombres[p.tipo] || p.tipo)}</li>`).join('')}</ol>
     <h3>Registro separado</h3><dl class="dl">
@@ -1856,7 +1887,7 @@ function detalleVenta(id) {
       ${hie ? '' : fila('Pulsos del ESP32', esc(C.ESTADO_ENTREGA[v.estado_entrega] || 'Sin dato') + (v.pulsos_enviados != null ? ' · ' + v.pulsos_enviados + ' pulsos' : ''))}
       ${fila('Entrega física de hielo', (hie || v.consolidada) && v.kg != null ? numFmt.format(v.kg) + ' kg pesados por la máquina' : esc(C.ENTREGA_FISICA[v.entrega_fisica] || 'Sin medición'))}
       ${v.consolidada ? fila('Registro de la máquina', 'La máquina la anotó como venta en monedas a las ' + C.fechaHoraTxt(v.registro_maquina.fecha_ms, true)
-        + (v.registro_maquina.canal != null ? ' · canal ' + esc(v.registro_maquina.canal) : '') + ' · se cuenta una sola vez, como cobro de Mercado Pago') : ''}
+        + (v.registro_maquina.canal != null ? ' · ' + esc(nombreCanal(S.maquinas[v.maquina_id], v.registro_maquina.canal, v)) : '') + ' · se cuenta una sola vez, como cobro de Mercado Pago') : ''}
       ${v.sin_registro_maquina ? fila('Registro de la máquina', '<b>No apareció</b> una venta en monedas de la máquina con este importe en los 20 minutos siguientes al cobro') : ''}
     </dl>
     <h3>Datos</h3><dl class="dl">
@@ -2092,7 +2123,7 @@ function filasExport() {
     ['Total', t.ventas, t.bruto, t.devuelto, t.efectivo, t.total, t.conComision ? t.comision : 'Sin dato', t.conNeto ? t.acreditado : 'Sin dato']];
   const det = [['Fecha', 'Hora', 'Máquina', 'Venta', 'Orden MP', 'Pago MP', 'Producto', 'Detalle', 'Precio', 'Importe', 'Devuelto', 'Kg', 'Bolsas', 'Medio', 'Pago', 'Pulsos', 'Entrega física', 'Comisión', 'Neto MP', 'Prueba', 'Sin dato'],
     ...vs.filter(v => C.enRango(v.fecha_ms, r.desde, r.hasta)).sort((a, b) => a.fecha_ms - b.fecha_ms).map(v => [C.fechaTxt(v.fecha_ms), C.horaTxt(v.fecha_ms, true), nombreMaq(v.maquina_id), v.venta_id, v.order_id || 'Sin dato', v.pago_id || 'Sin dato',
-      v.producto, v.producto_detalle || '', v.precio, v.monto, v.devuelto || 0, v.kg ?? 'Sin dato', v.bolsas ?? 'Sin dato', C.MEDIOS[v.medio] || 'Sin dato',
+      v.producto, textoDetalle(v) || '', v.precio, v.monto, v.devuelto || 0, v.kg ?? 'Sin dato', v.bolsas ?? 'Sin dato', C.MEDIOS[v.medio] || 'Sin dato',
       C.ESTADO_PAGO[v.estado_pago] || v.estado_pago, C.ESTADO_ENTREGA[v.estado_entrega] || v.estado_entrega, C.ENTREGA_FISICA[v.entrega_fisica] || 'Sin medición', v.comision ?? 'Sin dato', v.neto ?? 'Sin dato', v.prueba ? 'Sí' : 'No', (v.sin_dato || []).join(' ')])];
   const devs = [['Fecha devolución', 'Máquina', 'Venta', 'Monto', 'Tipo'], ...ci.devoluciones.map(d => [C.fechaHoraTxt(d.ms), nombreMaq(d.maquina_id), d.venta_id, d.monto, d.total ? 'Total' : 'Parcial'])];
   const efe = [['Fecha del cierre', 'Máquina', 'Desde', 'Billetes', 'Monedas', 'Total del cierre', 'Parte en el período', 'Cargó'],
@@ -2158,10 +2189,12 @@ function alHacerClick(e) {
     return enviarComando(b.dataset.maq, { accion: 'control', dato: c.dato }).catch(errComando);
   }
   if (b.dataset.remoto) {
-    const canal = Math.round(Number(document.getElementById('canal-' + b.dataset.remoto)?.value));
-    if (!(canal >= 1 && canal <= 12)) return avisar('Elegí un canal del 1 al 12.');
-    if (!confirm(`Entregar hielo SIN COBRO por el canal ${canal} de ${nombreMaq(b.dataset.remoto)}. Sirve para probar la entrega. ¿Enviar?`)) return;
-    return enviarComando(b.dataset.remoto, { accion: 'remoto', canal }).catch(errComando);
+    const id = b.dataset.remoto;
+    const canal = Math.round(Number(document.getElementById('canal-' + id)?.value));
+    if (!(canal >= 1)) return avisar('Elegí un canal en uso.');
+    const nombre = nombreCanal(S.maquinas[id], canal);
+    if (!confirm(`¿Entregar ${nombre} sin cobro?`)) return;
+    return enviarComando(id, { accion: 'remoto', canal }).catch(errComando);
   }
   if (b.dataset.venta) return detalleVenta(b.dataset.venta);
   if (b.dataset.det) { const d = S.detalles.get(b.dataset.det); if (d) detalleLista(d.titulo, d.lista); }
