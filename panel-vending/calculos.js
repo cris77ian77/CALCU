@@ -231,6 +231,15 @@ export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now()
     ventas: vs.length, bruto, devuelto, comision, ingreso, kg, bolsas, ganancia: ingreso - costo, margen: ingreso ? (ingreso - costo) / ingreso : null,
     porKg: kg ? { costo: costo / kg, elec: costoElec != null ? costoElec / kg : null, precio: ingreso / kg, ganancia: (ingreso - costo) / kg } : null };
 }
+/** Lo que falta para un costo completo. Las mismas tres cargas que avisa la solapa Costos. */
+export function faltanCostosHielo(c) {
+  return [!c?.precio && 'el precio del kWh', c?.bolsaPrecio == null && 'el costo de la bolsa', c?.kwh == null && 'el consumo de la máquina (lecturas del medidor)'].filter(Boolean);
+}
+/** Nota del retorno cuando se calcula igual, pero sin alguna de esas cargas. */
+export function notaFaltanCostos(faltan) {
+  if (!faltan?.length) return '';
+  return 'Falta cargar ' + faltan.join(', ').replace(/, ([^,]*)$/, ' y $1') + ' en Costos: el retorno real puede ser más largo.';
+}
 
 // ---------- stock estimado de hielo en el depósito ----------
 // Balance de kilos: stock = stock en el último aviso + fabricado − vendido (kilos pesados) − derretido.
@@ -893,7 +902,11 @@ export function ritmo(vs, r, ahora) {
     ventasPorDia: r2(com.length / dias) };
 }
 
-// ---------- retorno de la inversión (bruto, sin costos) ----------
+// ---------- retorno de la inversión ----------
+// El precio en pesos no cambia: contado en USD con IVA 10,5 % × el dólar de la fecha de instalación.
+// En una máquina que no es de hielo, el ritmo es lo cobrado (bruto).
+// En una de hielo, el ritmo es la ganancia de costosHielo en la misma ventana: lo cobrado menos
+// comisiones de Mercado Pago, devoluciones, electricidad y bolsas. No se duplica esa cuenta.
 export const RETORNO_MAX_MESES = 12;       // en máquinas reales se muestra solo si se paga en menos de un año
 /** IVA de las máquinas en los presupuestos de Polair (camara.html: "+ IVA (10,5%)"). */
 export const IVA_MAQUINA = 0.105;
@@ -982,21 +995,56 @@ export function textoMeses(meses) {
   return mesesFmt.format(meses) + ' meses';
 }
 /**
- * Ritmo mensual = ventas comerciales desde la instalación (o desde la primera, si no hay fecha)
+ * En una máquina real la tarjeta se muestra solo si se paga en menos de un año.
+ * La demo muestra también los retornos más largos. Si el neto no recupera la inversión,
+ * se muestra igual, en la demo y en una máquina real. Sin precio en pesos y con ritmo
+ * positivo, la ve solo el admin, para cargar el dólar.
+ */
+export function mostrarRetorno(roi, { demo = false, admin = false } = {}) {
+  if (!roi) return false;
+  if (roi.noRecupera) return true;
+  if (!(roi.mensual > 0)) return false;
+  const meses1 = roi.meses == null ? null : Math.round(roi.meses * 10) / 10;
+  const cabe = roi.meses != null && roi.meses >= 0 && (demo || roi.meses < 1 || meses1 < RETORNO_MAX_MESES);
+  return cabe || !!(roi.faltaTipoCambio && admin && !demo);
+}
+/**
+ * Ritmo mensual = resultado desde la instalación (o desde la primera venta comercial, si no hay fecha)
  * ÷ días transcurridos (mínimo 1) × 30. Precio en pesos = contado USD con IVA × dólar de esa fecha.
  * Sin una cotización usable (>= 100, de ese día) no hay cifra en pesos: faltaTipoCambio.
+ * En una máquina de hielo el resultado es la ganancia de costosHielo. La ventana se recorta con
+ * desdeOperacion y el corte (corteDe en el panel), el mismo recorte que la solapa Costos.
+ * opts: { eventos, extra, corte } — eventos y extra son los de esa solapa; corte, el de corteDe.
  */
-export function retorno(maq, ventas, ahora = Date.now()) {
+export function retorno(maq, ventas, ahora = Date.now(), opts) {
+  const o = opts || {};
   const inst = instalacionDe(maq);
-  const comerciales = (ventas || []).filter(v => esComercial(v) && v.fecha_ms != null && v.fecha_ms <= ahora);
+  const lista = ventas || [];
+  const comerciales = lista.filter(v => esComercial(v) && v.fecha_ms != null && v.fecha_ms <= ahora);
   let desde, sinFechaInstalacion = false;
   if (inst != null) desde = inst;
   else if (comerciales.length) { desde = comerciales.reduce((m, v) => Math.min(m, v.fecha_ms), Infinity); sinFechaInstalacion = true; }
   else return null;
+  const hielo = esHielo(maq);
+  if (hielo) {
+    const corte = Object.prototype.hasOwnProperty.call(o, 'corte') ? o.corte : inst;
+    desde = desdeOperacion(desde, corte);
+  }
   const enPeriodo = comerciales.filter(v => v.fecha_ms >= desde);
   const diasExactos = Math.max(1, (ahora - desde) / DIA);
-  const total = enPeriodo.reduce((s, v) => s + (Number(v.monto) || 0), 0);
-  const mensualExacto = total / diasExactos * 30;
+  let mensualExacto = enPeriodo.reduce((s, v) => s + (Number(v.monto) || 0), 0) / diasExactos * 30;
+  let neto = false, noRecupera = false, costos = null;
+  if (hielo) {
+    const c = costosHielo(maq, lista, o.eventos || [], desde, ahora, ahora, o.extra || {});
+    mensualExacto = c.ganancia / diasExactos * 30;
+    neto = true;
+    noRecupera = !(mensualExacto > 0);
+    costos = {
+      ingreso: c.ingreso, bruto: c.bruto, devuelto: c.devuelto, comision: c.comision,
+      costoElec: c.costoElec, costoBolsas: c.costoBolsas, costo: c.costo, ganancia: c.ganancia,
+      completo: c.completo, faltan: faltanCostosHielo(c), bolsas: c.bolsas, kwh: c.kwh,
+    };
+  }
   const usdSinIva = precioContadoUsd(maq);
   const usdConIva = Math.round(usdSinIva * (1 + IVA_MAQUINA));
   const tasa = tipoCambioOficial(maq) || tipoCambioManual(maq);
@@ -1007,7 +1055,7 @@ export function retorno(maq, ventas, ahora = Date.now()) {
     mensual: Math.round(mensualExacto), mensualExacto, usdSinIva, usdConIva,
     precioLista: !(Number(maq?.precio_usd) >= 1000),
     tipoCambio: tasa?.tipoCambio ?? null, tcFechaMs: tasa?.fechaMs ?? null, oficial: !!tasa?.oficial,
-    faltaTipoCambio: !tasa, precioArs, meses,
+    faltaTipoCambio: !tasa, precioArs, meses, neto, noRecupera, costos,
   };
 }
 
