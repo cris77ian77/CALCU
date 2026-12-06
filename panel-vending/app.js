@@ -2,11 +2,13 @@
 // Lee Firestore (proyecto de la calculadora). Admin Polair ve todas las máquinas; cada persona con acceso, solo las suyas.
 // El panel solo consulta y gestiona registros: el cobro, la cancelación y los pulsos siguen en el sistema de vending.
 import * as C from './calculos.js';
+import * as V from './vista.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 
-export const VERSION_PANEL = '3.7.0';
+export const VERSION_PANEL = '3.8.0';
 export const FECHA_PANEL = '06/12/2026';
 const DEMO = new URLSearchParams(location.search).has('demo');
+const DEMO_SIMPLE = V.demoEsSimple(location.search);
 const WHATSAPP_BOT = '5493412426568';
 const $ = s => document.querySelector(s);
 const pesosFmt = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
@@ -32,9 +34,16 @@ let fb = null;  // módulos de Firebase (solo fuera de la demo)
 const pesos = n => S.verDinero ? pesosFmt.format(Math.round(n || 0)) : '—';
 const ahora = () => Date.now();
 const verTxt = v => !v ? '' : (/^\d/.test(String(v)) ? 'v' : '') + v;
-const puedeCargarCierre = () => S.rol === 'admin' || S.rol === 'demo' || ROLES_CIERRE.includes(S.rol);
-// Comandos a las máquinas de hielo: admin y técnico. Pedir "actualizar ahora" lo puede cualquiera que vea la máquina.
-const puedeControlar = () => S.rol === 'admin' || S.rol === 'demo' || S.rol === 'tecnico';
+function esSimple() { return V.esVistaSimple({ rol: S.rol, acceso: S.acceso, demoSimple: DEMO_SIMPLE }); }
+function exigirNoSimple(accion) {
+  if (V.puedeEscribir(accion, esSimple())) return;
+  const err = new Error('Esta vista no permite cambiar la configuración ni los accesos.');
+  err.code = 'permission-denied';
+  throw err;
+}
+const puedeCargarCierre = () => !esSimple() && (S.rol === 'admin' || S.rol === 'demo' || ROLES_CIERRE.includes(S.rol));
+// Comandos a las máquinas de hielo: admin y técnico, y nunca en la vista simple. Pedir "actualizar ahora" lo puede cualquiera que vea la máquina en la vista completa.
+const puedeControlar = () => !esSimple() && (S.rol === 'admin' || S.rol === 'demo' || S.rol === 'tecnico');
 
 // ======================= arranque =======================
 activarTooltips(document.body);
@@ -56,6 +65,12 @@ async function iniciarDemo() {
   (d.comandos || []).forEach(v => S.comandos.set(v.id, v));
   S.ultimaAct = ahora();
   $('#demo-banda').hidden = false;
+  if (DEMO_SIMPLE) {
+    const s = $('#demo-banda span');
+    if (s) s.innerHTML = '<b>Vista simple de muestra.</b> Así ve alguien con acceso Simple: cómo está la máquina, el hielo, las ventas y los avisos. No son ventas reales.';
+  }
+  const pedida = new URLSearchParams(location.search).get('m');
+  if (pedida != null) S.elegida = pedida;
   mostrarPanel();
 }
 
@@ -271,11 +286,13 @@ async function auditar(accion, detalle) {
   await addDoc(collection(fb.db, 'vending_auditoria'), { quien: S.email, uid: S.uid, ms: ahora(), accion, detalle: JSON.stringify(detalle).slice(0, 1500) });
 }
 async function guardarMaquina(id, datos) {
+  exigirNoSimple('maquina');
   const { doc, setDoc } = fb.fs;
   await setDoc(doc(fb.db, 'vending_maquinas', id), { ...datos, editado_por: S.email, editado_ms: ahora() }, { merge: true });
   await auditar('maquina_editada', { id, ...datos });
 }
 async function guardarAcceso(email, datos) {
+  exigirNoSimple('acceso');
   const { doc, setDoc } = fb.fs;
   await setDoc(doc(fb.db, 'vending_accesos', email), { ...datos, editado_por: S.email, editado_ms: ahora() });
   await auditar('acceso_guardado', { email, ...datos });
@@ -288,6 +305,7 @@ async function cargarNotif(email) {
   pedirRender();
 }
 async function guardarNotif(email, datos) {
+  exigirNoSimple('notif');
   const { doc, setDoc } = fb.fs;
   const d = { ...datos, editado_por: S.email, editado_ms: ahora() };
   await setDoc(doc(fb.db, 'vending_notif', email), d);
@@ -295,16 +313,19 @@ async function guardarNotif(email, datos) {
   if (S.rol === 'admin') await auditar('notificaciones_guardadas', { email, whatsapp: datos.whatsapp, maquinas: Object.keys(datos.reglas || {}) });
 }
 async function borrarAcceso(email) {
+  exigirNoSimple('acceso');
   const { doc, deleteDoc } = fb.fs;
   await deleteDoc(doc(fb.db, 'vending_accesos', email));
   await auditar('acceso_quitado', { email });
 }
 async function guardarCierre(datos) {
+  exigirNoSimple('cierre');
   const { collection, addDoc } = fb.fs;
   await addDoc(collection(fb.db, 'vending_cierres'), { ...datos, quien: S.email, uid: S.uid, cargado_ms: ahora() });
 }
 // El comando queda en vending_comandos como "pendiente"; el servidor polair-hielo lo envía a la máquina y anota el resultado.
 async function enviarComando(maquina_id, datos) {
+  exigirNoSimple('comando');
   if (DEMO) return avisar('En la demo no se envían comandos a ninguna máquina.');
   const { collection, addDoc } = fb.fs;
   await addDoc(collection(fb.db, 'vending_comandos'), { maquina_id, ...datos, quien: S.email, uid: S.uid, ms: ahora(), estado: 'pendiente' });
@@ -359,12 +380,30 @@ function pedirRender() { if (!renderPendiente) { renderPendiente = true; request
 function mostrarPanel() { $('#login').hidden = true; render(); }
 function avisar(t) { const a = $('#aviso'); a.textContent = t; a.hidden = false; clearTimeout(avisar.t); avisar.t = setTimeout(() => { a.hidden = true; }, 8000); }
 
+function aplicarTabs() {
+  const simple = esSimple();
+  const conHielo = maquinasVisibles().some(C.esHielo);
+  const ocultar = {
+    estado: simple || !conHielo, eventos: simple || !conHielo, stock: simple || !conHielo,
+    costos: simple || !conHielo || !S.verDinero, cierres: simple, maquinas: simple, notificaciones: simple,
+    accesos: simple || S.rol !== 'admin', avisos: !simple,
+  };
+  for (const [k, hidden] of Object.entries(ocultar)) {
+    const b = document.querySelector(`.tabs [data-tab="${k}"]`);
+    if (b) b.hidden = hidden;
+  }
+  if (simple && !V.TABS_SIMPLE.includes(S.tab)) S.tab = 'inicio';
+  else if (['estado', 'eventos', 'stock'].includes(S.tab) && !conHielo) S.tab = 'inicio';
+  else if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
+}
 function render() {
   if (!S.rol) return;
   S.detalles.clear(); cacheVentas = null;
   renderConexion();
+  document.body.classList.toggle('vista-simple', esSimple());
   const varias = Object.keys(S.maquinas).length > 1 || S.rol === 'admin';
   $('#btn-cambiar').hidden = !varias || S.elegida === null;
+  aplicarTabs();
   if (S.elegida === null && !(misMaquinas()?.length === 1)) {
     $('#selector').hidden = false; $('#panel').hidden = true; $('#nombre-maq').textContent = '';
     $('#selector').innerHTML = vSelector();
@@ -372,15 +411,12 @@ function render() {
   }
   $('#selector').hidden = true; $('#panel').hidden = false;
   $('#nombre-maq').textContent = S.elegida ? 'Panel ' + nombreMaq(S.elegida) : 'Panel · todas las máquinas';
-  $('#tab-accesos').hidden = S.rol !== 'admin';
-  const conHielo = maquinasVisibles().some(C.esHielo);
-  $('#tab-estado').hidden = !conHielo; $('#tab-eventos').hidden = !conHielo; $('#tab-stock').hidden = !conHielo; $('#tab-costos').hidden = !conHielo || !S.verDinero;
-  if (['estado', 'eventos', 'stock'].includes(S.tab) && !conHielo) S.tab = 'inicio';
-  if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
   renderFiltros();
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-  const vistas = { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos };
-  $('#contenido').innerHTML = (vistas[S.tab] || vInicio)();
+  const vistas = esSimple()
+    ? { inicio: vInicioSimple, ventas: vVentasSimple, horarios: vHorarios, avisos: vAvisos }
+    : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos };
+  $('#contenido').innerHTML = (vistas[S.tab] || (esSimple() ? vInicioSimple : vInicio))();
 }
 
 function renderConexion() {
@@ -462,16 +498,19 @@ function textoPulsos(v) {
 function tablaVentas(lista, { max = 50, conMaquina = !S.elegida && Object.keys(S.maquinas).length > 1 } = {}) {
   if (!lista.length) return '<div class="vacio">Sin ventas para mostrar</div>';
   const ord = [...lista].sort((a, b) => b.fecha_ms - a.fecha_ms);
+  const simple = esSimple();
   const hielo = ord.filter(v => v.origen === 'pukuicloud').length, colEntrega = !hielo ? 'Pulsos' : hielo === ord.length ? 'Entrega' : 'Pulsos / entrega';
-  return `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Hora</th>${conMaquina ? '<th>Máquina</th>' : ''}<th>Producto</th><th class="num">Importe</th><th>Medio</th><th>Pago</th><th>${colEntrega}</th></tr></thead><tbody>
-  ${ord.slice(0, max).map(v => {
+  const pie = ord.length > max ? `<div class="muted pie">Mostrando ${max} de ${ord.length}${simple ? '' : '. La exportación incluye todas'}.</div>` : '';
+  const filas = ord.slice(0, max).map(v => {
     const noPago = C.pagoSimple(v).clave === 'no';
     return `<tr class="fila${noPago ? ' tenue' : ''}" data-venta="${esc(v.id)}" tabindex="0">
       <td>${C.fechaTxt(v.fecha_ms).slice(0, 5)} ${C.horaTxt(v.fecha_ms)}</td>${conMaquina ? `<td>${esc(nombreMaq(v.maquina_id))}</td>` : ''}
-      <td>${esc(v.producto)} <span class="muted">${esc(v.producto_detalle || '')}</span>${v.prueba ? ' <span class="chip prueba">Prueba</span>' : ''}</td>
+      <td>${esc(v.producto)} ${simple && /^canal\s+\d+$/i.test(v.producto_detalle || '') ? '' : `<span class="muted">${esc(v.producto_detalle || '')}</span>`}${v.prueba ? ' <span class="chip prueba">Prueba</span>' : ''}</td>
       <td class="num">${pesos(v.monto)}${v.devuelto ? `<br><span class="muted">− ${pesos(v.devuelto)} devuelto</span>` : ''}</td>
-      <td>${esc(C.MEDIOS[v.medio] || 'Sin dato')}</td><td>${chipPago(v)}</td><td>${textoPulsos(v)}</td></tr>`;
-  }).join('')}</tbody></table></div>${ord.length > max ? `<div class="muted pie">Mostrando ${max} de ${ord.length}. La exportación incluye todas.</div>` : ''}`;
+      <td>${esc(C.MEDIOS[v.medio] || 'Sin dato')}</td><td>${chipPago(v)}</td>${simple ? '' : `<td>${textoPulsos(v)}</td>`}</tr>`;
+  }).join('');
+  return `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Hora</th>${conMaquina ? '<th>Máquina</th>' : ''}<th>Producto</th><th class="num">Importe</th><th>Medio</th><th>Pago</th>${simple ? '' : `<th>${colEntrega}</th>`}</tr></thead><tbody>
+  ${filas}</tbody></table></div>${pie}`;
 }
 // ---------- máquinas de hielo ----------
 const ESTADO_HIELO_VIEJO_MS = 15 * 60000;
@@ -605,6 +644,17 @@ function vSelector() {
   const t0 = ahora(), hoy = C.periodo('hoy', t0);
   const maqs = Object.values(S.maquinas).sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id));
   const tarjetaMaq = m => {
+    if (esSimple()) {
+      const est = textoEstadoSimple(m);
+      const hoy = C.periodo('hoy', ahora());
+      const tot = C.totales(todasVentas().filter(v => v.maquina_id === m.id), [], hoy.desde, hoy.hasta, ahora());
+      return `<button class="sel-maq" data-elegir="${esc(m.id)}">
+        <span class="sel-n">${esc(m.nombre || m.id)}</span>
+        <span class="chip h-${est.clave}">${esc(est.txt)}</span>
+        <span>Ubicación: <b>${esc(m.sede || 'Sin cargar')}</b></span>
+        <span>Hoy: <b>${pesos(tot.bruto)}</b> en ${tot.ventas} ventas</span>
+      </button>`;
+    }
     const vs = todasVentas().filter(v => v.maquina_id === m.id);
     const tot = C.totales(vs, [], hoy.desde, hoy.hasta, t0);
     return `<div class="sel-item"><button class="sel-maq" data-elegir="${esc(m.id)}">
@@ -618,12 +668,170 @@ function vSelector() {
   };
   return `<h2>Elegí la máquina</h2>
     <div class="sel-grid">${maqs.map(tarjetaMaq).join('') || '<div class="vacio">Todavía no hay máquinas cargadas.</div>'}
-    ${S.rol === 'admin' || S.rol === 'demo' ? `<button class="sel-maq sel-todas" data-elegir=""><span class="sel-n">Todas juntas</span><span class="muted">Ventas y cierres sumados de todas las máquinas</span></button>` : ''}</div>
-    ${S.rol === 'admin' ? `<div class="sel-acc"><button class="btn primario" data-ir-accesos>Accesos: quién puede entrar</button> <span class="muted">Dale acceso a otras personas con su email y elegí qué máquinas ven.</span></div>` : ''}
+    ${S.rol === 'admin' || S.rol === 'demo' ? `<button class="sel-maq sel-todas" data-elegir=""><span class="sel-n">Todas juntas</span><span class="muted">${esSimple() ? 'Estado y ventas de todas las máquinas' : 'Ventas y cierres sumados de todas las máquinas'}</span></button>` : ''}</div>
+    ${S.rol === 'admin' ? `<div class="sel-acc"><button class="btn primario" data-ir-accesos>Accesos: quién puede entrar</button> <span class="muted">Dale acceso a otras personas con su email, elegí qué máquinas ven y si entran a la vista completa o a la simple.</span></div>` : ''}
     ${S.rol === 'admin' ? `<div class="sel-prueba"><h3>Panel de prueba</h3>
       <a class="sel-maq sel-demo" href="./?demo" target="_blank" rel="noopener"><span class="sel-n">Panel de prueba</span>
         <span class="muted">Dos vending y una máquina de hielo en bolsa con datos de muestra, para mostrar a interesados. No mezcla nada con las ventas reales.</span>
         <span class="chip prueba">Datos de muestra</span></a></div>` : ''}`;
+}
+
+// ---------- VISTA SIMPLE ----------
+// Misma cifra de hielo que la completa (con la tabla de temperatura), mostrada solo como resultado.
+function hieloActual(m) {
+  if (!C.esHielo(m)) return null;
+  const t0 = ahora();
+  const evs = [...S.eventos.values()].filter(e => e.maquina_id === m.id);
+  const vs = todasVentas().filter(v => v.maquina_id === m.id);
+  const hl = m.hielo || {}, val = hl.valores || {};
+  const par = C.parametrosStock(m);
+  const estado = hl.estado_ms && val.S5 != null ? { ms: hl.estado_ms, lleno: val.S5 === 1, vacio: val.S6 === 1 } : null;
+  const temp = tempDe(par), ex = extraHielo(m);
+  const meds = C.medicionesProduccion(par, evs, vs, t0, temp, { ...ex, estado });
+  const tablaP = C.tablaProduccion(par, meds);
+  const st = C.stockHielo(par, evs, vs, t0 - C.DIA, t0 + 1, t0, estado, temp, { ...ex, tablaProduccion: tablaP });
+  if (st.sinAncla || !st.actual || st.actual.kg == null) return { sinDato: true };
+  return { kg: st.actual.kg, pct: st.actual.pct, capacidad: par.capacidad_kg };
+}
+function textoEstadoSimple(m) {
+  if (C.esHielo(m)) {
+    const r = resumenHielo(m);
+    if (r.clave === 'ok' && m.hielo?.valores?.S6 === 1) return { clave: 'aviso', txt: 'Falta hielo' };
+    if (r.clave === 'ok' && m.hielo?.valores?.S5 === 1) return { clave: 'aviso', txt: 'Depósito lleno' };
+    return r;
+  }
+  const c = C.estadoConexion(m, ahora());
+  if (c.clave === 'fuera') return { clave: 'falla', txt: 'Sin conexión' };
+  if (c.clave === 'en_linea') return { clave: 'ok', txt: 'Funcionando' };
+  const act = C.ultimaActividad(m, ahora());
+  return { clave: 'sin', txt: act ? act.txt : 'Sin dato de conexión' };
+}
+function lineasConexionSimple(m) {
+  const lineas = [];
+  if (C.tieneCobroAparte(m)) {
+    const c = C.estadoConexion(m, ahora());
+    const act = c.clave === 'sin_datos' ? C.ultimaActividad(m, ahora()) : null;
+    lineas.push(['Cobro', act ? act.txt : c.txt]);
+  }
+  const qr = C.cobroQrHielo(m);
+  if (qr) {
+    const act = C.ultimaActividadDe(qr, ahora());
+    lineas.push(['Cobro', act ? act.txt : 'Sin actividad reciente']);
+  }
+  if (C.esHielo(m)) lineas.push(['Máquina', C.estadoConexionMaquina(m, ahora()).txt]);
+  if (!lineas.length) lineas.push(['Conexión', 'Sin dato']);
+  return lineas;
+}
+function armarAvisos(m) {
+  const res = C.esHielo(m) ? resumenHielo(m) : null;
+  const fuera = lineasConexionFuera(m);
+  return V.avisosOperativos({
+    nombre: m.nombre || m.id,
+    estadoClave: res ? res.clave : 'ok',
+    estadoTxt: res ? res.txt : '',
+    conexionClave: fuera ? 'fuera' : 'en_linea',
+    conexionTxt: fuera ? fuera.txt : '',
+    depositoLleno: !!(C.esHielo(m) && m.hielo?.valores?.S5 === 1),
+    faltaHielo: !!(C.esHielo(m) && (m.hielo?.valores?.S6 === 1 || (res && /falta hielo/i.test(res.txt)))),
+  });
+}
+function lineasConexionFuera(m) {
+  const xs = [];
+  if (C.esHielo(m)) xs.push(C.estadoConexionMaquina(m, ahora()));
+  if (C.tieneCobroAparte(m)) xs.push(C.estadoConexion(m, ahora()));
+  return xs.find(c => c.clave === 'fuera') || null;
+}
+function numerosDe(nombre) {
+  const r = C.periodo(nombre, ahora());
+  const a = C.totales(todasVentas().filter(v => C.pasaFiltros(v, filtros(), S.maquinas)), devFiltradas(), r.desde, r.hasta, ahora());
+  const ef = C.efectivoEn(cierresFiltrados(), todasVentas(), r.desde, r.hasta);
+  return { ventas: a.ventas, plata: a.bruto + ef.total };
+}
+function htmlAvisos(lista) {
+  if (!lista.length) return '';
+  return `<ul class="alertas simple-avisos">${lista.map(a => `<li class="al-${a.nivel}"><span class="al-ico">${esc(a.titulo)}</span><span>${esc(a.detalle)}</span></li>`).join('')}</ul>`;
+}
+function tarjetaMaquinaSimple(m) {
+  const est = textoEstadoSimple(m);
+  const ult = todasVentas().filter(v => v.maquina_id === m.id && C.esComercial(v)).sort((a, b) => b.fecha_ms - a.fecha_ms)[0];
+  const hielo = hieloActual(m);
+  const bolsas = C.esHielo(m) && m.hielo && m.hielo.bolsas != null ? numFmt.format(m.hielo.bolsas) : null;
+  const bajo = hielo && !hielo.sinDato && (hielo.pct || 0) < 0.15;
+  const barra = hielo && !hielo.sinDato ? `<div class="st-medidor${bajo ? ' bajo' : ''}"><span style="width:${V.anchoBarraHielo(hielo.pct)}%"></span></div>` : '';
+  return `<article class="card simple-maq">
+    <div class="card-h"><h2>${esc(m.nombre || m.id)}</h2><span class="chip h-${est.clave}">${esc(est.txt)}</span></div>
+    <p class="muted">${esc(m.sede || 'Sin ubicación')}</p>
+    <ul class="simple-cx">${lineasConexionSimple(m).map(([k, t]) => `<li><span>${esc(k)}</span> <b>${esc(t)}</b></li>`).join('')}</ul>
+    <p class="simple-ult"><span class="muted">Última venta</span><b>${ult ? esc(ult.producto) + ' · ' + pesos(ult.monto) + '<br>' + C.fechaHoraTxt(ult.fecha_ms) : 'Sin ventas recientes'}</b></p>
+    ${hielo ? `<div class="simple-hielo"><span class="muted">Hielo estimado</span><b>${esc(V.textoHielo(hielo.sinDato ? {} : hielo))}</b>${barra}</div>` : ''}
+    ${bolsas != null ? `<p class="simple-bolsas"><span class="muted">Bolsas en la máquina</span><b>${bolsas}</b></p>` : ''}
+  </article>`;
+}
+function vInicioSimple() {
+  const maqs = maquinasVisibles();
+  const avisos = maqs.flatMap(armarAvisos);
+  const periodos = `<div class="periodos-fijos">${cajaPeriodo('hoy', 'Hoy')}${cajaPeriodo('semana', 'Esta semana')}${cajaPeriodo('mes', 'Este mes')}</div>`;
+  const r = periodoActual();
+  const recientes = ventasFiltradas().filter(v => !v.prueba && C.enRango(v.fecha_ms, r.desde, r.hasta));
+  return htmlAvisos(avisos)
+    + periodos
+    + `<div class="simple-grid">${maqs.map(tarjetaMaquinaSimple).join('') || '<div class="vacio">Todavía no hay máquinas</div>'}</div>`
+    + tarjeta('Ventas del período', tablaVentas(recientes, { max: 12 }), { ancha: true });
+}
+function cajaPeriodo(nombre, etq) {
+  const n = numerosDe(nombre);
+  return `<div class="kpi periodo-fijo"><span class="kpi-l">${etq}</span><span class="kpi-n">${pesos(n.plata)}</span><span class="kpi-x muted">${n.ventas} ${n.ventas === 1 ? 'venta' : 'ventas'}</span></div>`;
+}
+function vVentasSimple() {
+  const r = periodoActual();
+  const vs = ventasFiltradas();
+  const com = vs.filter(v => C.esComercial(v) && C.enRango(v.fecha_ms, r.desde, r.hasta));
+  const gran = C.granularidad(r), ser = C.serie(com, r, gran);
+  const val = S.serieVal === 'kg' || (S.serieVal === 'monto' && S.verDinero) ? S.serieVal : 'ventas';
+  const nomGran = { hora: 'hora', dia: 'día', semana: 'semana' }[gran];
+  const sel = `<div class="seg-ctrl">${[['ventas', 'Ventas'], ['monto', 'Facturación'], ['kg', 'Kilos']].filter(([k]) => k !== 'monto' || S.verDinero).map(([k, t]) => `<button data-serie="${k}" class="${val === k ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  let h = '<div class="grid">';
+  h += tarjeta('Ventas por ' + nomGran, barras(ser.map(c => ({ et: c.et, valor: c[val], tip: c.et + ': ' + c.ventas + ' ventas · ' + pesos(c.monto) + ' · ' + numFmt.format(c.kg) + ' kg', det: det('Ventas ' + c.et, c.lista) })), { fmt: v => val === 'monto' ? (S.verDinero ? '$' + numFmt.format(v / 1000) + 'k' : '') : numFmt.format(v) }), { ancha: true, extra: sel });
+  const intentos = vs.filter(v => !v.prueba && C.enRango(v.fecha_ms, r.desde, r.hasta));
+  const grupos = { pagado: [], espera: [], no: [] };
+  intentos.forEach(v => grupos[C.pagoSimple(v).clave].push(v));
+  h += tarjeta('Cobros del período', `<div class="estados">
+      <button class="estado-f" data-det="${det('Pagados', grupos.pagado)}"><span class="chip pg-pagado">Pagado</span><b>${grupos.pagado.length}</b></button>
+      <button class="estado-f" data-det="${det('Esperando pago', grupos.espera)}"><span class="chip pg-espera">Esperando pago</span><b>${grupos.espera.length}</b></button>
+      <button class="estado-f" data-det="${det('No se pagaron', grupos.no)}"><span class="chip pg-no">No se pagó</span><b>${grupos.no.length}</b></button></div>`);
+  const medios = C.agrupar(com, v => v.medio, v => C.MEDIOS[v.medio] || 'Sin dato');
+  h += tarjeta('Medio de pago', ranking(medios.map(m => ({ nombre: m.nombre, valor: m.ventas, txt: m.ventas + ' · ' + pesos(m.monto), det: det('Pagos con ' + m.nombre, m.lista) }))));
+  const prods = C.agrupar(com, v => v.producto_id + '|' + v.producto, v => v.producto + ' ' + (v.producto_detalle || '').toLowerCase());
+  h += tarjeta('Ranking de productos', ranking(prods.map(p => ({ nombre: p.nombre, valor: p.ventas, txt: p.ventas + ' u · ' + pesos(p.monto) + ' · ' + numFmt.format(p.kg) + ' kg', det: det('Ventas de ' + p.nombre, p.lista) }))));
+  if (!S.elegida && Object.keys(S.maquinas).length > 1) {
+    const mq = C.agrupar(com, v => v.maquina_id, v => nombreMaq(v.maquina_id));
+    h += tarjeta('Ranking de máquinas', ranking(mq.map(p => ({ nombre: p.nombre, valor: S.verDinero ? p.monto : p.ventas, txt: p.ventas + ' ventas · ' + pesos(p.monto), det: det('Ventas de ' + p.nombre, p.lista) }))));
+  }
+  const bolsa = com.filter(v => v.tipo_venta === 'bolsa'), granel = com.filter(v => v.tipo_venta === 'granel');
+  const kgB = bolsa.reduce((s, v) => s + (v.kg || 0), 0), kgG = granel.reduce((s, v) => s + (v.kg || 0), 0);
+  h += tarjeta('En bolsa y a granel', `<p class="sub">Por cantidad de ventas</p>${proporcion([
+      { nombre: 'En bolsa', valor: bolsa.length, txt: bolsa.length + ' ventas', clase: 's1', det: det('Ventas en bolsa', bolsa) },
+      { nombre: 'A granel', valor: granel.length, txt: granel.length + ' ventas', clase: 's2', det: det('Ventas a granel', granel) }])}
+    <p class="sub">Por kilos</p>${proporcion([
+      { nombre: 'En bolsa', valor: kgB, txt: numFmt.format(kgB) + ' kg', clase: 's1' },
+      { nombre: 'A granel', valor: kgG, txt: numFmt.format(kgG) + ' kg', clase: 's2' }])}`);
+  h += '</div>';
+  const filtradas = S.filtroLista ? intentos.filter(v => C.pagoSimple(v).clave === S.filtroLista) : intentos;
+  const filtroSel = `<select id="filtro-lista"><option value="">Todos</option><option value="pagado"${S.filtroLista === 'pagado' ? ' selected' : ''}>Pagados</option><option value="espera"${S.filtroLista === 'espera' ? ' selected' : ''}>Esperando pago</option><option value="no"${S.filtroLista === 'no' ? ' selected' : ''}>No se pagaron</option></select>`;
+  h += tarjeta('Ventas del período', tablaVentas(filtradas, { max: 80 }), { ancha: true, extra: filtroSel });
+  return h;
+}
+function vAvisos() {
+  const maqs = maquinasVisibles();
+  const actuales = maqs.flatMap(armarAvisos);
+  const r = periodoActual();
+  const ids = new Set(maqs.map(m => m.id));
+  const evs = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && !C.esReconexion(e) && (e.nivel === 'falla' || e.nivel === 'aviso') && C.enRango(e.ms, r.desde, r.hasta)).sort((a, b) => b.ms - a.ms);
+  const tabla = evs.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th>${maqs.length > 1 ? '<th>Máquina</th>' : ''}<th>Qué pasó</th></tr></thead><tbody>${evs.slice(0, 40).map(e =>
+    `<tr><td>${C.fechaHoraTxt(e.ms)}</td>${maqs.length > 1 ? `<td>${esc(nombreMaq(e.maquina_id))}</td>` : ''}<td>${esc(e.txt || '')}</td></tr>`).join('')}</tbody></table></div>${evs.length > 40 ? `<div class="muted pie">Mostrando 40 de ${evs.length}.</div>` : ''}`
+    : '<div class="vacio">Sin avisos de la máquina en el período.</div>';
+  return tarjeta('Ahora', actuales.length ? htmlAvisos(actuales) : '<p class="ok-txt">Nada urgente en este momento.</p>', { ancha: true })
+    + tarjeta('Avisos del período', tabla, { ancha: true });
 }
 
 // ---------- INICIO ----------
@@ -1056,6 +1264,7 @@ function marcarDistintos(f) {
   return n;
 }
 async function accionSet(que) {
+  if (que !== 'cargar') exigirNoSimple('set');
   const f = $('#form-ajustes'), sel = $('#set-elegido'), info = $('#set-info'); if (!f || !sel) return;
   const set = (S.setsAjustes || []).find(s => s.id === sel.value);
   if (que === 'cargar') {
@@ -1230,6 +1439,7 @@ function vHorarios() {
   const ds = C.porDiaSemana(com, r), top = [...ds].sort((a, b) => b.promedio - a.promedio)[0];
   h += tarjeta('Promedio por día de la semana', barras(ds.map(x => ({ et: x.nombre, valor: x.promedio, tip: x.nombre + ': ' + numFmt.format(x.promedio) + ' ventas por día (' + x.dias + ' días en el período)' })), { ancho: 380, alto: 200, etiquetas: 7 }),
     { ayuda: top && top.promedio ? `El día más fuerte es el <b>${top.nombre.toLowerCase()}</b>. Elegí «Este mes» o un período largo para que el promedio sea representativo.` : '' });
+  if (esSimple()) return h + '</div>';
   const porDia = new Map();
   for (const v of com) { const d = C.inicioDia(v.fecha_ms); const x = porDia.get(d) || { y: 0, lista: [] }; x.y++; x.lista.push(v); porDia.set(d, x); }
   const puntos = [];
@@ -1468,12 +1678,12 @@ function leerFormNotif(f) {
 // ---------- ACCESOS (admin) ----------
 function vAccesos() {
   if (S.rol !== 'admin') return '';
-  return tarjeta('Accesos: quién puede entrar', `<p class="ayuda">Cargá el email de la persona y elegí qué máquinas ve. Entra con Google usando ese email (o con un link al email si lo habilitás). Cada cambio queda registrado con tu usuario.</p>
+  return tarjeta('Accesos: quién puede entrar', `<p class="ayuda">Cargá el email de la persona y elegí qué máquinas ve y si entra a la vista completa o a la simple. Entra con Google usando ese email (o con un link al email si lo habilitás). Cada cambio queda registrado con tu usuario. Si el acceso no tiene vista cargada, se toma como completa.</p>
     <button class="btn primario" data-editar-acceso="">+ Dar acceso</button>
-    <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Email</th><th>Nombre</th><th>Máquinas</th><th>Rol</th><th>Importes</th><th>Ingreso</th><th></th></tr></thead><tbody>
-    ${S.accesos.map(a => `<tr><td>${esc(a.email)}</td><td>${esc(a.nombre || '')}</td><td>${(a.maquinas || []).map(id => esc(nombreMaq(id))).join(', ')}</td><td>${esc(ROLES[a.rol] || a.rol)}</td><td>${a.ver_dinero === false ? 'Ocultos' : 'Visibles'}</td><td>${a.permitir_link ? 'Google o link al email' : 'Solo Google'}</td><td><button class="btn" data-editar-acceso="${esc(a.email)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="7" class="vacio">Todavía no diste accesos</td></tr>'}
+    <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Email</th><th>Nombre</th><th>Máquinas</th><th>Rol</th><th>Vista</th><th>Importes</th><th>Ingreso</th><th></th></tr></thead><tbody>
+    ${S.accesos.map(a => `<tr><td>${esc(a.email)}</td><td>${esc(a.nombre || '')}</td><td>${(a.maquinas || []).map(id => esc(nombreMaq(id))).join(', ')}</td><td>${esc(ROLES[a.rol] || a.rol)}</td><td>${V.etiquetaVista(a)}</td><td>${a.ver_dinero === false ? 'Ocultos' : 'Visibles'}</td><td>${a.permitir_link ? 'Google o link al email' : 'Solo Google'}</td><td><button class="btn" data-editar-acceso="${esc(a.email)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="8" class="vacio">Todavía no diste accesos</td></tr>'}
     </tbody></table></div>
-    <p class="ayuda">Roles: <b>Dueño</b>, <b>Empleado</b> y <b>Técnico</b> pueden registrar cierres de monedero y billetero. <b>Solo lectura</b> mira y no carga nada.</p>`, { ancha: true });
+    <p class="ayuda">Roles: <b>Dueño</b>, <b>Empleado</b> y <b>Técnico</b> pueden registrar cierres de monedero y billetero. <b>Solo lectura</b> mira y no carga nada. La vista <b>Completa</b> es el panel entero. La <b>Simple</b> muestra estado, hielo, ventas y avisos, y no deja cambiar la configuración ni los accesos.</p>`, { ancha: true });
 }
 
 // ======================= detalle y formularios =======================
@@ -1484,6 +1694,19 @@ function detalleLista(titulo, lista) {
 }
 function detalleVenta(id) {
   const v = ventaPorId(id); if (!v) return;
+  if (esSimple()) {
+    const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
+    abrirModal(`<h2>${esc(v.producto)} ${esc(v.producto_detalle || '')}</h2>
+      <p>${chipPago(v)} <b>${pesos(v.monto)}</b></p>
+      <dl class="dl">
+        ${fila('Cuándo', C.fechaHoraTxt(v.fecha_ms))}
+        ${fila('Máquina', esc(nombreMaq(v.maquina_id)))}
+        ${fila('Medio', esc(C.MEDIOS[v.medio] || 'Sin dato'))}
+        ${v.kg != null ? fila('Kilos', numFmt.format(v.kg) + ' kg') : ''}
+        ${v.devuelto ? fila('Devuelto', pesos(v.devuelto)) : ''}
+      </dl>`);
+    return;
+  }
   const nombres = { orden_creada: 'Orden creada en Mercado Pago', en_terminal: 'Cobro visible en la Point', pagado: 'Pago confirmado', asignado: 'El ESP32 empezó a enviar los pulsos',
     entregado: 'Pulsos confirmados por el ESP32', falla_entrega: 'Tanda de pulsos incompleta', rechazado: 'Pago rechazado', cancelado: 'Cobro cancelado', vencido: 'El cobro venció sin pagarse', revision: 'Pago por confirmar' };
   const pasos = [...(v.pasos || [])];
@@ -1545,12 +1768,18 @@ function formMaquina(id) {
 }
 function formAcceso(email) {
   const a = S.accesos.find(x => x.email === email) || { maquinas: [], rol: 'dueno', ver_dinero: true };
+  const vista = V.vistaDe(a);
   abrirModal(`<h2>${email ? 'Acceso de ' + esc(email) : 'Dar acceso'}</h2>
     <form id="form-acceso" class="form" data-email="${esc(email)}">
       <label>Email<input name="email" type="email" required value="${esc(email)}" ${email ? 'readonly' : ''}></label>
       <label>Nombre<input name="nombre" value="${esc(a.nombre || '')}"></label>
       <fieldset><legend>Máquinas que puede ver</legend>${Object.values(S.maquinas).map(m => `<label class="check"><input type="checkbox" name="maq" value="${esc(m.id)}" ${(a.maquinas || []).includes(m.id) ? 'checked' : ''}> ${esc(m.nombre || m.id)}</label>`).join('') || '<span class="muted">No hay máquinas cargadas</span>'}</fieldset>
       <label>Rol<select name="rol">${Object.entries(ROLES).map(([k, t]) => `<option value="${k}" ${a.rol === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <fieldset><legend>Qué panel ve</legend>
+        <label class="check"><input type="radio" name="vista" value="completa" ${vista !== 'simple' ? 'checked' : ''}> Completa: ve todo el panel</label>
+        <label class="check"><input type="radio" name="vista" value="simple" ${vista === 'simple' ? 'checked' : ''}> Simple: estado, hielo, ventas y avisos</label>
+      </fieldset>
+      <p class="ayuda" style="grid-column:1/-1">La simple no muestra la parte técnica ni deja cambiar la configuración o los accesos. Si no elegís, queda completa.</p>
       <label class="check"><input type="checkbox" name="ver_dinero" ${a.ver_dinero !== false ? 'checked' : ''}> Puede ver importes</label>
       <label class="check"><input type="checkbox" name="permitir_link" ${a.permitir_link ? 'checked' : ''}> Permitir ingreso con link al email (para emails que no son de Google)</label>
       <div class="acc"><button class="btn primario">Guardar</button>${email ? ' <button type="button" class="btn peligro" data-quitar-acceso="' + esc(email) + '">Quitar acceso</button>' : ''}</div><p class="form-msg"></p></form>`);
@@ -1596,6 +1825,7 @@ document.addEventListener('submit', async e => {
       if (Object.values(v.detalle).some(x => x.sobran) && !confirm('Hay precios que no son múltiplo del valor por pulso: la máquina entrega los pulsos enteros y lo que sobra se cobra igual. ¿Seguir?')) return;
       if (!confirm(`Cambiar los precios del QR de ${nombreMaq(id)}:\n\n${lineas.join('\n')}\n\nValen desde la próxima compra. ¿Enviar?`)) return;
       if (DEMO) { avisar('En la demo no se cambian precios.'); $('#modal').close(); return; }
+      exigirNoSimple('precios');
       const { collection, addDoc } = fb.fs;
       await addDoc(collection(fb.db, 'vending_comandos_qr'), { maquina_id: id, accion: 'precios', precios, version_esperada: Number(f.dataset.version),
         quien: String(S.email || '').toLowerCase(), uid: S.uid, ms: ahora(), estado: 'pendiente' });
@@ -1698,7 +1928,7 @@ document.addEventListener('submit', async e => {
       const email = String(fd.get('email')).trim().toLowerCase();
       const maquinas = fd.getAll('maq');
       if (!maquinas.length) throw new Error('Elegí al menos una máquina');
-      await guardarAcceso(email, { nombre: fd.get('nombre') || '', maquinas, rol: fd.get('rol'), ver_dinero: fd.get('ver_dinero') === 'on', permitir_link: fd.get('permitir_link') === 'on' });
+      await guardarAcceso(email, { nombre: fd.get('nombre') || '', maquinas, rol: fd.get('rol'), vista: V.vistaDe({ vista: fd.get('vista') }), ver_dinero: fd.get('ver_dinero') === 'on', permitir_link: fd.get('permitir_link') === 'on' });
     } else {
       const ms = deLocal(fd.get('ms')), desde = deLocal(fd.get('desde'));
       const billetes = Math.round(Number(fd.get('billetes')) || 0), monedas = Math.round(Number(fd.get('monedas')) || 0);
@@ -1736,6 +1966,7 @@ function filasExport() {
 }
 function descargar(nombre, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 async function exportar(tipo) {
+  if (esSimple()) return avisar('Esta vista no incluye la exportación.');
   if (!S.verDinero) return avisar('Tu acceso no incluye importes.');
   const hojas = filasExport(), base = 'cierre-' + (S.elegida ? nombreMaq(S.elegida).toLowerCase().replace(/\W+/g, '-') : 'vending') + '-' + C.claveDia(periodoActual().desde);
   if (tipo === 'csv') {
