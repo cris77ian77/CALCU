@@ -7,7 +7,7 @@ import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 import { nombreCanal } from './nombre-canal.js';
 
-export const VERSION_PANEL = '3.11.0';
+export const VERSION_PANEL = '3.12.0';
 export const FECHA_PANEL = '06/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -1292,7 +1292,7 @@ function vCostos() {
     const exC = extraHielo(m), c = C.costosHielo(m, vs, evs, C.desdeOperacion(r.desde, corteDe(m.id)), r.hasta, t0, exC), mod = c.modelo, cf = m.costos || {};
     const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
     const boton = editable ? `<button class="btn" data-costos="${esc(m.id)}">Cargar lecturas y precios</button>` : '';
-    const faltan = [!c.precio && 'el precio del kWh', c.bolsaPrecio == null && 'el costo de la bolsa', c.kwh == null && 'el consumo de la máquina (lecturas del medidor)'].filter(Boolean);
+    const faltan = C.faltanCostosHielo(c);
     const avisos = [faltan.length ? 'Falta cargar ' + faltan.join(', ').replace(/, ([^,]*)$/, ' y $1') + '.' : '',
       c.horas.sinDato > 0.05 ? `${hTxt(c.horas.sinDato)} del período sin eventos de la máquina: esas horas no se cuentan en la electricidad.` : ''].filter(Boolean);
     // 1) resultado
@@ -1686,26 +1686,45 @@ function textoDolarGuardado(m) {
   return 'Al guardar con fecha de instalación se lee el dólar oficial vendedor de ese día.';
 }
 function htmlRoi(m, roi) {
-  if (!roi || !(roi.mensual > 0)) return '';
+  if (!C.mostrarRetorno(roi, { demo: DEMO, admin: S.rol === 'admin' })) return '';
+  const noRecupera = !!roi.noRecupera;
   const falta = roi.faltaTipoCambio;
-  const meses1 = roi.meses == null ? null : Math.round(roi.meses * 10) / 10;
-  const cabe = roi.meses != null && roi.meses >= 0 && (DEMO || roi.meses < 1 || meses1 < C.RETORNO_MAX_MESES);
-  if (!cabe && !(falta && S.rol === 'admin' && !DEMO)) return '';
   const diasTxt = roi.dias === 1 ? '1 día' : roi.dias + ' días';
-  const ritmo = roi.sinFechaInstalacion
-    ? `Al ritmo promedio desde la primera venta comercial (${C.fechaTxt(roi.desde)}, ${diasTxt}: ${pesos(roi.mensual)} por mes; no hay fecha de instalación)`
-    : `Al ritmo promedio desde la instalación (${C.fechaTxt(roi.desde)}, ${diasTxt}: ${pesos(roi.mensual)} por mes)`;
-  let medio = '';
-  if (falta) medio = '. <b>Falta el tipo de cambio del día de instalación</b>';
-  else if (S.verDinero && !DEMO && !m.ocultar_precio) {
-    const base = `USD ${usdFmt.format(roi.usdConIva)} contado con IVA (USD ${usdFmt.format(roi.usdSinIva)} + IVA 10,5%)`;
-    const por = roi.oficial
-      ? `dólar oficial del ${C.fechaTxt(roi.tcFechaMs)} (${pesos(roi.tipoCambio)})`
-      : `tipo de cambio cargado a mano (${pesos(roi.tipoCambio)})`;
-    medio = `, sobre ${base} × ${por} = ${pesos(roi.precioArs)}`;
+  let ritmo, nota;
+  if (roi.neto) {
+    const c = roi.costos;
+    const elec = c.costoElec != null ? pesos(c.costoElec) : 'sin dato';
+    const bol = c.costoBolsas != null ? pesos(c.costoBolsas) : 'sin dato';
+    const detalle = `cobrado ${pesos(c.bruto)} − comisiones ${pesos(c.comision)} y devoluciones ${pesos(c.devuelto)} − electricidad ${elec} − bolsas ${bol} en el período`;
+    const cuando = roi.sinFechaInstalacion
+      ? `Al ritmo promedio desde la primera venta comercial (${C.fechaTxt(roi.desde)}, ${diasTxt}; no hay fecha de instalación)`
+      : `Al ritmo promedio desde la instalación (${C.fechaTxt(roi.desde)}, ${diasTxt})`;
+    ritmo = noRecupera
+      ? `${cuando}, descontando comisiones, devoluciones, electricidad y bolsas (${detalle})`
+      : `${cuando}, descontando comisiones, devoluciones, electricidad y bolsas: ${pesos(roi.mensual)} por mes netos (${detalle})`;
+    nota = 'Estimado sin descontar hielo/agua, mantenimiento ni alquiler.';
+  } else {
+    ritmo = roi.sinFechaInstalacion
+      ? `Al ritmo promedio desde la primera venta comercial (${C.fechaTxt(roi.desde)}, ${diasTxt}: ${pesos(roi.mensual)} por mes; no hay fecha de instalación)`
+      : `Al ritmo promedio desde la instalación (${C.fechaTxt(roi.desde)}, ${diasTxt}: ${pesos(roi.mensual)} por mes)`;
+    nota = 'Estimado sobre lo cobrado, sin descontar hielo, bolsas ni mantenimiento.';
   }
-  const paga = roi.meses == null ? '' : `, la máquina se paga en <b>${C.textoMeses(roi.meses)}</b>`;
-  return `<div class="roi"><b>Retorno de la inversión</b><br>${ritmo}${medio}${paga}. <span class="muted">Estimado sobre lo cobrado, sin descontar hielo, bolsas ni mantenimiento.</span></div>`;
+  let medio = '';
+  if (!noRecupera) {
+    if (falta) medio = '. <b>Falta el tipo de cambio del día de instalación</b>';
+    else if (S.verDinero && !DEMO && !m.ocultar_precio) {
+      const base = `USD ${usdFmt.format(roi.usdConIva)} contado con IVA (USD ${usdFmt.format(roi.usdSinIva)} + IVA 10,5%)`;
+      const por = roi.oficial
+        ? `dólar oficial del ${C.fechaTxt(roi.tcFechaMs)} (${pesos(roi.tipoCambio)})`
+        : `tipo de cambio cargado a mano (${pesos(roi.tipoCambio)})`;
+      medio = `, sobre ${base} × ${por} = ${pesos(roi.precioArs)}`;
+    }
+  }
+  const paga = noRecupera
+    ? '. <b>Con los costos actuales no se recupera la inversión</b>'
+    : (roi.meses == null ? '' : `, la máquina se paga en <b>${C.textoMeses(roi.meses)}</b>`);
+  const aviso = roi.neto && roi.costos.faltan.length ? `<p class="aviso-c">${esc(C.notaFaltanCostos(roi.costos.faltan))}</p>` : '';
+  return `<div class="roi"><b>Retorno de la inversión</b><br>${ritmo}${medio}${paga}. <span class="muted">${nota}</span>${aviso}</div>`;
 }
 function vMaquinas() {
   const r = periodoActual(), t0 = ahora();
@@ -1723,7 +1742,7 @@ function vMaquinas() {
     const trM = tramosOperacion(m.id, (mm, t) => C.tramoDeMaquina(mm, t));
     const dispM = dos && tm.ultimo_contacto_ms != null ? C.disponibilidad(trM, r.desde, r.hasta, t0, tm.monitoreo_desde_ms ?? null) : null;
     const tr = C.tramosEn(dos ? tramosTodosDe(m.id) : tramosDe(m.id), r.desde, r.hasta, t0);
-    const roi = C.retorno(m, suyas, t0);
+    const roi = C.retorno(m, suyas, t0, hielo ? { eventos: eventosDe(m.id), extra: extraHielo(m), corte: corteDe(m.id) } : undefined);
     const fila = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
     h += tarjeta(m.nombre || m.id, `<div class="sis-lista">${lineasSistemas(m)}</div>
       <dl class="dl ficha">
@@ -1977,7 +1996,7 @@ function formMaquina(id) {
       <label id="tipo-cambio-manual" hidden>Tipo de cambio a mano ($ por USD, si no se pudo leer el dólar oficial)<input name="tipo_cambio" type="number" step="0.01" min="100" placeholder="Ej. 1585"></label>
       <p class="ayuda" style="grid-column:1/-1">Desde este día se cuentan las ventas, los gráficos, los horarios, el stock, los avisos, los eventos, los cierres y las exportaciones. Lo anterior queda como puesta en marcha y solo lo ves vos: no se mezcla con los números.</p>
       <label class="check"><input name="ocultar_precio" type="checkbox" ${m.ocultar_precio ? 'checked' : ''}> No mostrar el precio de compra</label>
-      <p class="ayuda" style="grid-column:1/-1">El precio es el contado en dólares sin IVA: al retorno se le suma el 10,5 %. El dólar es el oficial vendedor del día de instalación; si ese día no hay cotización, se usa la de hasta 7 días antes. El ritmo es el promedio desde la instalación. En las máquinas reales el retorno solo se muestra si se paga en menos de un año.</p>
+      <p class="ayuda" style="grid-column:1/-1">El precio es el contado en dólares sin IVA: al retorno se le suma el 10,5 %. El dólar es el oficial vendedor del día de instalación; si ese día no hay cotización, se usa la de hasta 7 días antes. El ritmo es el promedio desde la instalación. En las de hielo descuenta comisiones, devoluciones, electricidad y bolsas. En las máquinas reales el retorno solo se muestra si se paga en menos de un año; si con esos costos no se recupera, se avisa igual.</p>
       <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
 }
 function formAcceso(email) {
