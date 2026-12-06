@@ -41,8 +41,8 @@ export function generarDemo(ahora = Date.now()) {
         valores: { S1: 1, S2: 0, S3: 0, S4: 1, S5: 0, S6: 1, S7: 0, S8: 0, S9: 0, S10: 0, S11: 0, S12: 0, S13: 0, S14: 0, S15: 0, S16: 1, S17: 0 },
         config: { formato: 'ice', raw: 'MUESTRA', reloj: '', luz_on: '19:00', luz_off: '07:00', ph0: 1, retardo_bolsa: 380, sellado: 42, bolsas: 37,
           pulso_moneda: '100.00', pulso_billete: '1000.00', tarjeta_ic: '0.00', vuelto: '100.00',
-          canales: [[2, 2000, 2740], [4, 3000, 5480], [5, 4000, 6850], [7, 5000, 9590]].map(([kg, precio, ad], i) => ({ canal: i + 1, peso_ad: ad, precio: precio.toFixed(2), cantidad: kg.toFixed(2) }))
-            .concat(Array.from({ length: 8 }, (_, i) => ({ canal: i + 5, peso_ad: 0, precio: '0.00', cantidad: '0.00' }))),
+          canales: [[2, 2000, 2740, 1], [4, 3000, 5480, 1], [5, 4000, 6850, 1], [7, 5000, 9590, 2]].map(([kg, precio, ad, sel], i) => ({ canal: i + 1, seleccion: sel, peso_ad: ad, precio: precio.toFixed(2), cantidad: kg.toFixed(2) }))
+            .concat(Array.from({ length: 8 }, (_, i) => ({ canal: i + 5, seleccion: 0, peso_ad: 0, precio: '0.00', cantidad: '0.00' }))),
           ph1: [1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0], ph2: 1 }, config_ms: ahora - 3 * 3600000 } },
   };
   const temps = {};
@@ -247,6 +247,7 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
     { id: 'demo-cmd-1', maquina_id: maq.id, accion: 'control', dato: '4', quien: 'tecnico@muestra.com', ms: ahora - 2 * DIA, estado: 'ok', detalle: 'La máquina confirmó' },
     { id: 'demo-cmd-2', maquina_id: maq.id, accion: 'control', dato: '5', quien: 'tecnico@muestra.com', ms: ahora - 2 * DIA + 1800000, estado: 'ok', detalle: 'La máquina confirmó' },
     { id: 'demo-cmd-3', maquina_id: maq.id, accion: 'actualizar', quien: 'encargado@muestra.com', ms: ahora - 3600000, estado: 'ok', detalle: 'Datos actualizados' },
+    { id: 'demo-cmd-4', maquina_id: maq.id, accion: 'remoto', canal: 1, quien: 'tecnico@muestra.com', ms: ahora - 20 * 60000, estado: 'ok', detalle: 'La máquina confirmó' },
   ];
   return { ventas, eventos, comandos };
 }
