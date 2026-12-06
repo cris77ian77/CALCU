@@ -376,3 +376,234 @@ test('reconexiones (04/12): cuenta 24 h y 7 días, corta / larga según el umbra
   const p2 = C.produccion([], ahora - 12 * H, ahora, ahora, { estados: est.filter(e => e.maquina_id === 'M' && e.origen === 'estado') });
   assert.deepEqual(p1.tot, p2.tot);
 });
+
+test('deduplicar avisos: mismo tipo en menos de 5 min queda el primero; tipos distintos no se unen', () => {
+  const t0 = AR('2026-12-05T06:34:00');
+  const xs = [
+    { ms: t0, tipo: 'lleno', origen: 'evento' },
+    { ms: t0 + 60000, tipo: 'lleno', origen: 'estado' },
+    { ms: t0 + 4 * 60000, tipo: 'vacio', origen: 'evento' },
+    { ms: t0 + 6 * 60000, tipo: 'lleno', origen: 'evento' },
+  ];
+  const d = C.deduplicarAvisos(xs);
+  assert.equal(d.length, 3);
+  assert.equal(d[0].ms, t0);
+  assert.equal(d[0].origen, 'evento');
+  assert.equal(d[1].tipo, 'vacio');
+  assert.equal(d[2].ms, t0 + 6 * 60000);           // 6 min después: otro aviso
+  const juntos = C.deduplicarAvisos([
+    { ms: t0, tipo: 'vacio', origen: 'evento' },
+    { ms: t0 + 60000, tipo: 'vacio', origen: 'estado' },
+  ]);
+  assert.equal(juntos.length, 1);
+  assert.equal(juntos[0].origen, 'evento');
+  assert.equal(C.DEDUP_AVISOS_MS, 5 * 60000);
+});
+
+test('avisos de depósito lleno del 05/12: el evento y el estado un minuto después cuentan como uno (2 avisos, 18 kg de error promedio)', () => {
+  // Caso de Cristián (05/12): «Depósito lleno» a las 06:34 y 10:59, y un minuto después «Depósito lleno (estado)».
+  // Sin unificar: 4 avisos y 9 kg de promedio (36, 0, 0, 0). Con unificar: 2 avisos y 18 kg (36 y 0).
+  const par = C.parametrosStock({ stock: { capacidad_kg: 100, produccion_kg_dia: 136 * 24, derretimiento_kg_h: 0 } });
+  const ev = (ms, codigo) => ({ ms, codigo });
+  const es = (ms, o) => ({ ms, encendida: true, fabricando: false, lleno: false, falta_hielo: false, ...o });
+  const tVacio = AR('2026-12-05T05:34:00');
+  const t634 = AR('2026-12-05T06:34:00');
+  const t635 = AR('2026-12-05T06:35:00');
+  const t1059 = AR('2026-12-05T10:59:00');
+  const t1100 = AR('2026-12-05T11:00:00');
+  const desde = AR('2026-12-05T00:00:00'), hasta = AR('2026-12-06T00:00:00'), ahora = AR('2026-12-05T12:00:00');
+  const brutos = [
+    { ms: t634, tipo: 'lleno', origen: 'evento' },
+    { ms: t635, tipo: 'lleno', origen: 'estado' },
+    { ms: t1059, tipo: 'lleno', origen: 'evento' },
+    { ms: t1100, tipo: 'lleno', origen: 'estado' },
+  ];
+  const unicos = C.deduplicarAvisos(brutos);
+  assert.equal(unicos.length, 2);
+  assert.deepEqual(unicos.map(a => [C.fechaHoraTxt(a.ms), a.origen]), [['05/12/2026 06:34', 'evento'], ['05/12/2026 10:59', 'evento']]);
+
+  const eventos = [ev(tVacio, '061'), ev(tVacio, '041'), ev(t634, '051'), ev(t1059, '051')];
+  const estados = [es(t635, { lleno: true }), es(t1100, { lleno: true })];
+  const st = C.stockHielo(par, eventos, [], desde, hasta, ahora, null, null, { estados });
+  assert.equal(st.correcciones.length, 2);
+  assert.equal(st.correcciones[0].tipo, 'lleno');
+  assert.equal(st.correcciones[0].origen, 'evento');
+  assert.equal(st.correcciones[0].ms, t634);
+  assert.ok(Math.abs(st.correcciones[0].error - 36) < 1e-6, String(st.correcciones[0].error));
+  assert.equal(st.correcciones[1].ms, t1059);
+  assert.ok(Math.abs(st.correcciones[1].error - 0) < 1e-6, String(st.correcciones[1].error));
+  const mae = st.correcciones.reduce((s, c) => s + Math.abs(c.error), 0) / st.correcciones.length;
+  assert.ok(Math.abs(mae - 18) < 1e-6, String(mae));
+  // el modelo se ajusta en el primer aviso, no otra vez un minuto después
+  assert.equal(st.ancla.ms, t1059);
+  assert.equal(st.ancla.origen, 'evento');
+});
+
+test('a igual instante queda el evento, y dos eventos del mismo ms no se invierten', () => {
+  const t = AR('2026-12-05T06:34:00');
+  const par = C.parametrosStock({ stock: { capacidad_kg: 100, produccion_kg_dia: 0, derretimiento_kg_h: 0 } });
+  const mismo = C.stockHielo(par, [{ ms: t, codigo: '051' }], [], t, t + 60000, t + 60000, null, null, {
+    estados: [{ ms: t, encendida: true, fabricando: false, lleno: true, falta_hielo: false }],
+  });
+  assert.equal(mismo.ancla.origen, 'evento');
+  assert.equal(mismo.ancla.tipo, 'lleno');
+  // 061 y después 051 en el mismo ms: se conserva el orden de llegada y queda el lleno
+  const dos = C.stockHielo(par, [{ ms: t, codigo: '061' }, { ms: t, codigo: '051' }], [], t, t + 60000, t + 60000);
+  assert.equal(dos.ancla.tipo, 'lleno');
+  assert.equal(dos.ancla.kg, 100);
+});
+
+test('tabla de producción: sin mediciones usa la curva de referencia tomada a 20 °C', () => {
+  const par = C.parametrosStock({ stock: { produccion_kg_dia: 480 } });
+  assert.equal(par.produccion_kg_h, 20);
+  const t = C.tablaProduccion(par, []);
+  assert.equal(t.usadas, 0);
+  assert.equal(t.bandas.length, 8);
+  assert.ok(t.bandas.every(b => b.origen === 'estimado' && b.detalle === 'sin datos · estimado' && b.n === 0));
+  const b20 = t.bandas.find(b => b.desde === 20);
+  // centro 22,5 °C: 20 × (1 − 0,012 × 2,5) = 19,4
+  assert.ok(Math.abs(b20.kgH - 19.4) < 1e-6, String(b20.kgH));
+  const b15 = t.bandas.find(b => b.desde === 15);
+  assert.ok(Math.abs(b15.kgH - C.curvaProduccion(17.5, 20, 20)) < 1e-9);
+  assert.equal(C.curvaProduccion(20, 20, 20), 20);
+  assert.ok(Math.abs(C.curvaProduccion(70, 20, 10) - 4) < 1e-9);    // tope: 40 % del ancla
+  assert.ok(Math.abs(C.curvaProduccion(-30, 20, 10) - 16) < 1e-9);  // tope: 160 % del ancla
+  assert.equal(C.bandaProduccion(t, 22).desde, 20);
+  assert.equal(C.bandaProduccion(t, -5).desde, 0);
+  assert.equal(C.bandaProduccion(t, 40).desde, 35);
+  assert.equal(C.produccionEn(null, () => 22, 0, par), 20);
+  assert.equal(C.produccionEn(t, () => null, 0, par), 20);
+  assert.ok(Math.abs(C.produccionEn(t, () => 22, 0, par) - 19.4) < 1e-6);
+});
+
+test('tabla de producción: un tramo medido ancla la curva; sin temperatura o descartada no pisa nada', () => {
+  const par = { produccion_kg_h: 20 };
+  const t = C.tablaProduccion(par, [
+    { t: 21, kgH: 20, horas: 1, fuente: 'llenado' },
+    { t: 23, kgH: 30, horas: 3, fuente: 'llenado' },
+  ]);
+  const b = t.bandas.find(x => x.desde === 20);
+  assert.equal(b.origen, 'medido');
+  assert.equal(b.detalle, 'medido');
+  assert.equal(b.n, 2);
+  assert.equal(b.horas, 4);
+  assert.ok(Math.abs(b.kgH - 27.5) < 1e-9);
+  assert.ok(Math.abs(b.tMedia - 22.5) < 1e-9);
+  const fria = t.bandas.find(x => x.desde === 10);
+  assert.equal(fria.detalle, 'sin datos · estimado');
+  assert.equal(fria.n, 0);
+  assert.ok(Math.abs(fria.kgH - C.curvaProduccion(12.5, 22.5, 27.5)) < 1e-9);
+  const sola = C.tablaProduccion(par, [{ t: null, kgH: 40, horas: 5, fuente: 'llenado' }]);
+  assert.equal(sola.usadas, 0);
+  assert.equal(sola.sinTemp, 1);
+  assert.ok(sola.bandas.every(x => x.origen === 'estimado'));
+  const desc = C.tablaProduccion(par, [{ t: 22, kgH: 100, horas: 2, fuente: 'llenado', descartada: true }]);
+  assert.equal(desc.usadas, 0);
+  assert.equal(desc.descartadas, 1);
+});
+
+test('tabla de producción: entre dos tramos medidos se interpola y afuera sigue la curva', () => {
+  const par = { produccion_kg_h: 20 };
+  const t = C.tablaProduccion(par, [
+    { t: 12, kgH: 30, horas: 2, fuente: 'llenado' },
+    { t: 27, kgH: 24, horas: 2, fuente: 'intervalo' },
+  ]);
+  assert.equal(t.llenados, 1);
+  assert.equal(t.intervalos, 1);
+  const medio = t.bandas.find(b => b.desde === 15);
+  assert.equal(medio.detalle, 'sin datos · interpolado');
+  assert.equal(medio.n, 0);
+  const u = (17.5 - 12) / (27 - 12);
+  assert.ok(Math.abs(medio.kgH - (30 + (24 - 30) * u)) < 1e-9, String(medio.kgH));
+  const fuera = t.bandas.find(b => b.desde === 0);
+  assert.equal(fuera.detalle, 'sin datos · estimado');
+  assert.ok(Math.abs(fuera.kgH - C.curvaProduccion(2.5, 12, 30)) < 1e-9);
+});
+
+test('mediciones: llenado desde vacío, intervalo entre llenos, venta desconocida y producción poco creíble', () => {
+  const t0 = Date.UTC(2026, 11, 1, 15, 0, 0);   // hora UTC en punto (12:00 en Argentina)
+  const H = 3600000;
+  const par = C.parametrosStock({ stock: { capacidad_kg: 80, produccion_kg_dia: 240, derretimiento_kg_h: 0 } });
+  const ev = (ms, codigo) => ({ ms, codigo });
+  // 4 h fabricando desde vacío, sin ventas ni derretimiento: 80 kg ÷ 4 h = 20 kg/h (el doble de lo cargado, se acepta)
+  const llenado = [ev(t0 - 1000, '061'), ev(t0, '041'), ev(t0 + 4 * H, '051')];
+  const med = C.medicionesProduccion(par, llenado, [], t0 + 4 * H, () => 18);
+  assert.equal(med.length, 1);
+  assert.equal(med[0].fuente, 'llenado');
+  assert.equal(med[0].descartada, false);
+  assert.ok(Math.abs(med[0].kgH - 20) < 1e-6, String(med[0].kgH));
+  assert.ok(Math.abs(med[0].t - 18) < 1e-9);
+  const tab = C.tablaProduccion(par, med);
+  const b = tab.bandas.find(x => x.desde === 15);
+  assert.equal(b.origen, 'medido');
+  assert.equal(b.n, 1);
+  assert.equal(tab.llenados, 1);
+  assert.equal(tab.intervalos, 0);
+  // temperatura solo en la última hora: no alcanza la mitad, no entra en un tramo
+  const Tpocas = ms => Math.floor((ms - t0) / H) >= 3 ? 20 : null;
+  const poca = C.medicionesProduccion(par, llenado, [], t0 + 4 * H, Tpocas);
+  assert.equal(poca[0].t, null);
+  assert.ok(poca[0].cobertura < C.PROD_COB_MIN);
+  assert.equal(C.tablaProduccion(par, poca).usadas, 0);
+  // lleno → lleno: 30 kg vendidos en 2 h de marcha → 15 kg/h
+  const t1 = t0 + 10 * H;
+  const evs = [ev(t1, '051'), ev(t1 + H, '041'), ev(t1 + 3 * H, '051')];
+  const venta = { kg: 30, kg_origen: 'maquina', fecha_ms: t1 + 0.5 * H, estado_pago: 'aprobado', prueba: false };
+  const medI = C.medicionesProduccion(par, evs, [venta], t1 + 3 * H, () => 22);
+  assert.equal(medI.length, 1);
+  assert.equal(medI[0].fuente, 'intervalo');
+  assert.equal(medI[0].tramoAvisos, 'lleno-lleno');
+  assert.ok(Math.abs(medI[0].kgH - 15) < 1e-6, String(medI[0].kgH));
+  assert.ok(Math.abs(medI[0].t - 22) < 1e-9);
+  // una venta que la máquina no pesó: no se sabe cuánto salió, el intervalo no se usa
+  const cat = { kg: 3, kg_origen: 'catalogo', fecha_ms: t1 + 0.4 * H, estado_pago: 'aprobado', prueba: false };
+  assert.equal(C.medicionesProduccion(par, evs, [venta, cat], t1 + 3 * H, () => 22).length, 0);
+  // 80 kg en 1 h contra 10 kg/h cargados: más del triple, se descarta
+  const rapido = [ev(t0 - 1000, '061'), ev(t0, '041'), ev(t0 + H, '051')];
+  const medR = C.medicionesProduccion(par, rapido, [], t0 + H, () => 18);
+  assert.equal(medR.length, 1);
+  assert.equal(medR[0].descartada, true);
+  assert.equal(C.tablaProduccion(par, medR).descartadas, 1);
+  assert.equal(C.tablaProduccion(par, medR).usadas, 0);
+});
+
+test('stock: la tabla según la temperatura recalcula hacia atrás y achica el error contra la producción fija', () => {
+  const t0 = Date.UTC(2026, 11, 1, 15, 0, 0);
+  const H = 3600000;
+  const par = C.parametrosStock({ stock: { capacidad_kg: 100, produccion_kg_dia: 480, derretimiento_kg_h: 0 } });
+  const evs = [{ ms: t0, codigo: '051' }, { ms: t0 + H, codigo: '041' }, { ms: t0 + 3 * H, codigo: '051' }];
+  const venta = { kg: 30, kg_origen: 'maquina', fecha_ms: t0 + 0.5 * H, estado_pago: 'aprobado', prueba: false };
+  const ahora = t0 + 3 * H, T = () => 22;
+  const tabla = C.tablaProduccion(par, C.medicionesProduccion(par, evs, [venta], ahora, T));
+  assert.equal(tabla.bandas.find(b => b.desde === 20).origen, 'medido');
+  const viejo = C.stockHielo(par, evs, [venta], t0, ahora, ahora, null, T);
+  const nuevo = C.stockHielo(par, evs, [venta], t0, ahora, ahora, null, T, { tablaProduccion: tabla });
+  assert.equal(nuevo.conTabla, true);
+  assert.equal(viejo.conTabla, false);
+  assert.equal(viejo.correcciones.length, 1);
+  assert.equal(nuevo.correcciones.length, 1);
+  // fija, 20 kg/h: 100 − 30 + 40 = 110 → error +10. Con la tabla (15 kg/h) el balance cierra.
+  assert.ok(Math.abs(viejo.correcciones[0].error - 10) < 1e-6, String(viejo.correcciones[0].error));
+  assert.ok(Math.abs(nuevo.correcciones[0].modelado - 100) < 1e-6, String(nuevo.correcciones[0].modelado));
+  assert.ok(Math.abs(nuevo.correcciones[0].error) < 1e-6, String(nuevo.correcciones[0].error));
+  assert.ok(Math.abs(nuevo.correcciones[0].error) < Math.abs(viejo.correcciones[0].error));
+  // dos horas seguidas en tramos distintos: 22 °C → 20 kg/h y 32 °C → 10 kg/h
+  const bandas = [];
+  for (let d = 0; d < 40; d += 5) bandas.push({ desde: d, hasta: d + 5, kgH: d < 25 ? 20 : 10, origen: 'medido' });
+  const ev2 = [{ ms: t0, codigo: '061' }, { ms: t0, codigo: '041' }];
+  const st = C.stockHielo(par, ev2, [], t0, t0 + 2 * H, t0 + 2 * H, null, ms => ms < t0 + H ? 22 : 32, { tablaProduccion: { bandas } });
+  assert.ok(Math.abs(st.actual.kg - 30) < 1e-6, String(st.actual.kg));
+  assert.equal(st.balance.producido, 30);
+});
+
+test('temperatura horaria: el archivo histórico y el pronóstico se unen, y el pronóstico pisa el solape', () => {
+  const h0 = 1796180400, h1 = h0 + 3600, h2 = h0 + 7200;
+  const archivo = C.tempHoraDesdeOpenMeteo({ hourly: { time: [h0, h1], temperature_2m: [10, 11] } });
+  const pronostico = C.tempHoraDesdeOpenMeteo({ hourly: { time: [h1, h2], temperature_2m: [21, 22] } });
+  const u = C.combinarTemps([archivo, pronostico]);
+  assert.equal(u.temp(h0 * 1000 + 1000), 10);
+  assert.equal(u.temp(h1 * 1000 + 1000), 21);
+  assert.equal(u.temp(h2 * 1000), 22);
+  assert.equal(u.desde, h0 * 1000);
+  assert.equal(u.temp((h0 - 3600) * 1000), null);
+});
