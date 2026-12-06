@@ -149,6 +149,25 @@ export function generarDemo(ahora = Date.now()) {
     const ms = ahora - Math.round(hs * 3600000);
     return { id: 'HIELO-DEMO03_' + ms + '_reconexion', maquina_id: 'HIELO-DEMO03', ms, origen: 'reconexion', sin_respuesta_ms: Math.round(min * 60000) };
   });
+  // Puesta en marcha de muestra: queda ANTES de la instalación y no usa la semilla, así el resto de la demo no cambia.
+  // En ?demo no se ve mezclada; en ?demo=dueno aparece en la sección aparte.
+  const ventaPuesta = (maq, id, diasAntes, hora, monto, kg, producto) => {
+    const ms = maq.instalada_ms - diasAntes * DIA + hora * 3600000;
+    return { id: maq.id + '_' + id, maquina_id: maq.id, venta_id: id, order_id: 'ORD' + id, pago_id: 'PAY' + id, medio: 'debito', cuotas: null, comision: null, neto: null,
+      producto_id: 1, producto, producto_detalle: 'En bolsa', precio: monto, monto, kg, kg_origen: 'catalogo', bolsas: 1, bolsas_origen: 'catalogo', tipo_venta: 'bolsa',
+      prueba: false, estado_pago: 'aprobado', estado_entrega: 'pulsos_confirmados', creado_ms: ms, pagado_ms: ms, fecha_ms: ms, devuelto: 0, devoluciones: [],
+      origen: 'demo', sin_dato: ['comision_y_neto'], pasos: [{ tipo: 'pagado', ms }] };
+  };
+  const v1 = maquinas['DEMO-01'], hielo = maquinas['HIELO-DEMO03'];
+  ventas.push(ventaPuesta(v1, 'PUESTA1', 2, 15, 2000, 2, '2 kg'));
+  ventas.push(ventaPuesta(v1, 'PUESTA2', 5, 18, 3000, 4, '4 kg'));
+  ventas.push({ ...ventaPuesta(hielo, 'PUESTA3', 3, 16, 2500, 3, 'Hielo en bolsa'), origen: 'pukuicloud', medio: 'billetes', kg_origen: 'maquina', equipo: hielo.mcn });
+  devoluciones.push({ id: 'dev-puesta', maquina_id: v1.id, venta_id: 'PUESTA1', monto: 500, ms: v1.instalada_ms - DIA, total: false, prueba: false });
+  cierres.push({ id: 'cierre-puesta', maquina_id: v1.id, ms: v1.instalada_ms - 3 * DIA, desde_ms: v1.instalada_ms - 10 * DIA, billetes: 8000, monedas: 1200, quien: 'puesta-en-marcha' });
+  h.eventos.push({ id: hielo.id + '_puesta_061', maquina_id: hielo.id, ms: hielo.instalada_ms - 2 * DIA, codigo: '061', txt: 'Falta hielo (puesta en marcha)', nivel: 'aviso', origen: 'demo' });
+  h.comandos.push({ id: 'demo-cmd-puesta', maquina_id: hielo.id, accion: 'control', dato: '4', quien: 'puesta-en-marcha', ms: hielo.instalada_ms - DIA, estado: 'ok', detalle: 'Prueba previa a la instalación' });
+  estados.push({ id: hielo.id + '_puesta_reconexion', maquina_id: hielo.id, ms: hielo.instalada_ms - 4 * DIA, origen: 'reconexion', sin_respuesta_ms: 20 * 60000 });
+  tramos.push({ id: 'demo-tramo-puesta', maquina_id: v1.id, desde_ms: v1.instalada_ms - 4 * DIA, hasta_ms: v1.instalada_ms - 4 * DIA + 2 * 3600000, dur_ms: 2 * 3600000, abierta: false });
   return { maquinas, ventas, devoluciones, tramos, temps, tempHora, cierres, eventos: h.eventos, comandos: h.comandos, estados };
 }
 

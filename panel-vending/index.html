@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<!-- Chrome en Android, al tocar un número, abre "Presiona para ver los resultados de la búsqueda". En un panel de cifras eso tapa el dato. -->
+<meta name="chrome" content="nointentdetection">
 <script>
   // El panel vive en vending.polair.com.ar (01/12/2026). Las copias viejas en la calculadora redirigen ahí.
   (function () {
@@ -72,7 +74,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .kpi-d.up { color: var(--bueno); } .kpi-d.down { color: var(--critico); } .kpi-d.eq { color: var(--muted); }
 .kpi-d .muted { font-weight: 400; }
 .kpi-x { font-size: .72rem; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr)); gap: 12px; margin-bottom: 12px; }
 .card { background: var(--sup); border: 1px solid var(--borde); border-radius: 12px; padding: 14px 16px; min-width: 0; margin-bottom: 12px; }
 .grid .card { margin-bottom: 0; }
 .card.ancha { grid-column: 1 / -1; }
@@ -91,7 +93,8 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .btn.primario { background: var(--marca); color: #fff; border-color: var(--marca); }
 .btn.peligro { color: var(--critico); }
 .barra-acc { margin-bottom: 10px; }
-.svg { width: 100%; height: auto; display: block; }
+.svg { width: 100%; height: auto; display: block; max-width: 100%; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.svg text { pointer-events: none; }
 .svg .grid { stroke: var(--grid); stroke-width: 1; }
 .svg .base { stroke: var(--base); stroke-width: 1; }
 .svg .eje { fill: var(--muted); font-size: 11px; }
@@ -121,6 +124,8 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .simple-ult b, .simple-hielo b, .simple-bolsas b { font-size: 1.08rem; font-weight: 700; }
 .simple-avisos { margin: 0 0 12px; }
 .vista-simple .kpi-n { font-size: 1.35rem; }
+.rank, .prop, .torta, .prod-barra, .prod-escala { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.prod-escala span, .prod-dia .d { pointer-events: none; }
 .rank { display: flex; flex-direction: column; gap: 4px; }
 .rank-f { display: grid; grid-template-columns: minmax(90px, 38%) 1fr auto; gap: 8px; align-items: center; border: 0; background: none; padding: 5px 4px; border-radius: 6px; cursor: pointer; text-align: left; }
 .rank-f:hover { background: var(--hover); }
@@ -143,9 +148,10 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .torta .t-sub { text-anchor: middle; font-size: 11px; fill: var(--muted); }
 .leyenda-col { flex-direction: column; gap: 6px; font-size: .86rem; margin-top: 0; }
 .ley i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
-.calor { display: grid; grid-template-columns: 34px repeat(24, 1fr); gap: 2px; font-size: .66rem; color: var(--muted); }
-.calor .cel { aspect-ratio: 1; border-radius: 3px; cursor: pointer; }
-.calor .et { display: flex; align-items: center; } .calor .hr { text-align: center; }
+.calor-box { max-width: 100%; min-width: 0; overflow: hidden; }
+.calor { display: grid; grid-template-columns: 28px repeat(24, minmax(0, 1fr)); gap: 2px; width: 100%; font-size: .62rem; color: var(--muted); touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.calor .cel { aspect-ratio: 1; min-width: 0; border-radius: 2px; cursor: pointer; }
+.calor .et { display: flex; align-items: center; min-width: 0; pointer-events: none; } .calor .hr { text-align: center; min-width: 0; line-height: 1; pointer-events: none; overflow: hidden; }
 .escala { display: flex; gap: 3px; align-items: center; margin-top: 8px; font-size: .72rem; }
 .escala i { width: 16px; height: 10px; border-radius: 2px; display: inline-block; }
 .tabla-scroll { overflow-x: auto; }
@@ -256,7 +262,13 @@ details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { 
 .dl.apilada { grid-template-columns: 1fr; gap: 2px; } .dl.apilada dd { margin-bottom: 8px; font-weight: 600; } .dl.apilada dd .muted { font-weight: 400; display: block; }
 .roi { background: var(--bueno-bg); border-radius: 10px; padding: 10px 12px; font-size: .84rem; margin: 8px 0; }
 .crono { margin: 0; padding-left: 18px; font-size: .84rem; } .crono li { margin-bottom: 4px; }
-.tooltip { position: fixed; left: 0; top: 0; z-index: 50; background: var(--tinta); color: var(--sup); font-size: .78rem; padding: 6px 9px; border-radius: 6px; pointer-events: none; max-width: 300px; }
+.tooltip { position: fixed; left: 0; top: 0; z-index: 80; background: var(--tinta); color: var(--sup); font-size: .78rem; padding: 6px 9px; border-radius: 6px; pointer-events: none; max-width: min(300px, calc(100vw - 16px)); -webkit-user-select: none; user-select: none; }
+.puesta { border: 1px solid var(--aviso); background: var(--aviso-bg); }
+.puesta h2 { color: var(--aviso); }
+@media (max-width: 420px) {
+  .calor { grid-template-columns: 22px repeat(24, minmax(0, 1fr)); gap: 1px; font-size: .55rem; }
+  .calor .hr-fino { font-size: 0; }
+}
 dialog#modal { border: 0; border-radius: 14px; padding: 0; width: min(920px, 96vw); max-height: 88vh; background: var(--sup); color: var(--tinta); }
 dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 #modal-cuerpo { padding: 18px 20px 22px; overflow: auto; max-height: 88vh; }
