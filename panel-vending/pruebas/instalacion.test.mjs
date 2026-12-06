@@ -125,7 +125,7 @@ test('las barras y el mapa llevan el dato en data-tip y el mapa cabe en el ancho
   assert.match(css, /\.svg text \{ pointer-events: none/);
   assert.match(css, /user-select: none/);
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  assert.match(app, /VERSION_PANEL = '3\.10\.0'/);
+  assert.match(app, /VERSION_PANEL = '3\.11\.0'/);
   assert.match(app, /partirPorInstalacion/);
   assert.match(app, /function htmlPuestaEnMarcha/);
   const simple = app.slice(app.indexOf('function vInicioSimple'), app.indexOf('function cajaPeriodo'));

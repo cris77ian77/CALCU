@@ -1,6 +1,6 @@
 // Datos de MUESTRA para la demo pública del panel. No son ventas reales.
 // Se generan con una semilla fija para que la demo se vea igual cada vez.
-import { DIA, inicioDia, partesAR, produccion } from './calculos.js';
+import { DIA, inicioDia, partesAR, produccion, claveDia, TIPO_CAMBIO_FUENTE } from './calculos.js';
 
 function azar(semilla) {
   let a = semilla >>> 0;
@@ -23,16 +23,16 @@ export function generarDemo(ahora = Date.now()) {
   const hoy = inicioDia(ahora), dias = 75, cambio = hoy - 40 * DIA;
   const maquinas = {
     'DEMO-01': { id: 'DEMO-01', nombre: 'Vending 1 (muestra)', modelo: 'QR en la pantalla del ESP32', programa: 'firmware-mantenimiento-pulsos', version: '1.2.0', version_fecha: '27/11/2026', valor_pulso: 1000, cliente: 'Cliente de muestra', sede: 'Rosario · costanera',
-      ciudad: 'Rosario', lat: -32.95, lon: -60.64, precio_usd: 23500, tipo_cambio: 1450, instalada_ms: hoy - dias * DIA, ocultar_precio: true,
+      ciudad: 'Rosario', lat: -32.95, lon: -60.64, precio_usd: 23500, tipo_cambio: 1450, tipo_cambio_fecha: claveDia(hoy - dias * DIA), tipo_cambio_fuente: TIPO_CAMBIO_FUENTE, instalada_ms: hoy - dias * DIA, ocultar_precio: true,
       precios_qr: { p200: 2000, p400: 3000, p500: 4000, p700: 5000, version: 1, valor_pulso: 1000, configurados: true },
       tec: { equipo: 'esp32-demo-01', ultimo_contacto_ms: ahora - 2000, en_linea: true, umbral_s: 60, servidor_visto_ms: ahora - 20000,
         terminal_id: 'NEWLAND_N950__DEMO1', productos: CATALOGO.map(p => ({ ...p, precio: precio(p.id, ahora, cambio) })) } },
     'DEMO-02': { id: 'DEMO-02', nombre: 'Vending 2 (muestra)', modelo: 'QR y cobro en la Point Smart', programa: 'Vending Point Smart', version: 'protocolo 2', version_fecha: '26/11/2026', valor_pulso: 1000, cliente: 'Cliente de muestra', sede: 'Funes · ruta 9',
-      ciudad: 'Funes', lat: -32.92, lon: -60.81, precio_usd: 23500, tipo_cambio: 1450, instalada_ms: hoy - 50 * DIA, ocultar_precio: true,
+      ciudad: 'Funes', lat: -32.92, lon: -60.81, precio_usd: 23500, tipo_cambio: 1450, tipo_cambio_fecha: claveDia(hoy - 50 * DIA), tipo_cambio_fuente: TIPO_CAMBIO_FUENTE, instalada_ms: hoy - 50 * DIA, ocultar_precio: true,
       tec: { equipo: 'esp32-demo-02', ultimo_contacto_ms: ahora - 14 * 60000, en_linea: false, umbral_s: 60, servidor_visto_ms: ahora - 20000,
         terminal_id: 'NEWLAND_N950__DEMO2', productos: CATALOGO.map(p => ({ ...p, precio: precio(p.id, ahora, cambio) })) } },
     'HIELO-DEMO03': { id: 'HIELO-DEMO03', tipo: 'hielo', mcn: 'DEMO0000000003AB', nombre: 'Hielo 3 (muestra)', modelo: 'Hielo en bolsa · monedas, billetes, tarjeta y QR de Mercado Pago', programa: 'PukuiCloud ICE',
-      cliente: 'Cliente de muestra', sede: 'Roldán · estación de servicio', ciudad: 'Roldán', lat: -32.9, lon: -60.91, instalada_ms: hoy - 40 * DIA,
+      cliente: 'Cliente de muestra', sede: 'Roldán · estación de servicio', ciudad: 'Roldán', lat: -32.9, lon: -60.91, precio_usd: 23500, tipo_cambio: 1450, tipo_cambio_fecha: claveDia(hoy - 40 * DIA), tipo_cambio_fuente: TIPO_CAMBIO_FUENTE, instalada_ms: hoy - 40 * DIA, ocultar_precio: true,
       cobro: { sistema: 'QR fire-000', equipo: 'fire-000', ultima_actividad_ms: ahora - 47 * 60000, ultima_actividad_que: 'confirmo_pulsos' },
       stock: { capacidad_kg: 100, produccion_kg_dia: 640, derretimiento_kg_h: 4, derretimiento_kg_h_c: 0.15, ciudad: 'Rosario (muestra)', lat: -32.95, lon: -60.66 },
       tec: { equipo: 'DEMO0000000003AB', ultimo_contacto_ms: ahora - 40000, en_linea: true, umbral_s: 300, servidor_visto_ms: ahora - 60000, servidor_cada_s: 180 },

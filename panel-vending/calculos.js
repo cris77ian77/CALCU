@@ -895,11 +895,120 @@ export function ritmo(vs, r, ahora) {
 
 // ---------- retorno de la inversión (bruto, sin costos) ----------
 export const RETORNO_MAX_MESES = 12;       // en máquinas reales se muestra solo si se paga en menos de un año
-export function retorno(maq, ventas30) {
-  const precio = Number(maq?.precio_usd) * Number(maq?.tipo_cambio);
-  if (!(precio > 0)) return null;
-  const mensual = ventas30.reduce((s, v) => s + v.monto, 0);
-  return { precioArs: Math.round(precio), mensual: Math.round(mensual), meses: mensual > 0 ? r2(precio / mensual) : null };
+/** IVA de las máquinas en los presupuestos de Polair (camara.html: "+ IVA (10,5%)"). */
+export const IVA_MAQUINA = 0.105;
+/** Contado sin IVA de la MV-450, en USD. vending/index.html → const MV450.contado */
+export const PRECIO_MV450_CONTADO_USD = 23500;
+/** Cotización que se guarda en la máquina cuando la trae el panel. */
+export const TIPO_CAMBIO_FUENTE = 'Dólar oficial vendedor (argentinadatos.com)';
+export const TIPO_CAMBIO_MANUAL = 'Cargado a mano';
+/** Si el día de instalación no tiene cotización, se prueba cada día anterior hasta este tope. */
+export const DIAS_ATRAS_DOLAR = 7;
+const mesesFmt = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+export function precioContadoUsd(maq) {
+  const p = Number(maq?.precio_usd);
+  return p >= 1000 ? p : PRECIO_MV450_CONTADO_USD;
+}
+
+// https://api.argentinadatos.com/v1/cotizaciones/dolares/oficial/YYYY/MM/DD → { casa, compra, venta, fecha }
+export function urlDolarOficial(ms) {
+  const p = partesAR(inicioDia(ms));
+  return `https://api.argentinadatos.com/v1/cotizaciones/dolares/oficial/${p.y}/${pad(p.m)}/${pad(p.d)}`;
+}
+function fechaTipoCambio(v) {
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+  if (typeof v === 'number' && Number.isFinite(v)) return claveDia(v);
+  if (v && typeof v.toMillis === 'function') { const ms = v.toMillis(); return Number.isFinite(ms) ? claveDia(ms) : null; }
+  return null;
+}
+/**
+ * Dólar oficial vendedor del día (hora de Argentina). Si ese día no tiene dato
+ * (respuesta que no es 200, o sin venta), retrocede de a un día hasta DIAS_ATRAS_DOLAR.
+ * Un fallo de red no se disfraza de día sin dato: se corta y se informa.
+ * fetchImpl se puede reemplazar en las pruebas.
+ */
+export async function dolarOficial(fechaMs, fetchImpl = globalThis.fetch) {
+  const inicio = inicioDia(fechaMs);
+  if (!Number.isFinite(inicio)) return { ok: false, error: 'Falta la fecha de instalación' };
+  for (let i = 0; i <= DIAS_ATRAS_DOLAR; i++) {
+    const dia = inicio - i * DIA;
+    let res;
+    try { res = await fetchImpl(urlDolarOficial(dia)); }
+    catch (e) { return { ok: false, error: 'No se pudo consultar el dólar oficial' + (e?.message ? ' (' + e.message + ')' : '') }; }
+    if (!res || !res.ok) continue;
+    let json = null;
+    try { json = await res.json(); } catch { continue; }
+    const venta = Number(json?.venta);
+    if (!(venta >= 100)) continue;
+    const pedida = claveDia(dia);
+    const fecha = fechaTipoCambio(json?.fecha) || pedida;
+    if (fecha !== pedida) continue;   // la respuesta es de otro día: se sigue retrocediendo
+    return { ok: true, tipo_cambio: venta, tipo_cambio_fecha: fecha, tipo_cambio_fuente: TIPO_CAMBIO_FUENTE, diasAtras: i };
+  }
+  return { ok: false, error: 'No hay cotización del dólar oficial en el día de instalación ni en los 7 días anteriores' };
+}
+function tasaEnVentana(maq, inst) {
+  const tc = Number(maq?.tipo_cambio);
+  if (!(tc >= 100)) return null;
+  const fecha = fechaTipoCambio(maq?.tipo_cambio_fecha);
+  const fechaMs = fecha ? diaDesdeTxt(fecha) : null;
+  if (fechaMs == null) return null;
+  const instDia = inicioDia(inst);
+  if (fechaMs > instDia || instDia - fechaMs > DIAS_ATRAS_DOLAR * DIA) return null;
+  return { tipoCambio: tc, fecha, fechaMs };
+}
+/** Cotización oficial guardada que corresponde a la fecha de instalación (ese día, o hasta 7 días antes). */
+export function tipoCambioOficial(maq) {
+  const inst = instalacionDe(maq);
+  if (inst == null || maq?.tipo_cambio_fuente !== TIPO_CAMBIO_FUENTE) return null;
+  const t = tasaEnVentana(maq, inst);
+  return t ? { ...t, oficial: true } : null;
+}
+export function tipoCambioManual(maq) {
+  const inst = instalacionDe(maq);
+  if (inst == null || maq?.tipo_cambio_fuente !== TIPO_CAMBIO_MANUAL) return null;
+  const tc = Number(maq.tipo_cambio);
+  if (!(tc >= 100)) return null;
+  const fecha = fechaTipoCambio(maq.tipo_cambio_fecha) || claveDia(inst);
+  const fechaMs = diaDesdeTxt(fecha);
+  if (fechaMs == null) return null;
+  return { tipoCambio: tc, fecha, fechaMs, oficial: false };
+}
+/** «menos de 1 mes» por debajo de 1. De 1 en adelante, un decimal (12,0). Nunca «0 meses». */
+export function textoMeses(meses) {
+  if (meses == null || !Number.isFinite(meses) || meses < 0) return null;
+  if (meses < 1) return 'menos de 1 mes';
+  return mesesFmt.format(meses) + ' meses';
+}
+/**
+ * Ritmo mensual = ventas comerciales desde la instalación (o desde la primera, si no hay fecha)
+ * ÷ días transcurridos (mínimo 1) × 30. Precio en pesos = contado USD con IVA × dólar de esa fecha.
+ * Sin una cotización usable (>= 100, de ese día) no hay cifra en pesos: faltaTipoCambio.
+ */
+export function retorno(maq, ventas, ahora = Date.now()) {
+  const inst = instalacionDe(maq);
+  const comerciales = (ventas || []).filter(v => esComercial(v) && v.fecha_ms != null && v.fecha_ms <= ahora);
+  let desde, sinFechaInstalacion = false;
+  if (inst != null) desde = inst;
+  else if (comerciales.length) { desde = comerciales.reduce((m, v) => Math.min(m, v.fecha_ms), Infinity); sinFechaInstalacion = true; }
+  else return null;
+  const enPeriodo = comerciales.filter(v => v.fecha_ms >= desde);
+  const diasExactos = Math.max(1, (ahora - desde) / DIA);
+  const total = enPeriodo.reduce((s, v) => s + (Number(v.monto) || 0), 0);
+  const mensualExacto = total / diasExactos * 30;
+  const usdSinIva = precioContadoUsd(maq);
+  const usdConIva = Math.round(usdSinIva * (1 + IVA_MAQUINA));
+  const tasa = tipoCambioOficial(maq) || tipoCambioManual(maq);
+  const precioArs = tasa ? Math.round(usdConIva * tasa.tipoCambio) : null;
+  const meses = precioArs != null && mensualExacto > 0 ? precioArs / mensualExacto : null;
+  return {
+    desde, sinFechaInstalacion, dias: Math.max(1, Math.round(diasExactos)), diasExactos,
+    mensual: Math.round(mensualExacto), mensualExacto, usdSinIva, usdConIva,
+    precioLista: !(Number(maq?.precio_usd) >= 1000),
+    tipoCambio: tasa?.tipoCambio ?? null, tcFechaMs: tasa?.fechaMs ?? null, oficial: !!tasa?.oficial,
+    faltaTipoCambio: !tasa, precioArs, meses,
+  };
 }
 
 // ---------- cierre de caja ----------

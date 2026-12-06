@@ -7,7 +7,7 @@ import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 import { nombreCanal } from './nombre-canal.js';
 
-export const VERSION_PANEL = '3.10.0';
+export const VERSION_PANEL = '3.11.0';
 export const FECHA_PANEL = '06/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -17,6 +17,7 @@ const WHATSAPP_BOT = '5493412426568';
 const $ = s => document.querySelector(s);
 const pesosFmt = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
 const numFmt = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 });
+const usdFmt = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 0 });
 const pctFmt = new Intl.NumberFormat('es-AR', { style: 'percent', maximumFractionDigits: 1 });
 const ROLES = { dueno: 'Dueño', empleado: 'Empleado', tecnico: 'Técnico', lectura: 'Solo lectura' };
 const ROLES_CIERRE = ['dueno', 'empleado', 'tecnico'];
@@ -313,6 +314,21 @@ async function guardarMaquina(id, datos) {
   const { doc, setDoc } = fb.fs;
   await setDoc(doc(fb.db, 'vending_maquinas', id), { ...datos, editado_por: S.email, editado_ms: ahora() }, { merge: true });
   await auditar('maquina_editada', { id, ...datos });
+}
+// Máquinas ya cargadas: si tienen fecha de instalación y el dólar oficial guardado no es de ese día
+// (ni de hasta 7 días antes), se lee una sola vez por visita y se guarda con el mismo guardado del formulario.
+const tipoCambioPedido = new Set();
+function asegurarTipoCambio(m) {
+  if (DEMO || S.rol !== 'admin' || !fb) return;
+  const inst = C.instalacionDe(m);
+  if (inst == null || C.tipoCambioOficial(m)) return;
+  if (tipoCambioPedido.has(m.id)) return;
+  tipoCambioPedido.add(m.id);
+  C.dolarOficial(inst).then(cot => {
+    const act = S.maquinas[m.id];
+    if (!cot.ok || !act || C.instalacionDe(act) !== inst || C.tipoCambioOficial(act)) return;
+    return guardarMaquina(m.id, { tipo_cambio: cot.tipo_cambio, tipo_cambio_fecha: cot.tipo_cambio_fecha, tipo_cambio_fuente: cot.tipo_cambio_fuente });
+  }).catch(e => console.warn('tipo de cambio', m.id, e));
 }
 async function guardarAcceso(email, datos) {
   exigirNoSimple('acceso');
@@ -1662,8 +1678,38 @@ function vCierres() {
 }
 
 // ---------- MÁQUINAS ----------
+function textoDolarGuardado(m) {
+  const of = C.tipoCambioOficial(m);
+  if (of) return `Dólar oficial vendedor del ${C.fechaTxt(of.fechaMs)}: ${pesosFmt.format(of.tipoCambio)}`;
+  const man = C.tipoCambioManual(m);
+  if (man) return `Tipo de cambio cargado a mano: ${pesosFmt.format(man.tipoCambio)}. Al guardar se vuelve a intentar el dólar oficial.`;
+  return 'Al guardar con fecha de instalación se lee el dólar oficial vendedor de ese día.';
+}
+function htmlRoi(m, roi) {
+  if (!roi || !(roi.mensual > 0)) return '';
+  const falta = roi.faltaTipoCambio;
+  const meses1 = roi.meses == null ? null : Math.round(roi.meses * 10) / 10;
+  const cabe = roi.meses != null && roi.meses >= 0 && (DEMO || roi.meses < 1 || meses1 < C.RETORNO_MAX_MESES);
+  if (!cabe && !(falta && S.rol === 'admin' && !DEMO)) return '';
+  const diasTxt = roi.dias === 1 ? '1 día' : roi.dias + ' días';
+  const ritmo = roi.sinFechaInstalacion
+    ? `Al ritmo promedio desde la primera venta comercial (${C.fechaTxt(roi.desde)}, ${diasTxt}: ${pesos(roi.mensual)} por mes; no hay fecha de instalación)`
+    : `Al ritmo promedio desde la instalación (${C.fechaTxt(roi.desde)}, ${diasTxt}: ${pesos(roi.mensual)} por mes)`;
+  let medio = '';
+  if (falta) medio = '. <b>Falta el tipo de cambio del día de instalación</b>';
+  else if (S.verDinero && !DEMO && !m.ocultar_precio) {
+    const base = `USD ${usdFmt.format(roi.usdConIva)} contado con IVA (USD ${usdFmt.format(roi.usdSinIva)} + IVA 10,5%)`;
+    const por = roi.oficial
+      ? `dólar oficial del ${C.fechaTxt(roi.tcFechaMs)} (${pesos(roi.tipoCambio)})`
+      : `tipo de cambio cargado a mano (${pesos(roi.tipoCambio)})`;
+    medio = `, sobre ${base} × ${por} = ${pesos(roi.precioArs)}`;
+  }
+  const paga = roi.meses == null ? '' : `, la máquina se paga en <b>${C.textoMeses(roi.meses)}</b>`;
+  return `<div class="roi"><b>Retorno de la inversión</b><br>${ritmo}${medio}${paga}. <span class="muted">Estimado sobre lo cobrado, sin descontar hielo, bolsas ni mantenimiento.</span></div>`;
+}
 function vMaquinas() {
   const r = periodoActual(), t0 = ahora();
+  if (S.rol === 'admin' && !DEMO) for (const m of Object.values(S.maquinas)) asegurarTipoCambio(m);
   const maqs = maquinasVisibles();
   if (!maqs.length) return tarjeta('Máquinas', '<div class="vacio">Todavía no hay máquinas cargadas.</div>' + (S.rol === 'admin' ? '<button class="btn" data-editar-maquina="">Agregar máquina</button>' : ''), { ancha: true });
   let h = S.rol === 'admin' && !S.elegida ? '<div class="barra-acc"><button class="btn" data-editar-maquina="">+ Agregar máquina</button></div>' : '';
@@ -1677,8 +1723,7 @@ function vMaquinas() {
     const trM = tramosOperacion(m.id, (mm, t) => C.tramoDeMaquina(mm, t));
     const dispM = dos && tm.ultimo_contacto_ms != null ? C.disponibilidad(trM, r.desde, r.hasta, t0, tm.monitoreo_desde_ms ?? null) : null;
     const tr = C.tramosEn(dos ? tramosTodosDe(m.id) : tramosDe(m.id), r.desde, r.hasta, t0);
-    const roi = C.retorno(m, suyas.filter(v => C.esComercial(v) && v.fecha_ms >= t0 - 30 * C.DIA));
-    const mostrarRoi = roi && roi.meses != null && (DEMO || roi.meses < C.RETORNO_MAX_MESES);
+    const roi = C.retorno(m, suyas, t0);
     const fila = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
     h += tarjeta(m.nombre || m.id, `<div class="sis-lista">${lineasSistemas(m)}</div>
       <dl class="dl ficha">
@@ -1695,7 +1740,7 @@ function vMaquinas() {
         ${fila(dos ? 'Disponibilidad del cobro' : 'Disponibilidad del período', disp ? `<b>${pctFmt.format(disp.pct)}</b> <span class="muted">sin conexión ${C.duracionTxt(disp.fueraMs)}</span>` : 'Sin datos de conexión')}
         ${fila('Instalada', m.instalada_ms ? C.fechaTxt(m.instalada_ms) : 'Sin dato')}
       </dl>
-      ${mostrarRoi ? `<div class="roi"><b>Retorno de la inversión</b><br>Al ritmo de los últimos 30 días (${pesos(roi.mensual)} por mes)${DEMO || m.ocultar_precio ? '' : ', sobre ' + pesos(roi.precioArs)}, la máquina se paga en <b>${numFmt.format(roi.meses)} meses</b>. <span class="muted">Estimado sobre lo cobrado, sin descontar hielo, bolsas ni mantenimiento.</span></div>` : ''}
+      ${htmlRoi(m, roi)}
       <h3>Desconexiones del período</h3>
       ${tr.length ? `<table class="tabla"><thead><tr>${dos ? '<th>Qué</th>' : ''}<th>Desde</th><th>Hasta</th><th class="num">Duración</th></tr></thead><tbody>${tr.slice(0, 15).map(x => `<tr>${dos ? `<td>${C.tramoDeMaquina(m, x) ? 'Máquina' : 'Cobro'}</td>` : ''}<td>${C.fechaHoraTxt(x.desde_ms)}</td><td>${x.hasta_ms ? C.fechaHoraTxt(x.hasta_ms) : 'Sigue sin conexión'}</td><td class="num">${C.duracionTxt(x.dur)}${x.nota ? `<br><span class="muted">${esc(x.nota)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`
         : `<div class="muted">${t.ultimo_contacto_ms ? 'Sin desconexiones en el período' : 'Sin datos de conexión: esta máquina todavía no informa su conexión al panel.' + (t.ultima_actividad_ms ? ' Arriba se ve su última actividad.' : '')}</div>`}
@@ -1925,11 +1970,14 @@ function formMaquina(id) {
       <p class="ayuda" style="grid-column:1/-1">Solo si la máquina tiene la placa PukuiCloud. El MCN está en la máquina, en Setting → Machine. Al guardarlo, en menos de un minuto el servidor empieza a traer las ventas, los eventos y el estado de la placa a esta máquina, y aparece la solapa Estado. Dejalo vacío si no tiene.</p>`}
       ${campo('cliente', 'Cliente')}${campo('sede', 'Ubicación')}${campo('direccion', 'Dirección')}${campo('ciudad', 'Ciudad')}
       ${campo('lat', 'Latitud (para el clima)', 'number', 'step="any"')}${campo('lon', 'Longitud', 'number', 'step="any"')}
-      ${campo('precio_usd', 'Precio de compra (USD, para el retorno)', 'number', 'step="1"')}${campo('tipo_cambio', 'Tipo de cambio ($ por USD)', 'number', 'step="1"')}
+      ${campo('precio_usd', 'Precio contado sin IVA (USD, para el retorno; se le suma IVA 10,5%)', 'number', 'step="1" placeholder="23500"')}
       <label>Fecha de instalación<input name="instalada" type="date" value="${m.instalada_ms ? C.claveDia(m.instalada_ms) : ''}"></label>
+      <p class="ayuda" id="tipo-cambio-vista" style="grid-column:1/-1">${esc(textoDolarGuardado(m))}</p>
+      <p id="tipo-cambio-error" hidden style="color:var(--critico);grid-column:1/-1;margin:0"></p>
+      <label id="tipo-cambio-manual" hidden>Tipo de cambio a mano ($ por USD, si no se pudo leer el dólar oficial)<input name="tipo_cambio" type="number" step="0.01" min="100" placeholder="Ej. 1585"></label>
       <p class="ayuda" style="grid-column:1/-1">Desde este día se cuentan las ventas, los gráficos, los horarios, el stock, los avisos, los eventos, los cierres y las exportaciones. Lo anterior queda como puesta en marcha y solo lo ves vos: no se mezcla con los números.</p>
       <label class="check"><input name="ocultar_precio" type="checkbox" ${m.ocultar_precio ? 'checked' : ''}> No mostrar el precio de compra</label>
-      <p class="ayuda" style="grid-column:1/-1">El retorno de la inversión solo se muestra si la máquina se paga en menos de un año.</p>
+      <p class="ayuda" style="grid-column:1/-1">El precio es el contado en dólares sin IVA: al retorno se le suma el 10,5 %. El dólar es el oficial vendedor del día de instalación; si ese día no hay cotización, se usa la de hasta 7 días antes. El ritmo es el promedio desde la instalación. En las máquinas reales el retorno solo se muestra si se paga en menos de un año.</p>
       <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
 }
 function formAcceso(email) {
@@ -2086,10 +2134,27 @@ document.addEventListener('submit', async e => {
           extraMcn = mcn ? { mcn, tipo: 'hielo', mcn_desde_ms: ahora() } : { mcn: null, tipo: null, mcn_desde_ms: null };
         }
       }
+      const instalada_ms = fd.get('instalada') ? C.diaDesdeTxt(fd.get('instalada')) : null;
+      let cotizacion = {};
+      if (instalada_ms != null) {
+        msg.textContent = 'Leyendo el dólar oficial del día de instalación…';
+        const cot = await C.dolarOficial(instalada_ms);
+        msg.textContent = '';
+        if (cot.ok) cotizacion = { tipo_cambio: cot.tipo_cambio, tipo_cambio_fecha: cot.tipo_cambio_fecha, tipo_cambio_fuente: cot.tipo_cambio_fuente };
+        else {
+          const box = f.querySelector('#tipo-cambio-manual'), err = f.querySelector('#tipo-cambio-error');
+          const aviso = cot.error || 'No se pudo leer el dólar oficial';
+          if (box) box.hidden = false;
+          if (err) { err.hidden = false; err.textContent = aviso; }
+          const n = Number(fd.get('tipo_cambio'));
+          if (!(n >= 100)) throw new Error(aviso + ' Podés cargar el tipo de cambio a mano.');
+          cotizacion = { tipo_cambio: n, tipo_cambio_fecha: C.claveDia(instalada_ms), tipo_cambio_fuente: C.TIPO_CAMBIO_MANUAL };
+        }
+      }
       await guardarMaquina(id, { ...extraMcn, nombre: fd.get('nombre'), modelo: fd.get('modelo'), programa: fd.get('programa'), version: fd.get('version'), version_fecha: fd.get('version_fecha'),
         valor_pulso: num('valor_pulso'), cliente: fd.get('cliente'), sede: fd.get('sede'), direccion: fd.get('direccion'), ciudad: fd.get('ciudad'),
-        lat: num('lat'), lon: num('lon'), precio_usd: num('precio_usd'), tipo_cambio: num('tipo_cambio'),
-        instalada_ms: fd.get('instalada') ? C.diaDesdeTxt(fd.get('instalada')) : null, ocultar_precio: fd.get('ocultar_precio') === 'on' });
+        lat: num('lat'), lon: num('lon'), precio_usd: num('precio_usd'), ...cotizacion,
+        instalada_ms, ocultar_precio: fd.get('ocultar_precio') === 'on' });
     } else if (f.id === 'form-acceso') {
       const email = String(fd.get('email')).trim().toLowerCase();
       const maquinas = fd.getAll('maq');
