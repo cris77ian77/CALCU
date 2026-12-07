@@ -7,7 +7,7 @@ import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 import { nombreCanal } from './nombre-canal.js';
 
-export const VERSION_PANEL = '3.12.0';
+export const VERSION_PANEL = '3.12.1';
 export const FECHA_PANEL = '06/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -1029,6 +1029,8 @@ function htmlPuestaEnMarcha() {
   const eventos = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && esPuesta(e.ms, e.maquina_id));
   const cierres = cierresEnSeleccion(true).filter(c => ids.has(c.maquina_id));
   const estados = [...S.estados.values()].filter(e => ids.has(e.maquina_id) && esPuesta(e.ms, e.maquina_id));
+  // vending_estados trae cambios de estado (fabricando, lleno, falta hielo) y reconexiones de la placa: se cuentan aparte
+  const reconexiones = estados.filter(C.esReconexion).length, cambiosEstado = estados.length - reconexiones;
   const comandos = [...S.comandos.values()].filter(c => ids.has(c.maquina_id) && esPuesta(c.ms, c.maquina_id));
   const tramos = [...S.tramos.values()].filter(t => ids.has(t.maquina_id) && t.hasta_ms != null && t.hasta_ms <= corteDe(t.maquina_id));
   if (!ventas.length && !devs.length && !eventos.length && !cierres.length && !estados.length && !comandos.length && !tramos.length) return '';
@@ -1045,7 +1047,7 @@ function htmlPuestaEnMarcha() {
     `<tr class="fila" data-venta="${esc(v.id)}"><td>${C.fechaHoraTxt(v.fecha_ms)}</td>${maqs.length > 1 ? `<td>${esc(nombreMaq(v.maquina_id))}</td>` : ''}<td>${esc(v.producto)}</td><td class="num">${pesos(v.monto)}</td></tr>`).join('')}</tbody></table></div>${ventas.length > 20 ? `<div class="muted pie">Mostrando 20 de ${ventas.length}.</div>` : ''}` : '';
   return `<section class="card ancha puesta"><div class="card-h"><h2>Puesta en marcha</h2></div>
     <p class="ayuda">Movimientos anteriores a la fecha de instalación de cada máquina. No entran en la facturación, los gráficos, los horarios, el stock, los avisos, los cierres ni las exportaciones.</p>
-    <p class="sub">${ventas.length} ${ventas.length === 1 ? 'venta cobrada' : 'ventas cobradas'} · ${pesos(bruto)} · ${numFmt.format(kg)} kg${cuenta(devs.length, 'devolución', 'devoluciones')}${cuenta(cierres.length, 'cierre de efectivo', 'cierres de efectivo')}${cuenta(eventos.length, 'registro de la máquina', 'registros de la máquina')}${cuenta(estados.length, 'reconexión', 'reconexiones')}${cuenta(comandos.length, 'comando', 'comandos')}${cuenta(tramos.length, 'corte de conexión', 'cortes de conexión')}</p>
+    <p class="sub">${ventas.length} ${ventas.length === 1 ? 'venta cobrada' : 'ventas cobradas'} · ${pesos(bruto)} · ${numFmt.format(kg)} kg${cuenta(devs.length, 'devolución', 'devoluciones')}${cuenta(cierres.length, 'cierre de efectivo', 'cierres de efectivo')}${cuenta(eventos.length, 'registro de la máquina', 'registros de la máquina')}${cuenta(cambiosEstado, 'cambio de estado', 'cambios de estado')}${cuenta(reconexiones, 'reconexión', 'reconexiones')}${cuenta(comandos.length, 'comando', 'comandos')}${cuenta(tramos.length, 'corte de conexión', 'cortes de conexión')}</p>
     ${filas ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Máquina</th><th>Instalada</th><th class="num">Ventas</th><th class="num">Importe</th><th class="num">Kilos</th><th class="num">Registros</th></tr></thead><tbody>${filas}</tbody></table></div>` : ''}
     ${tablaV}</section>`;
 }

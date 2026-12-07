@@ -1,9 +1,14 @@
+// APLICADO el 06/12/2026 (ruleset 356f8070): vistaSimple() bloquea cierres, comandos (incluido actualizar),
+// sets de ajustes y preferencias de avisos de un acceso con vista simple. La fuente completa de las reglas y sus
+// casos de prueba están fuera de este repo (52- PANEL VENDING/firestore: reglas_propuestas.rules y verificar_reglas.cjs).
+// Para otro cambio de reglas, dejarlo como fragmento acá y pedir que se publique desde ahí.
+//
 // Fragmento para pegar en las reglas YA PUBLICADAS de calcula-tu-maquina.
 // El repo no trae el ruleset completo. Este archivo no se puede desplegar solo:
 // no es un ruleset válido y, si se publicara en reemplazo, borraría el acceso
 // de la calculadora y del resto de las colecciones.
 //
-// Paso, cuando se vaya a aplicar (no está aplicado):
+// Paso, cuando se vaya a aplicar (histórico; ya aplicado, ver arriba):
 // 1. Firebase Console → Firestore → Reglas, copiar las reglas actuales.
 // 2. Pegar la función vistaSimple() junto a las otras funciones.
 // 3. En cada allow write de estas colecciones, agregar && !vistaSimple()
