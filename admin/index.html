@@ -444,8 +444,7 @@ tr:hover td { background: #f8fafc; }
 
     <!-- Sub-nav campañas (visible solo en tabs de campañas) -->
     <div id="camp-subnav" style="display:none;background:#f8fafc;border-bottom:1px solid #e2e8f0;padding:.55rem 1rem;display:none;align-items:center;gap:.5rem;flex-wrap:wrap">
-      <span style="font-size:.72rem;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.3px;flex-shrink:0">Campaña:</span>
-      <div id="camp-chips" style="display:flex;gap:.4rem;flex-wrap:wrap"></div>
+      <div id="camp-chips" style="flex:1;min-width:0"></div>
     </div>
 
     <!-- ── Tab: Usuarios ──────────────────────────────────────── -->
@@ -650,6 +649,13 @@ tr:hover td { background: #f8fafc; }
             <div class="sc-val" id="ec-pct" style="color:#7c3aed">—</div>
             <div class="sc-sub">% contactados</div>
           </div>
+        </div>
+
+        <!-- Mapas de calor -->
+        <div class="stat-section">
+          <h3 style="margin-bottom:.35rem">🔥 Mapa de calor de envíos</h3>
+          <div style="font-size:.8rem;color:#64748b;margin-bottom:.85rem">De la selección de arriba (campaña elegida, o todas las de la vista). Pasá el mouse por cada cuadro para ver el detalle.</div>
+          <div id="heat-wrap"></div>
         </div>
 
         <!-- Tabla por campaña -->
@@ -1541,7 +1547,7 @@ document.querySelectorAll('.nav-tab-btn').forEach(btn => {
     document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
     const t = btn.dataset.tab;
     const subnav = document.getElementById('camp-subnav');
-    subnav.style.display = (t === 'campanas' || t === 'est-campanas') ? 'flex' : 'none';
+    subnav.style.display = (t === 'campanas' || t === 'est-campanas' || t === 'envio-campanas') ? 'flex' : 'none';
     if (t === 'estadisticas' && allSessions.length > 0 && !statsFresh) renderEstadisticas();
     if (t === 'campanas' || t === 'est-campanas' || t === 'envio-campanas') campLoad();
     if (t === 'plantillas') plantillasLoad();
@@ -2145,6 +2151,48 @@ let campLeads  = [];   // leads ya en Firestore
 let selectedCampana = '';
 let campSortCol = 'fechaConsulta', campSortDir = -1;
 
+// ── Vista de campañas: activas / archivo / todas ───────────────
+// Activa = configurada, con plantilla y con pendientes. Todo lo demás (terminadas, pausadas, sin plantilla) va al archivo.
+let campVista = localStorage.getItem('campVista') || 'activas';
+const CAMP_ESTADOS = {
+  activa:       { txt: 'Enviando',      color: '#16a34a' },
+  pausada:      { txt: 'Pausada',       color: '#94a3b8' },
+  sinPlantilla: { txt: 'Sin plantilla', color: '#d97706' },
+  terminada:    { txt: 'Terminada',     color: '#0ea5e9' },
+};
+const esEnviado = l => l.botEstado === 'enviado';
+const esDescartado = l => String(l.botEstado || '').startsWith('descartado');
+// Un solo recorrido de los leads: totales y estado de cada campaña.
+function campResumen() {
+  const R = {};
+  for (const l of campLeads) {
+    const c = l.campana; if (!c) continue;
+    const r = R[c] || (R[c] = { c, total: 0, cont: 0, desc: 0, resp: 0, ultimo: '' });
+    r.total++;
+    if (esEnviado(l)) { r.cont++; if (l.botRespondido === true) r.resp++; if ((l.botContactadoEn || '') > r.ultimo) r.ultimo = l.botContactadoEn; }
+    else if (esDescartado(l)) r.desc++;
+  }
+  for (const r of Object.values(R)) {
+    r.pend = r.total - r.cont - r.desc;
+    r.cfg = campCfgs[campCfgId(r.c)];
+    r.estado = r.total > 0 && r.pend === 0 ? 'terminada'
+      : !r.cfg || !r.cfg.plantilla ? 'sinPlantilla'
+      : r.cfg.activa ? 'activa' : 'pausada';
+    r.origen = campOrigen(r.c);
+  }
+  return R;
+}
+// Origen = lo que va antes de " — " (Comunicación, Gerencia, Vale CM, Consultas web…).
+function campOrigen(c) { const i = String(c).indexOf(' — '); return i > 0 ? c.slice(0, i) : 'Otras'; }
+function campEnVista(r) { return campVista === 'todas' || (campVista === 'activas' ? r.estado === 'activa' : r.estado !== 'activa'); }
+function campNombresVista() { return Object.values(campResumen()).filter(campEnVista).map(r => r.c).sort((a, b) => a.localeCompare(b, 'es')); }
+// Leads de la selección: la campaña elegida o todas las de la vista.
+function campLeadsSeleccion() {
+  if (selectedCampana) return campLeads.filter(l => l.campana === selectedCampana);
+  const vis = new Set(campNombresVista());
+  return campLeads.filter(l => vis.has(l.campana));
+}
+
 function campToggleSort(col) {
   if (campSortCol === col) campSortDir *= -1; else { campSortCol = col; campSortDir = -1; }
   campUpdateSortIcons();
@@ -2169,24 +2217,58 @@ campUpdateSortIcons();
 // campLoad is triggered by the tab-switching handler above
 
 function campUpdateSubnav() {
-  const campanas = [...new Set(campLeads.map(l => l.campana).filter(Boolean))].sort();
-  const chips = document.getElementById('camp-chips');
-  chips.innerHTML = [''].concat(campanas).map(c => {
-    const active = selectedCampana === c;
-    const label  = c || 'Todas';
-    return `<button data-camp="${escHtml(c)}"
-      style="padding:.3rem .85rem;border-radius:20px;border:1.5px solid ${active?'#0ea5e9':'#cbd5e1'};
-      background:${active?'#e0f2fe':'#fff'};color:${active?'#0369a1':'#475569'};
-      font-size:.78rem;font-weight:700;cursor:pointer;white-space:nowrap">${escHtml(label)}</button>`;
+  const R = campResumen(), todas = Object.values(R);
+  const n = { activas: todas.filter(r => r.estado === 'activa').length, archivo: todas.filter(r => r.estado !== 'activa').length, todas: todas.length };
+  const vis = todas.filter(campEnVista);
+  if (selectedCampana && !vis.some(r => r.c === selectedCampana)) selectedCampana = '';
+  const seg = (k, txt) => `<button data-vista="${k}" style="padding:.3rem .8rem;border:0;border-radius:.45rem;font-size:.78rem;font-weight:700;cursor:pointer;white-space:nowrap;
+      background:${campVista === k ? '#0d3b66' : 'transparent'};color:${campVista === k ? '#fff' : '#475569'}">${txt} <span style="opacity:.75">${n[k]}</span></button>`;
+  const chip = (c, label, color, title) => {
+    const on = selectedCampana === c;
+    return `<button data-camp="${escHtml(c)}" title="${escHtml(title || c)}"
+      style="display:inline-flex;align-items:center;gap:.35rem;padding:.26rem .75rem;border-radius:20px;border:1.5px solid ${on ? '#0ea5e9' : '#e2e8f0'};
+      background:${on ? '#e0f2fe' : '#fff'};color:${on ? '#0369a1' : '#475569'};font-size:.76rem;font-weight:700;cursor:pointer;white-space:nowrap">
+      ${color ? `<span style="width:7px;height:7px;border-radius:50%;background:${color};flex-shrink:0"></span>` : ''}${escHtml(label)}</button>`;
+  };
+  // Agrupa por origen; los orígenes con una sola campaña van juntos en "Otras".
+  const grupos = {};
+  vis.forEach(r => { (grupos[r.origen] = grupos[r.origen] || []).push(r); });
+  const otras = [];
+  Object.keys(grupos).forEach(g => { if (g !== 'Otras' && grupos[g].length === 1) { otras.push(...grupos[g]); delete grupos[g]; } });
+  if (otras.length) grupos.Otras = (grupos.Otras || []).concat(otras);
+  const orden = Object.keys(grupos).sort((a, b) => (a === 'Otras') - (b === 'Otras') || a.localeCompare(b, 'es'));
+  const html = orden.map(g => {
+    const items = grupos[g].sort((a, b) => a.c.localeCompare(b.c, 'es')).map(r => {
+      const corto = g !== 'Otras' && r.c.startsWith(g + ' — ') ? r.c.slice(g.length + 3) : r.c;
+      const e = CAMP_ESTADOS[r.estado];
+      return chip(r.c, corto, e.color, `${r.c} · ${e.txt} · ${r.pend} pendientes · ${r.cont} enviados`);
+    }).join('');
+    return `<div style="display:flex;gap:.35rem;flex-wrap:wrap;align-items:center">
+      <span style="font-size:.68rem;font-weight:800;color:#94a3b8;text-transform:uppercase;letter-spacing:.3px;min-width:7.5rem">${escHtml(g)}</span>${items}</div>`;
   }).join('');
-  chips.querySelectorAll('[data-camp]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      selectedCampana = btn.dataset.camp;
-      campUpdateSubnav();
-      campRender();
-      renderEstCampanas();
-    });
-  });
+  document.getElementById('camp-chips').innerHTML = `
+    <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-bottom:.45rem">
+      <div style="display:inline-flex;background:#e2e8f0;border-radius:.55rem;padding:.18rem">${seg('activas', '▶ Activas')}${seg('archivo', '🗄 Archivo')}${seg('todas', 'Todas')}</div>
+      ${chip('', campVista === 'activas' ? 'Todas las activas' : campVista === 'archivo' ? 'Todo el archivo' : 'Todas', '', '')}
+      <span style="font-size:.72rem;color:#94a3b8">${Object.entries(CAMP_ESTADOS).map(([, e]) => `<span style="display:inline-flex;align-items:center;gap:.25rem;margin-right:.6rem"><span style="width:7px;height:7px;border-radius:50%;background:${e.color}"></span>${e.txt}</span>`).join('')}</span>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:.35rem">${html || '<span style="font-size:.8rem;color:#94a3b8">No hay campañas en esta vista</span>'}</div>`;
+  const chips = document.getElementById('camp-chips');
+  chips.querySelectorAll('[data-vista]').forEach(btn => btn.addEventListener('click', () => {
+    campVista = btn.dataset.vista; localStorage.setItem('campVista', campVista);
+    selectedCampana = '';
+    campRefrescarVistas();
+  }));
+  chips.querySelectorAll('[data-camp]').forEach(btn => btn.addEventListener('click', () => {
+    selectedCampana = btn.dataset.camp;
+    campRefrescarVistas();
+  }));
+}
+function campRefrescarVistas() {
+  campUpdateSubnav();
+  campRender();
+  renderEstCampanas();
+  campCfgLoad();
 }
 
 // Configuración de envío (campanias_config) leída una vez por carga; la usan el Estado y la pestaña de configuración.
@@ -2210,7 +2292,8 @@ function campEstadoBadge(cfg, pend, total) {
 }
 
 function renderEstCampanas() {
-  const data = selectedCampana ? campLeads.filter(l => l.campana === selectedCampana) : campLeads;
+  const data = campLeadsSeleccion();
+  renderHeatmaps(data);
   const total = data.length;
   const cont  = data.filter(l => l.botEstado === 'enviado').length;
   const desc  = data.filter(l => String(l.botEstado||'').startsWith('descartado')).length;
@@ -2222,8 +2305,7 @@ function renderEstCampanas() {
   document.getElementById('ec-pend').textContent  = pend;
   document.getElementById('ec-pct').textContent   = pct + '%';
 
-  const campanas = [...new Set(campLeads.map(l => l.campana).filter(Boolean))].sort()
-    .filter(c => !selectedCampana || c === selectedCampana);
+  const campanas = campNombresVista().filter(c => !selectedCampana || c === selectedCampana);
   const tbody = document.getElementById('estcamp-tbody');
   if (!campanas.length) {
     tbody.innerHTML = '<tr><td colspan="10" style="padding:1.5rem;text-align:center;color:#94a3b8">Sin campañas cargadas</td></tr>';
@@ -2237,7 +2319,8 @@ function renderEstCampanas() {
     const pd    = leads.length - cnt - dsc;
     const resp  = leads.filter(l => l.botRespondido === true).length;
     const cfg   = campCfgs[campCfgId(c)];
-    return { c, cfg, total: leads.length, cont: cnt, desc: dsc, pend: pd, resp,
+    const ultimo = leads.reduce((m, l) => esEnviado(l) && (l.botContactadoEn || '') > m ? l.botContactadoEn : m, '');
+    return { c, cfg, ultimo, total: leads.length, cont: cnt, desc: dsc, pend: pd, resp,
       pct: leads.length ? Math.round(cnt / leads.length * 100) : 0,
       pResp: cnt ? Math.round(resp / cnt * 100) : 0,
       estado: campEstadoRank(cfg, pd, leads.length) };
@@ -2255,7 +2338,7 @@ function renderEstCampanas() {
   });
   const td = 'padding:.6rem .85rem;border-bottom:1px solid #f1f5f9;';
   tbody.innerHTML = rows.map(r => `<tr>
-      <td style="${td}font-weight:700;color:#0d3b66">${escHtml(r.c)}</td>
+      <td style="${td}font-weight:700;color:#0d3b66">${escHtml(r.c)}<div style="font-size:.7rem;font-weight:600;color:#94a3b8;margin-top:.1rem">${r.ultimo ? 'último envío ' + escHtml(fmtFechaCorta(r.ultimo)) : 'sin envíos todavía'}</div></td>
       <td style="${td}">${campEstadoBadge(r.cfg, r.pend, r.total)}</td>
       <td style="${td}text-align:center;font-weight:700">${r.total}</td>
       <td style="${td}text-align:center;color:#16a34a;font-weight:700">${r.cont}</td>
@@ -2271,6 +2354,92 @@ function renderEstCampanas() {
       </td>
     </tr>`).join('');
   renderForecast(rows);
+}
+
+// ── Mapas de calor de envíos ──────────────────────────────────
+// Hora argentina fija (UTC-3, sin horario de verano).
+const aART = iso => { const t = Date.parse(iso); return isNaN(t) ? null : new Date(t - 3 * 3600000); };
+const fmtFechaCorta = iso => { const d = aART(iso); return d ? `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}` : '—'; };
+const DIAS_SEM = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+let heatMetrica = 'envios';
+function heatColor(v, max, tono) {
+  if (!v) return '#f1f5f9';
+  const t = Math.min(1, Math.sqrt(v / (max || 1)));
+  const [r0, g0, b0, r1, g1, b1] = tono === 'resp' ? [237, 233, 254, 91, 33, 182] : [219, 234, 254, 13, 59, 102];
+  const m = (a, b) => Math.round(a + (b - a) * t);
+  return `rgb(${m(r0, r1)},${m(g0, g1)},${m(b0, b1)})`;
+}
+function renderHeatmaps(data) {
+  const cont = document.getElementById('heat-wrap');
+  if (!cont) return;
+  const env = data.filter(l => esEnviado(l) && l.botContactadoEn);
+  // 1) Calendario: últimas 16 semanas, lunes a viernes.
+  const porDia = {};
+  env.forEach(l => { const d = aART(l.botContactadoEn); if (!d) return; const k = d.toISOString().slice(0, 10); const x = porDia[k] || (porDia[k] = { e: 0, r: 0 }); x.e++; if (l.botRespondido === true) x.r++; });
+  const hoy = aART(new Date().toISOString()); hoy.setUTCHours(0, 0, 0, 0);
+  const lunes = new Date(hoy); lunes.setUTCDate(hoy.getUTCDate() - ((hoy.getUTCDay() + 6) % 7) - 15 * 7);
+  const semanas = [];
+  for (let w = 0; w < 16; w++) {
+    const col = [];
+    for (let i = 0; i < 5; i++) { const d = new Date(lunes); d.setUTCDate(lunes.getUTCDate() + w * 7 + i); col.push(d); }
+    semanas.push(col);
+  }
+  const maxDia = Math.max(1, ...Object.values(porDia).map(x => x.e));
+  const cel = 'width:100%;aspect-ratio:1;border-radius:3px;';
+  const meses = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  let cal = `<div style="display:grid;grid-template-columns:2.2rem repeat(16,minmax(0,1fr));gap:3px;max-width:640px">`;
+  cal += '<div></div>' + semanas.map((col, w) => {
+    const m = col[0].getUTCMonth(); const nuevo = w === 0 || semanas[w - 1][0].getUTCMonth() !== m;
+    return `<div style="font-size:.62rem;color:#94a3b8;font-weight:700">${nuevo ? meses[m] : ''}</div>`;
+  }).join('');
+  for (let i = 0; i < 5; i++) {
+    cal += `<div style="font-size:.62rem;color:#94a3b8;font-weight:700;align-self:center">${DIAS_SEM[i + 1]}</div>`;
+    cal += semanas.map(col => {
+      const d = col[i], k = d.toISOString().slice(0, 10), x = porDia[k], fut = d > hoy;
+      const tip = `${DIAS_SEM[d.getUTCDay()]} ${k.slice(8, 10)}/${k.slice(5, 7)}: ${x ? x.e + ' enviados · ' + x.r + ' respondieron (' + Math.round(x.r / x.e * 100) + '%)' : (fut ? 'todavía no llegó' : 'sin envíos')}${ARG_FERIADOS[k] ? ' · feriado' : ''}`;
+      return `<div title="${escHtml(tip)}" style="${cel}background:${fut ? 'transparent' : heatColor(x && x.e, maxDia)};${fut ? 'border:1px dashed #e2e8f0;' : ''}${k === hoy.toISOString().slice(0, 10) ? 'outline:2px solid #f59e0b;' : ''}"></div>`;
+    }).join('');
+  }
+  cal += '</div>';
+  const diasCon = Object.keys(porDia).length, totEnv = env.length;
+  // 2) Día de la semana × hora (8 a 18): envíos o % de respuesta según la hora de envío.
+  const M = {};
+  env.forEach(l => { const d = aART(l.botContactadoEn); if (!d) return; const k = d.getUTCDay() + '-' + d.getUTCHours(); const x = M[k] || (M[k] = { e: 0, r: 0 }); x.e++; if (l.botRespondido === true) x.r++; });
+  const horas = []; for (let h = 8; h <= 18; h++) horas.push(h);
+  const val = x => !x ? 0 : heatMetrica === 'envios' ? x.e : (x.e >= 10 ? x.r / x.e * 100 : 0);
+  const maxH = Math.max(1, ...Object.values(M).map(val));
+  let hm = `<div style="display:grid;grid-template-columns:2.2rem repeat(${horas.length},minmax(0,1fr));gap:3px;max-width:640px">`;
+  hm += '<div></div>' + horas.map(h => `<div style="font-size:.62rem;color:#94a3b8;font-weight:700;text-align:center">${h}h</div>`).join('');
+  for (let dw = 1; dw <= 5; dw++) {
+    hm += `<div style="font-size:.62rem;color:#94a3b8;font-weight:700;align-self:center">${DIAS_SEM[dw]}</div>`;
+    hm += horas.map(h => {
+      const x = M[dw + '-' + h], v = val(x);
+      const txt = !x ? '' : heatMetrica === 'envios' ? x.e : (x.e >= 10 ? Math.round(v) + '%' : '·');
+      const tip = `${DIAS_SEM[dw]} ${h}:00 a ${h}:59 → ${x ? x.e + ' enviados · ' + x.r + ' respondieron (' + Math.round(x.r / x.e * 100) + '%)' : 'sin envíos'}`;
+      const oscuro = v / maxH > .45;
+      return `<div title="${escHtml(tip)}" style="height:1.7rem;border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:.64rem;font-weight:700;
+        color:${oscuro ? '#fff' : '#475569'};background:${heatColor(v, maxH, heatMetrica === 'resp' ? 'resp' : '')}">${txt}</div>`;
+    }).join('');
+  }
+  hm += '</div>';
+  const btn = (k, t) => `<button data-heat="${k}" style="padding:.22rem .7rem;border:0;border-radius:.4rem;font-size:.74rem;font-weight:700;cursor:pointer;background:${heatMetrica === k ? '#0d3b66' : 'transparent'};color:${heatMetrica === k ? '#fff' : '#475569'}">${t}</button>`;
+  cont.innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:1.5rem">
+      <div>
+        <div style="font-weight:700;color:#0d3b66;font-size:.86rem">Envíos por día · últimas 16 semanas</div>
+        <div style="font-size:.74rem;color:#64748b;margin:.15rem 0 .6rem">${totEnv} enviados en ${diasCon} días · máximo ${maxDia} en un día · el recuadro naranja es hoy</div>
+        ${cal}
+      </div>
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap">
+          <div style="font-weight:700;color:#0d3b66;font-size:.86rem">Día y hora del envío</div>
+          <div style="display:inline-flex;background:#e2e8f0;border-radius:.5rem;padding:.15rem">${btn('envios', 'Envíos')}${btn('resp', '% respuesta')}</div>
+        </div>
+        <div style="font-size:.74rem;color:#64748b;margin:.15rem 0 .6rem">${heatMetrica === 'envios' ? 'Cuántos mensajes salieron en cada franja (hora argentina).' : 'Qué parte de lo enviado en esa franja respondió (solo franjas con 10 envíos o más).'}</div>
+        ${hm}
+      </div>
+    </div>`;
+  cont.querySelectorAll('[data-heat]').forEach(b => b.addEventListener('click', () => { heatMetrica = b.dataset.heat; renderHeatmaps(data); }));
 }
 
 // Orden del Estado: enviando, pausada, sin plantilla, terminada.
@@ -2461,8 +2630,8 @@ function campCfgId(c) {
 
 async function campCfgLoad() {
   const cont = document.getElementById('campcfg-list');
-  const campanas = [...new Set(campLeads.map(l => l.campana).filter(Boolean))].sort();
-  if (!campanas.length) { cont.innerHTML = '<div style="color:#94a3b8;font-size:.85rem">Sin campañas cargadas</div>'; return; }
+  const campanas = campNombresVista().filter(c => !selectedCampana || c === selectedCampana);
+  if (!campanas.length) { cont.innerHTML = `<div style="color:#94a3b8;font-size:.85rem">${campLeads.length ? 'No hay campañas en esta vista: pasá a 🗄 Archivo o Todas para ver el resto' : 'Sin campañas cargadas'}</div>`; return; }
   // campLoad ya leyó campanias_config (campCfgFetch): no se vuelve a leer, se cuida la cuota de Firestore.
   const cfgs = campCfgs, plantillas = campPlantillas;
   const inp = 'padding:.38rem .6rem;border:1px solid #cbd5e1;border-radius:.4rem;font-size:.82rem';
@@ -2518,6 +2687,7 @@ async function campCfgLoad() {
           actualizadoEn: serverTimestamp(),
         }, { merge: true });
         campCfgs[card.dataset.cfg] = { ...(campCfgs[card.dataset.cfg] || {}), campana: card.dataset.camp, plantilla, horaEnvio, cantidadPorDia, activa };
+        campUpdateSubnav();
         renderEstCampanas();
         toast('✓ Configuración guardada');
       } catch (err) {
@@ -2548,9 +2718,8 @@ async function campLoad(force = false) {
 function campRender() {
   const filterEstado = document.getElementById('camp-filter-estado').value;
   const q = (document.getElementById('camp-search')?.value || '').toLowerCase().trim();
-  const filtered = campLeads
+  const filtered = campLeadsSeleccion()
     .filter(l => {
-      if (selectedCampana && l.campana !== selectedCampana) return false;
       if (filterEstado === 'descartado' ? !String(l.botEstado||'').startsWith('descartado') : (filterEstado === 'pendiente' ? (l.botEstado === 'enviado' || String(l.botEstado||'').startsWith('descartado')) : (filterEstado && l.botEstado !== filterEstado))) return false;
       if (q) {
         const hay = [l.contacto, l.email, l.telefono, l.wa, l.modelo, l.ubicacion, l.campana, l.fechaConsulta].join(' ').toLowerCase();
@@ -2568,7 +2737,7 @@ function campRender() {
 
   // Resumen de la campaña seleccionada (o de todas): enviados / pendientes / descartados por motivo.
   {
-    const base = selectedCampana ? campLeads.filter(l => l.campana === selectedCampana) : campLeads;
+    const base = campLeadsSeleccion();
     const esDesc = l => String(l.botEstado || '').startsWith('descartado') || l.botDescartado === true;
     const env  = base.filter(l => l.botEstado === 'enviado');
     const resp = env.filter(l => l.botRespondido === true).length;
@@ -2590,7 +2759,7 @@ function campRender() {
     const pct = (n) => base.length ? ` (${Math.round(n / base.length * 100)}%)` : '';
     document.getElementById('camp-leads-info').innerHTML = `
       <div style="display:flex;gap:.45rem;flex-wrap:wrap;align-items:center;margin-bottom:.35rem">
-        ${chip(selectedCampana ? escHtml(selectedCampana) : 'Todas las campañas', base.length + ' leads', '#0d3b66', '#e0f2fe')}
+        ${chip(selectedCampana ? escHtml(selectedCampana) : (campVista === 'activas' ? 'Campañas activas' : campVista === 'archivo' ? 'Archivo' : 'Todas las campañas'), base.length + ' leads', '#0d3b66', '#e0f2fe')}
         ${chip('✓ Enviados', env.length + pct(env.length), '#166534', '#dcfce7')}
         ${chip('💬 Respondieron', resp + (env.length ? ` (${Math.round(resp / env.length * 100)}% de enviados)` : ''), '#6d28d9', '#ede9fe')}
         ${chip('⏳ Pendientes', pend + pct(pend), '#92400e', '#fef3c7')}
