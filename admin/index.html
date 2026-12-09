@@ -2236,7 +2236,7 @@ function renderEstCampanas() {
     const dsc   = leads.filter(l => String(l.botEstado||'').startsWith('descartado')).length;
     const pd    = leads.length - cnt - dsc;
     const resp  = leads.filter(l => l.botRespondido === true).length;
-    const cfg   = campCfgs[campSlug(c)];
+    const cfg   = campCfgs[campCfgId(c)];
     return { c, cfg, total: leads.length, cont: cnt, desc: dsc, pend: pd, resp,
       pct: leads.length ? Math.round(cnt / leads.length * 100) : 0,
       pResp: cnt ? Math.round(resp / cnt * 100) : 0,
@@ -2450,6 +2450,14 @@ async function campImport() {
 // mantiene el bot con la lista de plantillas de WhatsApp aprobadas por Meta.
 const campSlug = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
   .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 120);
+// Documento de configuración de una campaña. Las cargadas por script tienen ids cortos
+// (com-…, ger-…, vending-verano-…): si no hay documento con el slug, se busca el que tenga ese nombre de campaña.
+function campCfgId(c) {
+  const slug = campSlug(c);
+  if (campCfgs[slug]) return slug;
+  const hit = Object.keys(campCfgs).find(id => id !== '_plantillas' && campCfgs[id] && campCfgs[id].campana === c);
+  return hit || slug;
+}
 
 async function campCfgLoad() {
   const cont = document.getElementById('campcfg-list');
@@ -2459,7 +2467,7 @@ async function campCfgLoad() {
   const cfgs = campCfgs, plantillas = campPlantillas;
   const inp = 'padding:.38rem .6rem;border:1px solid #cbd5e1;border-radius:.4rem;font-size:.82rem';
   cont.innerHTML = campanas.map(c => {
-    const id = campSlug(c);
+    const id = campCfgId(c);
     const cfg = cfgs[id] || {};
     const leads = campLeads.filter(l => l.campana === c);
     const pend = leads.filter(l => l.botEstado !== 'enviado' && !String(l.botEstado || '').startsWith('descartado')).length;
