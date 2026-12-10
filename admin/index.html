@@ -684,6 +684,16 @@ tr:hover td { background: #f8fafc; }
           </div>
         </div>
 
+        <!-- Rotación semanal automática (campanias_config/_rotacion, la escribe cargar-rotacion.mjs) -->
+        <div class="stat-section" id="rot-section" style="display:none">
+          <h3 style="margin-bottom:.35rem">🔁 Rotación semanal automática</h3>
+          <div style="font-size:.8rem;color:#64748b;margin-bottom:.75rem">
+            Todos los lunes a las 08:00 se actualiza la base unificada, se calcula el puntaje de cada contacto y se cargan las campañas <b>Rotación — …</b>:
+            primero los de mayor puntaje, cada uno con la primera plantilla de su línea que todavía no recibió, respetando 30 días si respondió la última y 60 si no.
+          </div>
+          <div id="rot-wrap"></div>
+        </div>
+
         <!-- Proyección de envíos -->
         <div class="stat-section">
           <h3 style="margin-bottom:.35rem">🔮 Proyección de envíos por día</h3>
@@ -2291,7 +2301,51 @@ function campEstadoBadge(cfg, pend, total) {
   return chip(`▶ Enviando ${n} por día`, '#dbeafe', '#1e40af', `desde las ${escHtml(cfg.horaEnvio || '—')} · ${pend} pendientes · ~${dias} día${dias === 1 ? '' : 's'} hábil${dias === 1 ? '' : 'es'}`);
 }
 
+// ── Rotación semanal: lo programado y cómo viene ──────────────────────
+function renderRotacion() {
+  const sec = document.getElementById('rot-section'), wrap = document.getElementById('rot-wrap');
+  const R = campCfgs._rotacion;
+  if (!R || !R.ultima) { sec.style.display = 'none'; return; }
+  sec.style.display = '';
+  const u = R.ultima, num = n => Number(n || 0).toLocaleString('es-AR');
+  const fecha = s => s ? new Date(s).toLocaleString('es-AR', { weekday: 'long', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+  const card = (lbl, val, sub) => `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:.6rem;padding:.65rem .85rem;min-width:150px;flex:1">
+    <div style="font-size:.7rem;color:#64748b;text-transform:uppercase;font-weight:700">${lbl}</div><div style="font-size:1.2rem;font-weight:800;color:#0d3b66">${val}</div>
+    ${sub ? `<div style="font-size:.72rem;color:#64748b">${sub}</div>` : ''}</div>`;
+  const res = campResumen();
+  const pl = Object.entries(u.porPlantilla || {}).sort((a, b) => (a[1].hora || '').localeCompare(b[1].hora || ''));
+  let tEnv = 0, tResp = 0, tPend = 0;
+  const td = (v, al) => `<td style="padding:.4rem .6rem;border-bottom:1px solid #f1f5f9;text-align:${al || 'right'}">${v}</td>`;
+  const filas = pl.map(([p, x]) => {
+    const r = res[x.campana] || { cont: 0, resp: 0, pend: 0, total: 0 };
+    const cfg = campCfgs[campCfgId(x.campana)] || {};
+    tEnv += r.cont; tResp += r.resp; tPend += r.pend;
+    const estado = !r.total ? '—' : cfg.activa === false ? '⏸ pausada' : r.pend ? '▶ enviando' : '✓ terminada';
+    return `<tr>${td(escHtml(p), 'left')}${td(escHtml(cfg.horaEnvio || x.hora || '—'), 'left')}${td(num(cfg.cantidadPorDia || x.porDia))}${td(num(x.cargados))}${td(num(r.cont))}`
+      + `${td(num(r.resp) + (r.cont ? ` <span style="color:#64748b">(${Math.round(r.resp / r.cont * 100)}%)</span>` : ''))}${td(num(r.pend))}${td(estado, 'left')}</tr>`;
+  }).join('');
+  const th = (v, al) => `<th style="padding:.45rem .6rem;text-align:${al || 'right'};color:#64748b;font-size:.7rem;text-transform:uppercase;border-bottom:2px solid #e2e8f0">${v}</th>`;
+  const temp = u.temperaturas || {};
+  const fuera = Object.entries(u.fueraDeLaRotacion || {}).slice(0, 8);
+  const hist = (R.historial || []).map(h => `${escHtml(h.semana)}: ${num(h.cargados)}`).join(' · ');
+  wrap.innerHTML = `
+    <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-bottom:.8rem">
+      ${card('Próxima carga', fecha(R.proximaCorrida), 'automática, desde la PC de Cristian')}
+      ${card('Última carga', num(u.cargados) + ' contactos', `semana del ${new Date(u.semana + 'T12:00:00').toLocaleDateString('es-AR')} · ${fecha(u.cargadoEn)}`)}
+      ${card('Temperatura', `${num(temp.caliente)} / ${num(temp.tibio)} / ${num(temp['frío'])}`, 'calientes / tibios / fríos')}
+      ${card('Avance', `${num(tEnv)} enviados`, `${num(tResp)} respondieron · ${num(tPend)} pendientes`)}
+      ${u.quedan != null ? card('Quedan para otras semanas', num(u.quedan), `cupo: ${num(u.cupoDiario)} por día hábil`) : ''}
+    </div>
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.82rem">
+      <thead><tr>${th('Plantilla', 'left')}${th('Hora', 'left')}${th('Por día')}${th('Cargados')}${th('Enviados')}${th('Respondieron')}${th('Pendientes')}${th('Estado', 'left')}</tr></thead>
+      <tbody>${filas}</tbody></table></div>
+    ${fuera.length ? `<details style="margin-top:.6rem;font-size:.8rem;color:#475569"><summary style="cursor:pointer;font-weight:700">Por qué no entran los demás</summary>
+      <ul style="margin:.4rem 0 0 1.1rem">${fuera.map(([m, n]) => `<li>${escHtml(m)}: <b>${num(n)}</b></li>`).join('')}</ul></details>` : ''}
+    ${hist ? `<div style="margin-top:.5rem;font-size:.74rem;color:#94a3b8">Cargas: ${hist}</div>` : ''}`;
+}
+
 function renderEstCampanas() {
+  renderRotacion();
   const data = campLeadsSeleccion();
   renderHeatmaps(data);
   const total = data.length;
