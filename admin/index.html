@@ -436,15 +436,19 @@ tr:hover td { background: #f8fafc; }
       <button class="nav-tab-btn active" data-tab="estadisticas">📊 Estadísticas</button>
       <button class="nav-tab-btn" data-tab="campanas">📋 Campañas</button>
       <button class="nav-tab-btn" data-tab="est-campanas">📈 Est. Campañas</button>
-      <button class="nav-tab-btn" data-tab="envio-campanas">⚙️ Config. envío</button>
-      <button class="nav-tab-btn" data-tab="plantillas">💬 Plantillas</button>
       <button class="nav-tab-btn" data-tab="blacklist">⛔ Blacklist</button>
       <button class="nav-tab-btn" data-tab="polair">🏢 Polair</button>
+      <button class="nav-tab-btn" id="nav-mas" type="button" title="Config. envío y Plantillas">⋯ Más ▾</button>
+      <span id="nav-extra" style="display:none">
+        <button class="nav-tab-btn" data-tab="envio-campanas">⚙️ Config. envío</button>
+        <button class="nav-tab-btn" data-tab="plantillas">💬 Plantillas</button>
+      </span>
     </div>
 
     <!-- Sub-nav campañas (visible solo en tabs de campañas) -->
     <div id="camp-subnav" style="display:none;background:#f8fafc;border-bottom:1px solid #e2e8f0;padding:.55rem 1rem;display:none;align-items:center;gap:.5rem;flex-wrap:wrap">
       <div id="camp-chips" style="flex:1;min-width:0"></div>
+      <div id="leads-estado" style="font-size:.74rem;color:#64748b;white-space:nowrap"></div>
     </div>
 
     <!-- ── Tab: Usuarios ──────────────────────────────────────── -->
@@ -696,10 +700,10 @@ tr:hover td { background: #f8fafc; }
 
         <!-- Proyección de envíos -->
         <div class="stat-section">
-          <h3 style="margin-bottom:.35rem">🔮 Proyección de envíos por día</h3>
+          <h3 style="margin-bottom:.35rem">🔮 Mensajes de WhatsApp programados</h3>
           <div style="font-size:.8rem;color:#64748b;margin-bottom:.75rem">
-            Según los pendientes de cada campaña y la cantidad por día configurada (solo campañas activas con plantilla, lunes a viernes, salteando feriados nacionales argentinos).
-            Cuando una campaña llega a cero hay que tener lista la próxima plantilla / importación.
+            Cuántos mensajes quedan en cola, cuántos salen por día y hasta qué día alcanzan. Cuenta solo campañas activas con plantilla, de lunes a viernes, salteando feriados.
+            Las barras son los mensajes de cada semana; la línea punteada, lo que queda en cola.
           </div>
           <div id="forecast-summary" style="display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem"></div>
           <div class="chart-canvas-wrap"><canvas id="chart-forecast"></canvas></div>
@@ -816,14 +820,19 @@ tr:hover td { background: #f8fafc; }
 import { initializeApp }      from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged }
                                from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
-import { getFirestore, collection, getDocs, doc, getDoc, setDoc, deleteDoc, query, where, orderBy, writeBatch, serverTimestamp }
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, getDocsFromCache, collection, getDocs, doc, getDoc, setDoc, deleteDoc, query, where, orderBy, writeBatch, serverTimestamp }
                                from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 import { firebaseConfig }      from '../auth/firebase-config.js';
 
 // ── Firebase ──────────────────────────────────────────────────
 const app  = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-const db   = getFirestore(app);
+// Caché de Firestore en el navegador (IndexedDB): al reabrir el panel se muestra al instante lo de la última vez
+// y se actualiza por detrás. Si el navegador no la permite, sigue como antes, sin caché.
+const db = (() => {
+  try { return initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
+  catch (e) { console.warn('[admin] Sin caché local de Firestore:', e.message); return getFirestore(app); }
+})();
 
 // ── Utilidades DOM ────────────────────────────────────────────
 const $ = s => document.querySelector(s);
@@ -923,28 +932,89 @@ const HIST_DAYS = 90;
 const HIST_FETCH_DAYS = HIST_DAYS + 7;
 let historyFull = false;
 let histCutoff = null;          // fecha desde la cual ya están cargadas sesiones y clicks
-let userDocs = [], telPolair = new Set();
+let userDocs = [], telPolair = new Set(), polDocs = null;
 
-// campana_leads (la lectura más pesada) y campanias_config se leen en segundo plano: no frenan KPIs, Usuarios ni Estadísticas.
-// Las pestañas de campañas esperan esta misma promesa en vez de volver a leer.
+// campana_leads (la lectura más pesada) ya NO se baja al abrir el panel: solo al entrar a Campañas, o en segundo plano
+// cuando el resumen de campañas (campanias_config/_resumen) está viejo. Estadísticas y Est. Campañas salen del resumen.
 let leadsPromise = null, leadsFetchedAt = 0;
 const LEADS_TTL_MS = 120000;
 let leadsInFlight = false;
 function fetchLeads() {
   if (leadsInFlight) return leadsPromise;
   leadsInFlight = true;
-  leadsPromise = Promise.all([
-    getDocs(collection(db, 'campana_leads')),
-    campCfgFetch().catch(() => { /* sin configuración: el Estado queda como "Sin plantilla" */ }),
-  ]).then(([snap]) => {
+  pintarEstadoLeads();
+  const ref = collection(db, 'campana_leads');
+  const aplicar = snap => {
     allCampanaLeads = snap.docs.map(d => ({ id: d.id, _id: d.id, ...d.data() }));
     campLeads = allCampanaLeads;
+    campAgg = buildAgg(campLeads);
+  };
+  const server = Promise.all([getDocs(ref), campCfgFetch().catch(() => {})]).then(([snap]) => {
+    aplicar(snap);
     leadsFetchedAt = Date.now();
+    guardarResumen();
   }).catch(err => {
     console.warn('[admin] No se pudo leer campana_leads:', err.message);
-    leadsPromise = null;
-  }).finally(() => { leadsInFlight = false; });
+    toast('No se pudieron leer los contactos de campañas: ' + err.message);
+  }).finally(() => { leadsInFlight = false; campPintar(); });
+  // Si ya hay contactos guardados en este navegador se muestran al toque; los del servidor llegan después.
+  leadsPromise = allCampanaLeads.length ? Promise.resolve()
+    : getDocsFromCache(ref).then(c => { if (c.size && leadsInFlight) aplicar(c); else return server; }).catch(() => server);
   return leadsPromise;
+}
+
+// ── Resumen de campañas (lo que necesitan Estadísticas y Est. Campañas, sin bajar cada contacto) ──
+const AGG_VERSION = 1;
+let campAgg = null;   // { v, generado, camps: { nombre: { total, cont, desc, resp, ultimo, dias: {aaaa-mm-dd: [env, resp]}, horas: {'dsem-hora': [env, resp]} } }, respDia }
+const aFecha = v => { const d = v?.toDate ? v.toDate() : (v ? new Date(v) : null); return d && !isNaN(d) ? d : null; };
+function buildAgg(leads) {
+  const camps = {}, respDia = {}, corte = Date.now() - 400 * 86400000;
+  for (const l of leads) {
+    if (l.botRespondido && l.botRespondidoEn) {
+      const d = aFecha(l.botRespondidoEn);
+      if (d && d.getTime() >= corte) { const k = new Date(d.getTime() - 3 * 3600000).toISOString().slice(0, 10); respDia[k] = (respDia[k] || 0) + 1; }
+    }
+    const c = l.campana; if (!c) continue;
+    const r = camps[c] || (camps[c] = { total: 0, cont: 0, desc: 0, resp: 0, ultimo: '', dias: {}, horas: {} });
+    r.total++;
+    if (esEnviado(l)) {
+      r.cont++;
+      const resp = l.botRespondido === true; if (resp) r.resp++;
+      const d = aFecha(l.botContactadoEn); if (!d) continue;
+      const iso = d.toISOString(); if (iso > r.ultimo) r.ultimo = iso;
+      const a = new Date(d.getTime() - 3 * 3600000);   // hora argentina
+      if (d.getTime() >= corte) { const k = a.toISOString().slice(0, 10); const x = r.dias[k] || (r.dias[k] = [0, 0]); x[0]++; if (resp) x[1]++; }
+      const hk = a.getUTCDay() + '-' + a.getUTCHours(); const y = r.horas[hk] || (r.horas[hk] = [0, 0]); y[0]++; if (resp) y[1]++;
+    } else if (esDescartado(l)) r.desc++;
+  }
+  return { v: AGG_VERSION, generado: new Date().toISOString(), camps, respDia };
+}
+function aggDesdeDoc(d) {
+  if (!d || d.v !== AGG_VERSION || !Array.isArray(d.camps)) return null;
+  const camps = {}; d.camps.forEach(x => { const { c, ...r } = x; camps[c] = r; });
+  return { v: d.v, generado: d.generado, camps, respDia: d.respDia || {} };
+}
+let resumenGuardadoEn = 0;
+async function guardarResumen() {
+  if (!campAgg || Date.now() - resumenGuardadoEn < 5 * 60000) return;
+  resumenGuardadoEn = Date.now();
+  try {
+    await setDoc(doc(db, 'campanias_config', '_resumen'), {
+      v: campAgg.v, generado: campAgg.generado, respDia: campAgg.respDia,
+      camps: Object.entries(campAgg.camps).map(([c, r]) => ({ c, ...r })),
+      nota: 'Lo calcula el panel admin cada vez que baja campana_leads. No es una campaña.',
+    });
+  } catch (e) { console.warn('[admin] No se pudo guardar el resumen de campañas:', e.message); }
+}
+const haceCuanto = iso => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  return !(m >= 0) ? '' : m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} días`;
+};
+function pintarEstadoLeads() {
+  const el = document.getElementById('leads-estado'); if (!el) return;
+  el.innerHTML = (leadsInFlight ? '⏳ Actualizando campañas…' : campAgg ? `Campañas al día ${haceCuanto(campAgg.generado)}` : '')
+    + (leadsInFlight ? '' : ` <button id="leads-actualizar" style="margin-left:.3rem;padding:.15rem .55rem;border:1px solid #cbd5e1;border-radius:.35rem;background:#fff;font-size:.72rem;cursor:pointer">↻ Actualizar</button>`);
+  document.getElementById('leads-actualizar')?.addEventListener('click', () => campLoad(true));
 }
 
 async function loadData() {
@@ -953,32 +1023,39 @@ async function loadData() {
     histCutoff = new Date(Date.now() - HIST_FETCH_DAYS * 86400000);
     const sesRef = historyFull ? collection(db, 'sesiones') : query(collection(db, 'sesiones'), where('timestampEntrada', '>=', histCutoff));
     const clkRef = historyFull ? collection(db, 'clicks')   : query(collection(db, 'clicks'),   where('timestamp', '>=', histCutoff));
-    // Colecciones del primer render en paralelo. Los leads se piden recién después: comparten el canal de Firestore y,
-    // pedidos a la vez, atrasan todo lo demás (medido: usuarios+sesiones 1,8 s solos vs 3,1 s con los leads en paralelo).
+    const refs = [collection(db, 'usuarios'), sesRef, clkRef, collection(db, 'telefonos_polair')];
+    const aplicar = ([usersSnap, sessionsSnap, clicksSnap, polSnap]) => {
+      allSessions = sessionsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      allClicks   = clicksSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      userDocs    = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() }));
+      polDocs     = polSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.id.localeCompare(b.id));
+      telPolair   = new Set(polDocs.map(d => d.id));
+      rebuildDerived();
+    };
+    // 1) Lo guardado en este navegador de la última vez: se ve al instante.
+    const vacio = { docs: [], size: 0 };
+    const cache = await Promise.all(refs.map(r => getDocsFromCache(r).catch(() => vacio)));
+    if (cache[0].size && cache[1].size) { try { aplicar(cache); } catch (e) { console.warn('[admin] No se pudo mostrar lo guardado:', e.message); } }
+    // 2) Lo del servidor (actualiza lo de arriba). La configuración y el resumen de campañas van en el mismo viaje: son chicos.
     const [usersSnap, sessionsSnap, clicksSnap, polSnap] = await Promise.all([
-      getDocs(collection(db, 'usuarios')),
-      getDocs(sesRef),
-      getDocs(clkRef).catch(err => {
+      getDocs(refs[0]),
+      getDocs(refs[1]),
+      getDocs(refs[2]).catch(err => {
         console.warn('[admin] No se pudo leer clicks:', err.message);
-        return { docs: [] };
+        return vacio;
       }),
-      getDocs(collection(db, 'telefonos_polair')).catch(err => {
+      getDocs(refs[3]).catch(err => {
         console.warn('[admin] No se pudo leer telefonos_polair:', err.message);
-        return { docs: [] };
+        return vacio;
       }),
+      campCfgFetchOnce().catch(() => { /* sin configuración: el Estado queda como "Sin plantilla" */ }),
     ]);
+    aplicar([usersSnap, sessionsSnap, clicksSnap, polSnap]);
 
-    allSessions = sessionsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    allClicks   = clicksSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    userDocs    = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() }));
-    telPolair   = new Set(polSnap.docs.map(d => d.id));
-    rebuildDerived();
-
-    // Cuando llegan los leads de campañas se refrescan los gráficos que los usan
-    fetchLeads().then(() => {
-      statsFresh = false;
-      if (document.getElementById('tab-estadisticas').classList.contains('active')) renderEstadisticas();
-    });
+    // Blacklist (lista corta): se trae ya, así la pestaña abre sin esperar.
+    blacklistFetch().catch(() => {});
+    // Si el resumen de campañas tiene más de 6 horas, se rehace en segundo plano (baja los contactos una vez).
+    if (!campAgg || Date.now() - Date.parse(campAgg.generado) > 6 * 3600000) fetchLeads();
   } catch(e) {
     console.error(e);
     toast('Error al cargar datos: ' + e.message);
@@ -1085,7 +1162,8 @@ function rebuildDerived() {
     const hn = document.getElementById('hist-note');
     if (hn) hn.style.display = historyFull ? 'none' : '';
     updateStats();
-    renderTable();
+    usersDirty = true;
+    if (document.getElementById('tab-usuarios').classList.contains('active')) renderTable();
     if (document.getElementById('tab-estadisticas').classList.contains('active')) {
       renderEstadisticas();
     }
@@ -1163,7 +1241,9 @@ function getFilteredUsers() {
 const USERS_PER_PAGE = 50;
 let usersPage = 1;
 
+let usersDirty = true;
 function renderTable() {
+  usersDirty = false;
   const rows  = getFilteredUsers();
   const tbody = $('#users-tbody');
   const table = $('#users-table');
@@ -1263,8 +1343,8 @@ $('#search-input').addEventListener('input',  () => { usersPage = 1; renderTable
 $('#filter-bot').addEventListener('change',   () => { usersPage = 1; renderTable(); });
 $('#filter-perfil').addEventListener('change',() => { usersPage = 1; renderTable(); });
 $('#btn-refresh').addEventListener('click', loadData);
-document.getElementById('camp-search').addEventListener('input', campRender);
-document.getElementById('camp-filter-estado').addEventListener('change', campRender);
+document.getElementById('camp-search').addEventListener('input', () => { campMostrar = CAMP_PAGINA; campRender(); });
+document.getElementById('camp-filter-estado').addEventListener('change', () => { campMostrar = CAMP_PAGINA; campRender(); });
 
 // ── DRAWER ────────────────────────────────────────────────────
 function openDrawer(uid) {
@@ -1549,7 +1629,12 @@ function badgeContacto(cal, wsp, acomp) {
 // ══ ESTADÍSTICAS ══════════════════════════════════════════════
 
 // ── Tab switching ─────────────────────────────────────────────
-document.querySelectorAll('.nav-tab-btn').forEach(btn => {
+document.getElementById('nav-mas').addEventListener('click', () => {
+  const x = document.getElementById('nav-extra');
+  x.style.display = x.style.display === 'none' ? '' : 'none';
+});
+const tabActual = () => document.querySelector('.nav-tab-btn.active')?.dataset.tab || '';
+document.querySelectorAll('.nav-tab-btn[data-tab]').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.nav-tab-btn').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
@@ -1559,6 +1644,7 @@ document.querySelectorAll('.nav-tab-btn').forEach(btn => {
     const subnav = document.getElementById('camp-subnav');
     subnav.style.display = (t === 'campanas' || t === 'est-campanas' || t === 'envio-campanas') ? 'flex' : 'none';
     if (t === 'estadisticas' && allSessions.length > 0 && !statsFresh) renderEstadisticas();
+    if (t === 'usuarios' && usersDirty) renderTable();
     if (t === 'campanas' || t === 'est-campanas' || t === 'envio-campanas') campLoad();
     if (t === 'plantillas') plantillasLoad();
     if (t === 'blacklist') blacklistLoad();
@@ -1622,14 +1708,20 @@ function blCanon(raw) {
   if (d.length === 11 && d[0] === '9') d = d.slice(1);
   return d.length === 10 ? d : '';
 }
-let blDocs = [];
-async function blacklistLoad() {
+let blDocs = [], blPromise = null;
+function blacklistFetch(force) {
+  if (blPromise && !force) return blPromise;
+  blPromise = getDocs(collection(db, 'blacklist')).then(snap => {
+    blDocs = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.agregadoEn || '').localeCompare(String(a.agregadoEn || '')));
+  }).catch(e => { blPromise = null; throw e; });
+  return blPromise;
+}
+async function blacklistLoad(force) {
   const lista = document.getElementById('bl-lista');
   const sel = document.getElementById('bl-nuevo-motivo');
   if (!sel.options.length) sel.innerHTML = Object.entries(BL_MOTIVOS).map(([k, v]) => `<option value="${k}" ${k === 'manual' ? 'selected' : ''}>${escHtml(v)}</option>`).join('');
   try {
-    const snap = await getDocs(collection(db, 'blacklist'));
-    blDocs = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.agregadoEn || '').localeCompare(String(a.agregadoEn || '')));
+    await blacklistFetch(force);
   } catch (err) {
     lista.innerHTML = `<div style="color:#dc2626;font-size:.85rem">No se pudo leer la blacklist: ${escHtml(err.message)}</div>`;
     return;
@@ -1663,7 +1755,7 @@ function blacklistRender() {
   document.querySelectorAll('[data-bl-quitar]').forEach(btn => btn.addEventListener('click', async () => {
     const id = btn.dataset.blQuitar;
     if (!confirm(`¿Quitar ${id} de la blacklist? Va a poder volver a recibir campañas.`)) return;
-    try { await deleteDoc(doc(db, 'blacklist', id)); toast('Quitado de la blacklist'); blacklistLoad(); }
+    try { await deleteDoc(doc(db, 'blacklist', id)); toast('Quitado de la blacklist'); blacklistLoad(true); }
     catch (err) { toast('No se pudo quitar: ' + err.message); }
   }));
 }
@@ -1682,17 +1774,21 @@ document.getElementById('bl-agregar').addEventListener('click', async () => {
     document.getElementById('bl-nuevo-tel').value = '';
     document.getElementById('bl-nuevo-detalle').value = '';
     toast('Agregado a la blacklist');
-    blacklistLoad();
+    blacklistLoad(true);
   } catch (err) { toast('No se pudo agregar: ' + err.message); }
 });
 
 // ── Lista Polair (colección "telefonos_polair", id = teléfono de 10 dígitos) ──
-async function polairLoad() {
+async function polairLoad(force) {
   const lista = document.getElementById('pol-lista');
   let docs = [];
   try {
-    const snap = await getDocs(collection(db, 'telefonos_polair'));
-    docs = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.id.localeCompare(b.id));
+    // La lista ya vino con la carga inicial del panel: solo se vuelve a leer después de agregar o quitar.
+    if (force || !polDocs) {
+      const snap = await getDocs(collection(db, 'telefonos_polair'));
+      polDocs = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.id.localeCompare(b.id));
+    }
+    docs = polDocs;
   } catch (err) {
     lista.innerHTML = `<div style="color:#dc2626;font-size:.85rem">No se pudo leer la lista: ${escHtml(err.message)}</div>`;
     return;
@@ -1710,7 +1806,7 @@ async function polairLoad() {
   lista.querySelectorAll('[data-pol-quitar]').forEach(btn => btn.addEventListener('click', async () => {
     const id = btn.dataset.polQuitar;
     if (!confirm(`¿Quitar ${id} de la lista Polair? Va a poder recibir campañas como cualquier cliente.`)) return;
-    try { await deleteDoc(doc(db, 'telefonos_polair', id)); toast('Quitado de la lista Polair'); polairLoad(); }
+    try { await deleteDoc(doc(db, 'telefonos_polair', id)); toast('Quitado de la lista Polair'); polairLoad(true); }
     catch (err) { toast('No se pudo quitar: ' + err.message); }
   }));
 }
@@ -1725,7 +1821,7 @@ document.getElementById('pol-agregar').addEventListener('click', async () => {
     document.getElementById('pol-nuevo-tel').value = '';
     document.getElementById('pol-nuevo-nombre').value = '';
     toast('Agregado a la lista Polair');
-    polairLoad();
+    polairLoad(true);
   } catch (err) { toast('No se pudo agregar: ' + err.message); }
 });
 
@@ -1776,25 +1872,19 @@ function renderEstadisticas() {
     botByDay[key] = (botByDay[key] || 0) + 1;
   });
 
-  // Bot campañas by day (within selected range)
-  const campBotByDay = {};
-  allCampanaLeads.forEach(l => {
-    if (l.botEstado !== 'enviado' || !l.botContactadoEn) return;
-    const d = l.botContactadoEn?.toDate ? l.botContactadoEn.toDate() : new Date(l.botContactadoEn);
-    if (!d || d.getTime() < cutoff) return;
-    const key = dayKey(d);
-    campBotByDay[key] = (campBotByDay[key] || 0) + 1;
-  });
-
-  // Respondidos campañas by day
-  const respByDay = {};
-  allCampanaLeads.forEach(l => {
-    if (!l.botRespondido || !l.botRespondidoEn) return;
-    const d = l.botRespondidoEn?.toDate ? l.botRespondidoEn.toDate() : new Date(l.botRespondidoEn);
-    if (!d || d.getTime() < cutoff) return;
-    const key = dayKey(d);
-    respByDay[key] = (respByDay[key] || 0) + 1;
-  });
+  // Envíos y respuestas de campañas por día: salen del resumen de campañas (no hace falta bajar cada contacto)
+  const campBotByDay = {}, respByDay = {};
+  const diaK = k => new Date(k + 'T12:00:00');
+  if (campAgg) {
+    Object.values(campAgg.camps).forEach(r => Object.entries(r.dias).forEach(([k, x]) => {
+      const d = diaK(k); if (d.getTime() < cutoff - 86400000) return;
+      campBotByDay[dayKey(d)] = (campBotByDay[dayKey(d)] || 0) + x[0];
+    }));
+    Object.entries(campAgg.respDia).forEach(([k, n]) => {
+      const d = diaK(k); if (d.getTime() < cutoff - 86400000) return;
+      respByDay[dayKey(d)] = (respByDay[dayKey(d)] || 0) + n;
+    });
+  }
 
   // Respondidos bot WS (usuarios) by day
   const respBotByDay = {};
@@ -2175,13 +2265,7 @@ const esDescartado = l => String(l.botEstado || '').startsWith('descartado');
 // Un solo recorrido de los leads: totales y estado de cada campaña.
 function campResumen() {
   const R = {};
-  for (const l of campLeads) {
-    const c = l.campana; if (!c) continue;
-    const r = R[c] || (R[c] = { c, total: 0, cont: 0, desc: 0, resp: 0, ultimo: '' });
-    r.total++;
-    if (esEnviado(l)) { r.cont++; if (l.botRespondido === true) r.resp++; if ((l.botContactadoEn || '') > r.ultimo) r.ultimo = l.botContactadoEn; }
-    else if (esDescartado(l)) r.desc++;
-  }
+  if (campAgg) for (const [c, x] of Object.entries(campAgg.camps)) R[c] = { c, total: x.total, cont: x.cont, desc: x.desc, resp: x.resp, ultimo: x.ultimo, dias: x.dias, horas: x.horas };
   for (const r of Object.values(R)) {
     r.pend = r.total - r.cont - r.desc;
     r.cfg = campCfgs[campCfgId(r.c)];
@@ -2275,10 +2359,19 @@ function campUpdateSubnav() {
   }));
 }
 function campRefrescarVistas() {
-  campUpdateSubnav();
-  campRender();
-  renderEstCampanas();
-  campCfgLoad();
+  campMostrar = CAMP_PAGINA;
+  campPintar();
+}
+// Redibuja lo de campañas que está a la vista (y Estadísticas, que usa el resumen).
+function campPintar() {
+  pintarEstadoLeads();
+  const t = tabActual();
+  if (t === 'campanas' || t === 'est-campanas' || t === 'envio-campanas') campUpdateSubnav();
+  if (t === 'campanas') campRender();
+  if (t === 'est-campanas') renderEstCampanas();
+  if (t === 'envio-campanas') campCfgLoad();
+  statsFresh = false;
+  if (t === 'estadisticas' && allSessions.length) renderEstadisticas();
 }
 
 // Configuración de envío (campanias_config) leída una vez por carga; la usan el Estado y la pestaña de configuración.
@@ -2288,7 +2381,12 @@ async function campCfgFetch() {
   campCfgs = {};
   snap.docs.forEach(d => { campCfgs[d.id] = d.data(); });
   campPlantillas = (campCfgs._plantillas && campCfgs._plantillas.lista) || [];
+  // Resumen guardado: se usa si es más nuevo que el que ya hay en memoria.
+  const g = aggDesdeDoc(campCfgs._resumen);
+  if (g && (!campAgg || g.generado > campAgg.generado)) campAgg = g;
 }
+let cfgPromise = null;
+function campCfgFetchOnce() { return cfgPromise || (cfgPromise = campCfgFetch().catch(e => { cfgPromise = null; throw e; })); }
 
 // Estado de una campaña a partir de su configuración de envío y de lo que le queda por contactar.
 function campEstadoBadge(cfg, pend, total) {
@@ -2346,12 +2444,13 @@ function renderRotacion() {
 
 function renderEstCampanas() {
   renderRotacion();
-  const data = campLeadsSeleccion();
-  renderHeatmaps(data);
-  const total = data.length;
-  const cont  = data.filter(l => l.botEstado === 'enviado').length;
-  const desc  = data.filter(l => String(l.botEstado||'').startsWith('descartado')).length;
-  const pend  = data.filter(l => l.botEstado !== 'enviado' && !String(l.botEstado||'').startsWith('descartado')).length;
+  const RES = campResumen();
+  const campanas = campNombresVista().filter(c => !selectedCampana || c === selectedCampana);
+  const sel = campanas.map(c => RES[c]).filter(Boolean);
+  renderHeatmaps(sel);
+  const total = sel.reduce((a, r) => a + r.total, 0);
+  const cont  = sel.reduce((a, r) => a + r.cont, 0);
+  const pend  = sel.reduce((a, r) => a + r.pend, 0);
   const pct   = total ? Math.round(cont / total * 100) : 0;
 
   document.getElementById('ec-total').textContent = total;
@@ -2359,26 +2458,16 @@ function renderEstCampanas() {
   document.getElementById('ec-pend').textContent  = pend;
   document.getElementById('ec-pct').textContent   = pct + '%';
 
-  const campanas = campNombresVista().filter(c => !selectedCampana || c === selectedCampana);
   const tbody = document.getElementById('estcamp-tbody');
   if (!campanas.length) {
-    tbody.innerHTML = '<tr><td colspan="10" style="padding:1.5rem;text-align:center;color:#94a3b8">Sin campañas cargadas</td></tr>';
+    tbody.innerHTML = `<tr><td colspan="10" style="padding:1.5rem;text-align:center;color:#94a3b8">${!campAgg && leadsInFlight ? 'Calculando el resumen de campañas (solo la primera vez)…' : 'Sin campañas en esta vista'}</td></tr>`;
     renderForecast([]);
     return;
   }
-  const rows = campanas.map(c => {
-    const leads = campLeads.filter(l => l.campana === c);
-    const cnt   = leads.filter(l => l.botEstado === 'enviado').length;
-    const dsc   = leads.filter(l => String(l.botEstado||'').startsWith('descartado')).length;
-    const pd    = leads.length - cnt - dsc;
-    const resp  = leads.filter(l => l.botRespondido === true).length;
-    const cfg   = campCfgs[campCfgId(c)];
-    const ultimo = leads.reduce((m, l) => esEnviado(l) && (l.botContactadoEn || '') > m ? l.botContactadoEn : m, '');
-    return { c, cfg, ultimo, total: leads.length, cont: cnt, desc: dsc, pend: pd, resp,
-      pct: leads.length ? Math.round(cnt / leads.length * 100) : 0,
-      pResp: cnt ? Math.round(resp / cnt * 100) : 0,
-      estado: campEstadoRank(cfg, pd, leads.length) };
-  });
+  const rows = sel.map(r => ({ c: r.c, cfg: r.cfg, ultimo: r.ultimo, total: r.total, cont: r.cont, desc: r.desc, pend: r.pend, resp: r.resp,
+      pct: r.total ? Math.round(r.cont / r.total * 100) : 0,
+      pResp: r.cont ? Math.round(r.resp / r.cont * 100) : 0,
+      estado: campEstadoRank(r.cfg, r.pend, r.total) }));
   const sk = estSortCol === 'campana' ? 'c' : estSortCol;
   rows.sort((x, y) => {
     const a = x[sk], b = y[sk];
@@ -2423,13 +2512,15 @@ function heatColor(v, max, tono) {
   const m = (a, b) => Math.round(a + (b - a) * t);
   return `rgb(${m(r0, r1)},${m(g0, g1)},${m(b0, b1)})`;
 }
-function renderHeatmaps(data) {
+function renderHeatmaps(sel) {
   const cont = document.getElementById('heat-wrap');
   if (!cont) return;
-  const env = data.filter(l => esEnviado(l) && l.botContactadoEn);
-  // 1) Calendario: últimas 16 semanas, lunes a viernes.
-  const porDia = {};
-  env.forEach(l => { const d = aART(l.botContactadoEn); if (!d) return; const k = d.toISOString().slice(0, 10); const x = porDia[k] || (porDia[k] = { e: 0, r: 0 }); x.e++; if (l.botRespondido === true) x.r++; });
+  // 1) Calendario: últimas 16 semanas, lunes a viernes. Sale del resumen de cada campaña de la selección.
+  const porDia = {}, M = {};
+  sel.forEach(r => {
+    Object.entries(r.dias || {}).forEach(([k, v]) => { const x = porDia[k] || (porDia[k] = { e: 0, r: 0 }); x.e += v[0]; x.r += v[1]; });
+    Object.entries(r.horas || {}).forEach(([k, v]) => { const x = M[k] || (M[k] = { e: 0, r: 0 }); x.e += v[0]; x.r += v[1]; });
+  });
   const hoy = aART(new Date().toISOString()); hoy.setUTCHours(0, 0, 0, 0);
   const lunes = new Date(hoy); lunes.setUTCDate(hoy.getUTCDate() - ((hoy.getUTCDay() + 6) % 7) - 15 * 7);
   const semanas = [];
@@ -2438,7 +2529,8 @@ function renderHeatmaps(data) {
     for (let i = 0; i < 5; i++) { const d = new Date(lunes); d.setUTCDate(lunes.getUTCDate() + w * 7 + i); col.push(d); }
     semanas.push(col);
   }
-  const maxDia = Math.max(1, ...Object.values(porDia).map(x => x.e));
+  const desde16 = semanas[0][0].toISOString().slice(0, 10);
+  const maxDia = Math.max(1, ...Object.entries(porDia).filter(([k]) => k >= desde16).map(([, x]) => x.e));
   const cel = 'width:100%;aspect-ratio:1;border-radius:3px;';
   const meses = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
   let cal = `<div style="display:grid;grid-template-columns:2.2rem repeat(16,minmax(0,1fr));gap:3px;max-width:640px">`;
@@ -2455,10 +2547,9 @@ function renderHeatmaps(data) {
     }).join('');
   }
   cal += '</div>';
-  const diasCon = Object.keys(porDia).length, totEnv = env.length;
+  const en16 = Object.entries(porDia).filter(([k]) => k >= desde16);
+  const diasCon = en16.length, totEnv = en16.reduce((a, [, x]) => a + x.e, 0);
   // 2) Día de la semana × hora (8 a 18): envíos o % de respuesta según la hora de envío.
-  const M = {};
-  env.forEach(l => { const d = aART(l.botContactadoEn); if (!d) return; const k = d.getUTCDay() + '-' + d.getUTCHours(); const x = M[k] || (M[k] = { e: 0, r: 0 }); x.e++; if (l.botRespondido === true) x.r++; });
   const horas = []; for (let h = 8; h <= 18; h++) horas.push(h);
   const val = x => !x ? 0 : heatMetrica === 'envios' ? x.e : (x.e >= 10 ? x.r / x.e * 100 : 0);
   const maxH = Math.max(1, ...Object.values(M).map(val));
@@ -2493,7 +2584,7 @@ function renderHeatmaps(data) {
         ${hm}
       </div>
     </div>`;
-  cont.querySelectorAll('[data-heat]').forEach(b => b.addEventListener('click', () => { heatMetrica = b.dataset.heat; renderHeatmaps(data); }));
+  cont.querySelectorAll('[data-heat]').forEach(b => b.addEventListener('click', () => { heatMetrica = b.dataset.heat; renderHeatmaps(sel); }));
 }
 
 // Orden del Estado: enviando, pausada, sin plantilla, terminada.
@@ -2526,18 +2617,25 @@ function renderForecast(rows) {
   chartForecast = killChart(chartForecast);
   const act = rows.filter(r => r.pend > 0 && r.cfg && r.cfg.plantilla && r.cfg.activa && r.cfg.cantidadPorDia > 0);
   const pausadas = rows.filter(r => r.pend > 0 && !act.includes(r));
+  const num = n => Number(n || 0).toLocaleString('es-AR');
+  const fmt = x => x.toLocaleDateString('es-AR', { weekday: 'short', day: '2-digit', month: '2-digit' });
+  const fmtL = x => x.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
+  const card = (lbl, val, sub, color) => `<div style="flex:1;min-width:160px;background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid ${color};border-radius:.6rem;padding:.7rem .9rem">
+    <div style="font-size:.7rem;color:#64748b;text-transform:uppercase;font-weight:700">${lbl}</div>
+    <div style="font-size:1.45rem;font-weight:800;color:#0d3b66;line-height:1.2">${val}</div>
+    <div style="font-size:.74rem;color:#64748b">${sub}</div></div>`;
+  const enEspera = pausadas.reduce((a, r) => a + r.pend, 0);
+  const listaPausadas = pausadas.length ? `<div style="width:100%;font-size:.76rem;color:#92400e;margin-top:.2rem">⏸ En espera (pausadas o sin plantilla, no salen): ${pausadas.map(r => `${escHtml(r.c)} <b>${num(r.pend)}</b>`).join(' · ')}</div>` : '';
   if (!act.length) {
-    sum.innerHTML = '<span style="font-size:.82rem;color:#94a3b8">No hay campañas activas con pendientes para proyectar.</span>'
-      + pausadas.map(r => `<span style="font-size:.78rem;background:#fef3c7;color:#92400e;border-radius:20px;padding:.15rem .6rem;font-weight:700">⏸ ${escHtml(r.c)}: ${r.pend} pendientes sin enviar</span>`).join('');
+    sum.innerHTML = `<div style="display:flex;gap:.6rem;flex-wrap:wrap;width:100%">${card('Mensajes en cola', '0', 'no hay campañas activas con pendientes', '#94a3b8')}${enEspera ? card('En espera', num(enEspera), 'pausados o sin plantilla', '#f59e0b') : ''}</div>${listaPausadas}`;
     return;
   }
-  // Días hábiles desde hoy (hoy solo si todavía no pasó la hora de envío de alguna campaña)
+  // Días hábiles desde hoy (hoy solo si todavía no pasó la hora de envío de alguna campaña); se saltean feriados.
   const now = new Date();
   const hhmm = now.toTimeString().slice(0, 5);
   const days = [];
   const d = new Date(now); d.setHours(12, 0, 0, 0);
-  const maxDays = Math.max(...act.map(r => Math.ceil(r.pend / r.cfg.cantidadPorDia)));
-  const horizon = Math.min(maxDays, 60);
+  const horizon = Math.min(Math.max(...act.map(r => Math.ceil(r.pend / r.cfg.cantidadPorDia))), 400);
   let first = true;
   const salteados = [];
   while (days.length < horizon) {
@@ -2547,38 +2645,63 @@ function renderForecast(rows) {
     first = false;
     d.setDate(d.getDate() + 1);
   }
-  const fmt = x => x.toLocaleDateString('es-AR', { weekday: 'short', day: '2-digit', month: '2-digit' });
-  const labels = days.map(fmt);
-  const datasets = act.map((r, i) => {
-    let left = r.pend;
-    const data = days.map(() => { const n = Math.min(left, r.cfg.cantidadPorDia); left -= n; return n; });
-    return { type: 'bar', label: r.c, data, stack: 's', backgroundColor: FC_COLORS[i % FC_COLORS.length], borderRadius: 3, yAxisID: 'y' };
+  // Envíos día por día de cada campaña
+  const porCamp = act.map(r => { let left = r.pend; return days.map(() => { const n = Math.min(left, r.cfg.cantidadPorDia); left -= n; return n; }); });
+  const enCola = act.reduce((a, r) => a + r.pend, 0);
+  const hoyPorDia = porCamp.reduce((a, arr) => a + (arr[0] || 0), 0);
+  const fin = days[days.length - 1];
+  // Agrupado por semana (lunes)
+  const semanas = [];
+  days.forEach((x, i) => {
+    const lun = new Date(x); lun.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+    const k = fcKey(lun);
+    let w = semanas[semanas.length - 1];
+    if (!w || w.k !== k) { w = { k, lun, idx: [] }; semanas.push(w); }
+    w.idx.push(i);
   });
-  let remaining = act.reduce((a, r) => a + r.pend, 0);
-  const restante = datasets.length ? days.map((_, i) => { remaining -= datasets.reduce((a, ds) => a + ds.data[i], 0); return remaining; }) : [];
-  datasets.push({ type: 'line', label: 'Pendientes restantes', data: restante, borderColor: '#64748b', backgroundColor: 'transparent',
-    borderWidth: 2, borderDash: [5, 3], pointRadius: 2, tension: .2, yAxisID: 'y1' });
+  const labels = semanas.map(w => 'sem. ' + w.lun.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }));
+  const datasets = act.map((r, ci) => ({ type: 'bar', label: r.c, stack: 's', backgroundColor: FC_COLORS[ci % FC_COLORS.length], borderRadius: 3, yAxisID: 'y', order: 1,
+    data: semanas.map(w => w.idx.reduce((a, i) => a + porCamp[ci][i], 0)) }));
+  let quedan = enCola;
+  const restante = semanas.map((w, si) => { quedan -= datasets.reduce((a, ds) => a + ds.data[si], 0); return quedan; });
+  datasets.push({ type: 'line', label: 'Quedan en cola al terminar la semana', data: restante, borderColor: '#334155', backgroundColor: 'transparent',
+    borderWidth: 2, borderDash: [5, 3], pointRadius: 3, tension: .2, yAxisID: 'y1', order: 0 });
   chartForecast = new Chart(document.getElementById('chart-forecast'), {
     data: { labels, datasets },
     options: {
       responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { position: 'top', labels: { font: { size: 11 }, boxWidth: 14 } } },
+      plugins: {
+        legend: { position: 'top', labels: { font: { size: 11 }, boxWidth: 14 } },
+        tooltip: { callbacks: { title: it => { const w = semanas[it[0].dataIndex]; return `Semana del ${fmt(w.lun)} (${w.idx.length} días hábiles)`; } } }
+      },
       scales: {
-        x:  { stacked: true, grid: { display: false }, ticks: { maxTicksLimit: 14, font: { size: 11 } } },
-        y:  { stacked: true, beginAtZero: true, title: { display: true, text: 'Envíos por día' }, ticks: { font: { size: 11 }, precision: 0 } },
-        y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Pendientes' }, ticks: { font: { size: 10 }, precision: 0 } }
+        x:  { stacked: true, grid: { display: false }, ticks: { font: { size: 11 } } },
+        y:  { stacked: true, beginAtZero: true, title: { display: true, text: 'Mensajes por semana' }, ticks: { font: { size: 11 }, precision: 0 } },
+        y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Quedan en cola' }, ticks: { font: { size: 10 }, precision: 0 } }
       }
     }
   });
-  // Resumen: cuándo se agota cada campaña
-  sum.innerHTML = act.map((r, i) => {
-    const n = Math.ceil(r.pend / r.cfg.cantidadPorDia);
-    const fin = days[Math.min(n, days.length) - 1];
-    const urgente = n <= 5;
-    return `<span style="font-size:.78rem;border-radius:20px;padding:.2rem .7rem;font-weight:700;border:1.5px solid ${FC_COLORS[i % FC_COLORS.length]};background:${urgente ? '#fef2f2' : '#fff'};color:${urgente ? '#b91c1c' : '#1e293b'}">`
-      + `${escHtml(r.c)}: se agota ${fmt(fin)} (${n} día${n === 1 ? '' : 's'} hábil${n === 1 ? '' : 'es'})${urgente ? ' ⚠ preparar plantilla' : ''}</span>`;
-  }).join('') + pausadas.map(r => `<span style="font-size:.78rem;background:#fef3c7;color:#92400e;border-radius:20px;padding:.2rem .7rem;font-weight:700">⏸ ${escHtml(r.c)}: ${r.pend} pendientes sin enviar</span>`).join('')
-    + (salteados.length ? `<div style="width:100%;font-size:.74rem;color:#64748b">Feriados salteados: ${salteados.map(x => `${fmt(x)} (${ARG_FERIADOS[fcKey(x)]})`).join(' · ')}</div>` : '');
+  const filas = act.map((r, ci) => {
+    const n = Math.ceil(r.pend / r.cfg.cantidadPorDia), f = days[Math.min(n, days.length) - 1], urgente = n <= 5;
+    return { r, ci, n, f, urgente };
+  }).sort((a, b) => a.n - b.n);
+  sum.innerHTML = `<div style="display:flex;gap:.6rem;flex-wrap:wrap;width:100%">
+      ${card('Mensajes en cola', num(enCola), `${act.length} campaña${act.length === 1 ? '' : 's'} activa${act.length === 1 ? '' : 's'}`, '#0ea5e9')}
+      ${card('Salen por día', num(hoyPorDia), `el próximo día hábil (${fmt(days[0])}), de lunes a viernes`, '#16a34a')}
+      ${card('Alcanza hasta', fmt(fin), fmtL(fin), '#7c3aed')}
+      ${card('Días hábiles', num(days.length), 'hasta vaciar la cola', '#f59e0b')}
+      ${enEspera ? card('En espera', num(enEspera), 'pausados o sin plantilla (no salen)', '#94a3b8') : ''}
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:.8rem;margin-top:.5rem">
+      <thead><tr>${['Campaña', 'En cola', 'Por día', 'Se termina', 'Días hábiles'].map((h, i) => `<th style="padding:.35rem .55rem;text-align:${i ? 'right' : 'left'};color:#64748b;font-size:.7rem;text-transform:uppercase;border-bottom:2px solid #e2e8f0">${h}</th>`).join('')}</tr></thead>
+      <tbody>${filas.map(({ r, ci, n, f, urgente }) => `<tr style="${urgente ? 'background:#fef2f2' : ''}">
+        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${FC_COLORS[ci % FC_COLORS.length]};margin-right:.4rem"></span>${escHtml(r.c)}</td>
+        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700">${num(r.pend)}</td>
+        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right">${num(r.cfg.cantidadPorDia)} <span style="color:#94a3b8">desde las ${escHtml(r.cfg.horaEnvio || '—')}</span></td>
+        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700;color:${urgente ? '#b91c1c' : '#1e293b'}">${fmt(f)}${urgente ? ' ⚠ preparar la próxima' : ''}</td>
+        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right">${n}</td></tr>`).join('')}</tbody></table>
+    ${listaPausadas}
+    <div style="width:100%;font-size:.74rem;color:#64748b;margin-top:.3rem">No incluye los contactos que agregue la rotación de los próximos lunes.${salteados.length ? ' Feriados salteados: ' + salteados.map(x => `${fmt(x)} (${ARG_FERIADOS[fcKey(x)]})`).join(' · ') + '.' : ''}</div>`;
 }
 
 // ── Parsear archivo HTML ───────────────────────────────────────
@@ -2685,15 +2808,14 @@ function campCfgId(c) {
 async function campCfgLoad() {
   const cont = document.getElementById('campcfg-list');
   const campanas = campNombresVista().filter(c => !selectedCampana || c === selectedCampana);
-  if (!campanas.length) { cont.innerHTML = `<div style="color:#94a3b8;font-size:.85rem">${campLeads.length ? 'No hay campañas en esta vista: pasá a 🗄 Archivo o Todas para ver el resto' : 'Sin campañas cargadas'}</div>`; return; }
+  if (!campanas.length) { cont.innerHTML = `<div style="color:#94a3b8;font-size:.85rem">${campAgg && Object.keys(campAgg.camps).length ? 'No hay campañas en esta vista: pasá a 🗄 Archivo o Todas para ver el resto' : 'Sin campañas cargadas'}</div>`; return; }
   // campLoad ya leyó campanias_config (campCfgFetch): no se vuelve a leer, se cuida la cuota de Firestore.
   const cfgs = campCfgs, plantillas = campPlantillas;
   const inp = 'padding:.38rem .6rem;border:1px solid #cbd5e1;border-radius:.4rem;font-size:.82rem';
   cont.innerHTML = campanas.map(c => {
     const id = campCfgId(c);
     const cfg = cfgs[id] || {};
-    const leads = campLeads.filter(l => l.campana === c);
-    const pend = leads.filter(l => l.botEstado !== 'enviado' && !String(l.botEstado || '').startsWith('descartado')).length;
+    const pend = (campResumen()[c] || {}).pend || 0;
     const opts = ['<option value="">— elegir plantilla —</option>'].concat(plantillas.map(p =>
       `<option value="${escHtml(p.name)}" ${cfg.plantilla === p.name ? 'selected' : ''}>${escHtml(p.name)}</option>`)).join('');
     const pl = plantillas.find(p => p.name === cfg.plantilla);
@@ -2741,8 +2863,7 @@ async function campCfgLoad() {
           actualizadoEn: serverTimestamp(),
         }, { merge: true });
         campCfgs[card.dataset.cfg] = { ...(campCfgs[card.dataset.cfg] || {}), campana: card.dataset.camp, plantilla, horaEnvio, cantidadPorDia, activa };
-        campUpdateSubnav();
-        renderEstCampanas();
+        campPintar();
         toast('✓ Configuración guardada');
       } catch (err) {
         toast('Error: ' + err.message);
@@ -2755,13 +2876,18 @@ async function campCfgLoad() {
 // Usa lo que ya bajó loadData; solo vuelve a leer si pasaron más de 2 min (el bot sigue enviando) o si se fuerza (importación).
 async function campLoad(force = false) {
   try {
-    if (force || !leadsPromise || Date.now() - leadsFetchedAt > LEADS_TTL_MS) fetchLeads();
-    await leadsPromise;
-    if (!leadsPromise) throw new Error('no se pudieron leer los leads');
-    campUpdateSubnav();
-    campRender();
-    renderEstCampanas();
-    campCfgLoad();
+    await campCfgFetchOnce();
+    const t = tabActual();
+    if (t === 'campanas') {
+      // La lista sí necesita cada contacto: se muestran los guardados en el navegador y se actualizan si pasaron 2 min.
+      if (!allCampanaLeads.length) document.getElementById('camp-leads-tbody').innerHTML = '<tr><td colspan="8" style="padding:2rem;text-align:center;color:#94a3b8">Cargando contactos…</td></tr>';
+      if (force || !leadsPromise || Date.now() - leadsFetchedAt > LEADS_TTL_MS) fetchLeads();
+      await leadsPromise;
+    } else {
+      // Est. Campañas y Config. envío salen del resumen: se ven al instante; si tiene más de 30 min se rehace por detrás.
+      if (force || !campAgg || Date.now() - Date.parse(campAgg.generado) > 30 * 60000) fetchLeads();
+    }
+    campPintar();
   } catch(err) {
     document.getElementById('camp-leads-tbody').innerHTML =
       `<tr><td colspan="6" style="padding:2rem;text-align:center;color:#dc2626">Error: ${err.message}</td></tr>`;
@@ -2769,6 +2895,8 @@ async function campLoad(force = false) {
 }
 
 // ── Renderizar tabla de leads ──────────────────────────────────
+const CAMP_PAGINA = 100;
+let campMostrar = CAMP_PAGINA;
 function campRender() {
   const filterEstado = document.getElementById('camp-filter-estado').value;
   const q = (document.getElementById('camp-search')?.value || '').toLowerCase().trim();
@@ -2834,8 +2962,9 @@ function campRender() {
     return isNaN(d) ? '—' : dayKey(d);
   };
 
-  document.getElementById('camp-leads-tbody').innerHTML = filtered.length
-    ? filtered.map(l => `<tr>
+  const tbodyL = document.getElementById('camp-leads-tbody');
+  tbodyL.innerHTML = filtered.length
+    ? filtered.slice(0, campMostrar).map(l => `<tr>
         <td style="padding:.6rem .85rem;border-bottom:1px solid #f1f5f9;font-weight:600;color:#0d3b66">${escHtml(l.contacto||'—')}<div style="font-size:.75rem;color:#64748b;font-weight:400">${escHtml(l.email||'')}</div></td>
         <td style="padding:.6rem .85rem;border-bottom:1px solid #f1f5f9"><a href="https://wa.me/${escHtml(l.wa)}" target="_blank" style="color:#16a34a;font-weight:700">${escHtml(l.telefono||l.wa)} 💬</a></td>
         <td style="padding:.6rem .85rem;border-bottom:1px solid #f1f5f9;color:#475569">${escHtml(l.modelo||'—')}</td>
@@ -2844,8 +2973,10 @@ function campRender() {
         <td style="padding:.6rem .85rem;border-bottom:1px solid #f1f5f9">${estadoBadge(l.botEstado)}</td>
         <td style="padding:.6rem .85rem;border-bottom:1px solid #f1f5f9;color:#0369a1;font-size:.82rem;font-weight:600">${fmtTs(l.botContactadoEn)}</td>
         <td style="padding:.6rem .85rem;border-bottom:1px solid #f1f5f9;color:#94a3b8;font-size:.78rem">${fmtTs(l.importadoEn)}</td>
-      </tr>`).join('')
-    : '<tr><td colspan="8" style="padding:2rem;text-align:center;color:#94a3b8">Sin leads para este filtro</td></tr>';
+      </tr>`).join('') + (filtered.length > campMostrar
+      ? `<tr><td colspan="8" style="padding:.8rem;text-align:center"><button id="camp-ver-mas" style="padding:.4rem 1rem;border:1px solid #cbd5e1;border-radius:.4rem;background:#fff;font-weight:700;cursor:pointer">Mostrar ${Math.min(CAMP_PAGINA, filtered.length - campMostrar)} más · se ven ${campMostrar} de ${filtered.length}</button></td></tr>` : '')
+    : `<tr><td colspan="8" style="padding:2rem;text-align:center;color:#94a3b8">${!allCampanaLeads.length && leadsInFlight ? 'Cargando contactos…' : 'Sin leads para este filtro'}</td></tr>`;
+  document.getElementById('camp-ver-mas')?.addEventListener('click', () => { campMostrar += CAMP_PAGINA; campRender(); });
 }
 
 function escHtml(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
