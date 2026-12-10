@@ -703,10 +703,11 @@ tr:hover td { background: #f8fafc; }
           <h3 style="margin-bottom:.35rem">🔮 Mensajes de WhatsApp programados</h3>
           <div style="font-size:.8rem;color:#64748b;margin-bottom:.75rem">
             Cuántos mensajes quedan en cola, cuántos salen por día y hasta qué día alcanzan. Cuenta solo campañas activas con plantilla, de lunes a viernes, salteando feriados.
-            Las barras son los mensajes de cada semana; la línea punteada, lo que queda en cola.
+            Cada barra es un día hábil, con el total arriba y los colores según el origen de la campaña; pasá el mouse para ver qué campañas salen ese día.
           </div>
           <div id="forecast-summary" style="display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem"></div>
-          <div class="chart-canvas-wrap"><canvas id="chart-forecast"></canvas></div>
+          <div style="overflow-x:auto"><div class="chart-canvas-wrap" style="height:340px"><canvas id="chart-forecast"></canvas></div></div>
+          <div id="forecast-dias"></div>
         </div>
 
       </div>
@@ -2627,6 +2628,7 @@ function renderForecast(rows) {
   const enEspera = pausadas.reduce((a, r) => a + r.pend, 0);
   const listaPausadas = pausadas.length ? `<div style="width:100%;font-size:.76rem;color:#92400e;margin-top:.2rem">⏸ En espera (pausadas o sin plantilla, no salen): ${pausadas.map(r => `${escHtml(r.c)} <b>${num(r.pend)}</b>`).join(' · ')}</div>` : '';
   if (!act.length) {
+    document.getElementById('forecast-dias').innerHTML = '';
     sum.innerHTML = `<div style="display:flex;gap:.6rem;flex-wrap:wrap;width:100%">${card('Mensajes en cola', '0', 'no hay campañas activas con pendientes', '#94a3b8')}${enEspera ? card('En espera', num(enEspera), 'pausados o sin plantilla', '#f59e0b') : ''}</div>${listaPausadas}`;
     return;
   }
@@ -2650,37 +2652,56 @@ function renderForecast(rows) {
   const enCola = act.reduce((a, r) => a + r.pend, 0);
   const hoyPorDia = porCamp.reduce((a, arr) => a + (arr[0] || 0), 0);
   const fin = days[days.length - 1];
-  // Agrupado por semana (lunes)
-  const semanas = [];
-  days.forEach((x, i) => {
-    const lun = new Date(x); lun.setDate(x.getDate() - ((x.getDay() + 6) % 7));
-    const k = fcKey(lun);
-    let w = semanas[semanas.length - 1];
-    if (!w || w.k !== k) { w = { k, lun, idx: [] }; semanas.push(w); }
-    w.idx.push(i);
-  });
-  const labels = semanas.map(w => 'sem. ' + w.lun.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }));
-  const datasets = act.map((r, ci) => ({ type: 'bar', label: r.c, stack: 's', backgroundColor: FC_COLORS[ci % FC_COLORS.length], borderRadius: 3, yAxisID: 'y', order: 1,
-    data: semanas.map(w => w.idx.reduce((a, i) => a + porCamp[ci][i], 0)) }));
+  // Gráfico día por día. Los colores son por origen (Rotación, Comunicación, Clientes…): con una barra por campaña no se lee.
+  const ORIG_COL = ['#0ea5e9', '#7c3aed', '#16a34a', '#f59e0b', '#db2777', '#0d9488', '#64748b', '#dc2626'];
+  const origenes = [...new Set(act.map(r => campOrigen(r.c)))].sort((a, b) => a.localeCompare(b, 'es'));
+  const colOrig = o => ORIG_COL[origenes.indexOf(o) % ORIG_COL.length];
+  const totDia = days.map((_, i) => porCamp.reduce((a, arr) => a + arr[i], 0));
   let quedan = enCola;
-  const restante = semanas.map((w, si) => { quedan -= datasets.reduce((a, ds) => a + ds.data[si], 0); return quedan; });
-  datasets.push({ type: 'line', label: 'Quedan en cola al terminar la semana', data: restante, borderColor: '#334155', backgroundColor: 'transparent',
-    borderWidth: 2, borderDash: [5, 3], pointRadius: 3, tension: .2, yAxisID: 'y1', order: 0 });
+  const restante = totDia.map(n => (quedan -= n));
+  const labels = days.map(x => x.toLocaleDateString('es-AR', { weekday: 'short' }).replace('.', '') + ' ' + x.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }));
+  const datasets = origenes.map(o => ({ type: 'bar', label: o, stack: 's', backgroundColor: colOrig(o), borderRadius: 2, maxBarThickness: 46,
+    data: days.map((_, i) => act.reduce((a, r, ci) => a + (campOrigen(r.c) === o ? porCamp[ci][i] : 0), 0)) }));
+  const totales = { id: 'totales', afterDatasetsDraw(ch) {
+    const ctx = ch.ctx, meta = ch.getDatasetMeta(ch.data.datasets.length - 1), y = ch.scales.y;
+    ctx.save(); ctx.font = '700 11px system-ui, sans-serif'; ctx.fillStyle = '#0d3b66'; ctx.textAlign = 'center';
+    totDia.forEach((n, i) => { const bar = meta.data[i]; if (!bar || !n) return; ctx.fillText(n, bar.x, y.getPixelForValue(n) - 5); });
+    ctx.restore();
+  } };
   chartForecast = new Chart(document.getElementById('chart-forecast'), {
     data: { labels, datasets },
+    plugins: [totales],
     options: {
-      responsive: true, maintainAspectRatio: false,
+      responsive: true, maintainAspectRatio: false, layout: { padding: { top: 18 } },
       plugins: {
-        legend: { position: 'top', labels: { font: { size: 11 }, boxWidth: 14 } },
-        tooltip: { callbacks: { title: it => { const w = semanas[it[0].dataIndex]; return `Semana del ${fmt(w.lun)} (${w.idx.length} días hábiles)`; } } }
+        legend: { position: 'top', labels: { font: { size: 12 }, boxWidth: 14 } },
+        tooltip: { callbacks: {
+          title: it => `${fmtL(days[it[0].dataIndex])} · ${num(totDia[it[0].dataIndex])} mensajes`,
+          label: () => null,
+          afterBody: it => {
+            const i = it[0].dataIndex;
+            return act.map((r, ci) => [r.c, porCamp[ci][i]]).filter(x => x[1]).sort((a, b) => b[1] - a[1]).map(([c, n]) => `${n} · ${c}`)
+              .concat(['', `Quedan en cola después: ${num(restante[i])}`]);
+          } } }
       },
       scales: {
-        x:  { stacked: true, grid: { display: false }, ticks: { font: { size: 11 } } },
-        y:  { stacked: true, beginAtZero: true, title: { display: true, text: 'Mensajes por semana' }, ticks: { font: { size: 11 }, precision: 0 } },
-        y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Quedan en cola' }, ticks: { font: { size: 10 }, precision: 0 } }
+        x: { stacked: true, grid: { display: false }, ticks: { font: { size: 11 }, autoSkip: true, maxRotation: 0 } },
+        y: { stacked: true, beginAtZero: true, title: { display: true, text: 'Mensajes por día' }, ticks: { font: { size: 11 }, precision: 0 } }
       }
     }
   });
+  // Día por día en texto
+  const diaADia = days.map((x, i) => `<tr><td style="padding:.3rem .55rem;border-bottom:1px solid #f1f5f9;white-space:nowrap;font-weight:700">${escHtml(fmt(x))}</td>
+    <td style="padding:.3rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700">${num(totDia[i])}</td>
+    <td style="padding:.3rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right;color:#64748b">${num(restante[i])}</td>
+    <td style="padding:.3rem .55rem;border-bottom:1px solid #f1f5f9;color:#475569">${act.map((r, ci) => [r.c, porCamp[ci][i]]).filter(z => z[1]).sort((a, b) => b[1] - a[1]).map(([c, n]) => `<span style="white-space:nowrap"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${colOrig(campOrigen(c))};margin-right:.25rem"></span>${escHtml(c)} <b>${n}</b></span>`).join(' · ')}</td></tr>`).join('');
+  document.getElementById('forecast-dias').innerHTML = `<details style="margin-top:.8rem"><summary style="cursor:pointer;font-weight:700;color:#0d3b66;font-size:.85rem">📅 Ver la planificación día por día (${days.length} días hábiles)</summary>
+    <div style="overflow-x:auto;margin-top:.5rem"><table style="width:100%;border-collapse:collapse;font-size:.8rem">
+    <thead><tr>${['Día', 'Mensajes', 'Quedan', 'Campañas'].map((h, k) => `<th style="padding:.35rem .55rem;text-align:${k === 1 || k === 2 ? 'right' : 'left'};color:#64748b;font-size:.7rem;text-transform:uppercase;border-bottom:2px solid #e2e8f0">${h}</th>`).join('')}</tr></thead>
+    <tbody>${diaADia}</tbody></table></div></details>`;
+  // Ancho: el gráfico crece con la cantidad de días y se desplaza de costado si no entra.
+  const wrapC = document.getElementById('chart-forecast').parentElement;
+  wrapC.style.minWidth = Math.max(0, days.length * 46) + 'px';
   const filas = act.map((r, ci) => {
     const n = Math.ceil(r.pend / r.cfg.cantidadPorDia), f = days[Math.min(n, days.length) - 1], urgente = n <= 5;
     return { r, ci, n, f, urgente };
@@ -2692,16 +2713,18 @@ function renderForecast(rows) {
       ${card('Días hábiles', num(days.length), 'hasta vaciar la cola', '#f59e0b')}
       ${enEspera ? card('En espera', num(enEspera), 'pausados o sin plantilla (no salen)', '#94a3b8') : ''}
     </div>
-    <table style="width:100%;border-collapse:collapse;font-size:.8rem;margin-top:.5rem">
+    ${listaPausadas}`;
+  const urg = filas.filter(f => f.urgente).length;
+  document.getElementById('forecast-dias').insertAdjacentHTML('beforeend', `<details style="margin-top:.5rem"${urg ? ' open' : ''}><summary style="cursor:pointer;font-weight:700;color:#0d3b66;font-size:.85rem">📋 Ver por campaña: cuándo se termina cada una${urg ? ` <span style="color:#b91c1c">(${urg} se termina${urg === 1 ? '' : 'n'} en 5 días hábiles o menos)</span>` : ''}</summary>
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.8rem;margin-top:.5rem">
       <thead><tr>${['Campaña', 'En cola', 'Por día', 'Se termina', 'Días hábiles'].map((h, i) => `<th style="padding:.35rem .55rem;text-align:${i ? 'right' : 'left'};color:#64748b;font-size:.7rem;text-transform:uppercase;border-bottom:2px solid #e2e8f0">${h}</th>`).join('')}</tr></thead>
       <tbody>${filas.map(({ r, ci, n, f, urgente }) => `<tr style="${urgente ? 'background:#fef2f2' : ''}">
-        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${FC_COLORS[ci % FC_COLORS.length]};margin-right:.4rem"></span>${escHtml(r.c)}</td>
+        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${colOrig(campOrigen(r.c))};margin-right:.4rem"></span>${escHtml(r.c)}</td>
         <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700">${num(r.pend)}</td>
         <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right">${num(r.cfg.cantidadPorDia)} <span style="color:#94a3b8">desde las ${escHtml(r.cfg.horaEnvio || '—')}</span></td>
         <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700;color:${urgente ? '#b91c1c' : '#1e293b'}">${fmt(f)}${urgente ? ' ⚠ preparar la próxima' : ''}</td>
-        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right">${n}</td></tr>`).join('')}</tbody></table>
-    ${listaPausadas}
-    <div style="width:100%;font-size:.74rem;color:#64748b;margin-top:.3rem">No incluye los contactos que agregue la rotación de los próximos lunes.${salteados.length ? ' Feriados salteados: ' + salteados.map(x => `${fmt(x)} (${ARG_FERIADOS[fcKey(x)]})`).join(' · ') + '.' : ''}</div>`;
+        <td style="padding:.35rem .55rem;border-bottom:1px solid #f1f5f9;text-align:right">${n}</td></tr>`).join('')}</tbody></table></div></details>
+    <div style="width:100%;font-size:.74rem;color:#64748b;margin-top:.5rem">No incluye los contactos que agregue la rotación de los próximos lunes.${salteados.length ? ' Feriados salteados: ' + salteados.map(x => `${fmt(x)} (${ARG_FERIADOS[fcKey(x)]})`).join(' · ') + '.' : ''}</div>`);
 }
 
 // ── Parsear archivo HTML ───────────────────────────────────────
