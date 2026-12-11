@@ -7,7 +7,7 @@ import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 import { nombreCanal } from './nombre-canal.js';
 
-export const VERSION_PANEL = '3.12.1';
+export const VERSION_PANEL = '3.13.0';
 export const FECHA_PANEL = '06/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -93,7 +93,8 @@ async function iniciarFirebase() {
   let db;
   try { db = fs.initializeFirestore(a, { localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) }); }
   catch { db = fs.getFirestore(a); }
-  fb = { auth: auth.getAuth(a), A: auth, fs, db };
+  fb = { auth: auth.getAuth(a), A: auth, fs, db, config: firebaseConfig, App: app };
+  fb.auth.languageCode = 'es';                                   // los mails de Firebase (clave, link, confirmar email) en castellano
   if (auth.isSignInWithEmailLink(fb.auth, location.href)) {
     const email = localStorage.getItem('panelVendingEmail') || prompt('Confirmá tu email para ingresar');
     try { await auth.signInWithEmailLink(fb.auth, email, location.href); history.replaceState(null, '', location.pathname); }
@@ -127,11 +128,32 @@ $('#form-pass').addEventListener('submit', async e => {
   try { await fb.A.signInWithEmailAndPassword(fb.auth, $('#pass-email').value.trim(), $('#pass-clave').value); }
   catch (er) { mensajeLogin(errorTxt(er)); }
 });
+// Crear la clave (o cambiarla si se olvidó): la persona recibe un mail de Firebase y elige la clave ella misma; nadie más la ve.
+// Si todavía no tiene cuenta, se la crea con una clave al azar desde una instancia aparte (no toca la sesión de esta pestaña)
+// y enseguida se manda el mail para que ponga la suya. Con la clave entra solo si el acceso lo permite (permitir_link en las reglas).
+$('#btn-crear-clave').addEventListener('click', async () => {
+  const email = $('#pass-email').value.trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { mensajeLogin('Escribí tu email arriba y tocá de nuevo «Crear mi clave».'); $('#pass-email').focus(); return; }
+  const boton = $('#btn-crear-clave'); boton.disabled = true;
+  try {
+    const app2 = fb.App.getApps().find(x => x.name === 'alta-clave') || fb.App.initializeApp(fb.config, 'alta-clave');
+    const auth2 = fb.A.getAuth(app2);
+    try {
+      const azar = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('') + 'Aa1!';
+      await fb.A.createUserWithEmailAndPassword(auth2, email, azar);
+    } catch (er) { if (er.code !== 'auth/email-already-in-use') throw er; }
+    finally { try { await fb.A.signOut(auth2); } catch {} }
+    await fb.A.sendPasswordResetEmail(fb.auth, email, { url: location.origin + location.pathname });
+    mensajeLogin('Te mandamos un mail a ' + email + ' para elegir tu clave. Si no llega en unos minutos, revisá en spam.');
+  } catch (er) { mensajeLogin(errorTxt(er)); }
+  finally { boton.disabled = false; }
+});
 $('#btn-salir').addEventListener('click', () => fb && fb.A.signOut(fb.auth));
 function errorTxt(e) {
-  return ({ 'auth/invalid-credential': 'Email o contraseña incorrectos.', 'auth/invalid-email': 'El email no es válido.',
+  return ({ 'auth/invalid-credential': 'Email o clave incorrectos. Si no tenés clave o no te acordás, tocá «Crear mi clave».', 'auth/invalid-email': 'El email no es válido.',
     'auth/too-many-requests': 'Demasiados intentos. Probá en unos minutos.', 'auth/operation-not-allowed': 'Ese método de ingreso todavía no está habilitado.',
-    'auth/popup-closed-by-user': 'Se cerró la ventana de Google antes de terminar.' })[e.code] || 'No se pudo ingresar (' + (e.code || e.message) + ').';
+    'auth/popup-closed-by-user': 'Se cerró la ventana de Google antes de terminar.', 'auth/missing-password': 'Escribí tu clave.',
+    'auth/user-disabled': 'Esa cuenta está deshabilitada. Consultá con Polair.', 'auth/network-request-failed': 'Sin conexión a internet. Probá de nuevo.' })[e.code] || 'No se pudo ingresar (' + (e.code || e.message) + ').';
 }
 
 async function entrar(u) {
@@ -142,14 +164,28 @@ async function entrar(u) {
     const us = await getDoc(doc(fb.db, 'usuarios', u.uid));
     if (us.exists() && us.data().rol === 'admin') { S.rol = 'admin'; S.verDinero = true; return arrancarDatos(); }
   } catch {}
+  // Con clave o link, el email tiene que estar confirmado (lo exigen las reglas). Si recién lo confirmó, se refresca el permiso.
+  const prov = await u.getIdTokenResult().then(t => t.signInProvider).catch(() => null);
+  if (prov !== 'google.com' && !u.emailVerified) {
+    try { await u.reload(); if (u.emailVerified) await u.getIdToken(true); } catch {}
+    if (!u.emailVerified) {
+      const clave = 'panelVerif_' + S.email;
+      if (!sessionStorage.getItem(clave)) {
+        try { await fb.A.sendEmailVerification(u, { url: location.origin + location.pathname }); sessionStorage.setItem(clave, '1'); } catch {}
+      }
+      return sinAcceso('Falta confirmar tu email: te mandamos un mail a ' + S.email + '. Abrí el link que trae y después recargá esta página.');
+    }
+  }
   try {
     const ac = await getDoc(doc(fb.db, 'vending_accesos', S.email));
+    if (ac.exists() && (ac.data().maquinas || []).length && prov !== 'google.com' && !ac.data().permitir_link)
+      return sinAcceso('Tu acceso todavía no permite entrar con email y clave. Pedíselo a Polair, o ingresá con Google.');
     if (ac.exists() && (ac.data().maquinas || []).length) {
       S.acceso = ac.data(); S.rol = ac.data().rol || 'dueno'; S.verDinero = ac.data().ver_dinero !== false;
       return arrancarDatos();
     }
   } catch (e) {
-    if (e.code === 'permission-denied') return sinAcceso('Para ver el panel ingresá con Google usando el email que le diste a Polair.');
+    if (e.code === 'permission-denied') return sinAcceso('Para ver el panel ingresá con el email que le diste a Polair (con Google o con tu clave).');
   }
   sinAcceso('Tu cuenta (' + S.email + ') todavía no tiene máquinas asignadas.');
 }
@@ -1910,7 +1946,7 @@ function vAccesos() {
   return tarjeta('Accesos: quién puede entrar', `<p class="ayuda">Cargá el email de la persona y elegí qué máquinas ve y si entra a la vista completa o a la simple. Entra con Google usando ese email (o con un link al email si lo habilitás). Cada cambio queda registrado con tu usuario. Si el acceso no tiene vista cargada, se toma como completa.</p>
     <button class="btn primario" data-editar-acceso="">+ Dar acceso</button>
     <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Email</th><th>Nombre</th><th>Máquinas</th><th>Rol</th><th>Vista</th><th>Importes</th><th>Ingreso</th><th></th></tr></thead><tbody>
-    ${S.accesos.map(a => `<tr><td>${esc(a.email)}</td><td>${esc(a.nombre || '')}</td><td>${(a.maquinas || []).map(id => esc(nombreMaq(id))).join(', ')}</td><td>${esc(ROLES[a.rol] || a.rol)}</td><td>${V.etiquetaVista(a)}</td><td>${a.ver_dinero === false ? 'Ocultos' : 'Visibles'}</td><td>${a.permitir_link ? 'Google o link al email' : 'Solo Google'}</td><td><button class="btn" data-editar-acceso="${esc(a.email)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="8" class="vacio">Todavía no diste accesos</td></tr>'}
+    ${S.accesos.map(a => `<tr><td>${esc(a.email)}</td><td>${esc(a.nombre || '')}</td><td>${(a.maquinas || []).map(id => esc(nombreMaq(id))).join(', ')}</td><td>${esc(ROLES[a.rol] || a.rol)}</td><td>${V.etiquetaVista(a)}</td><td>${a.ver_dinero === false ? 'Ocultos' : 'Visibles'}</td><td>${a.permitir_link ? 'Google o email y clave' : 'Solo Google'}</td><td><button class="btn" data-editar-acceso="${esc(a.email)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="8" class="vacio">Todavía no diste accesos</td></tr>'}
     </tbody></table></div>
     <p class="ayuda">Roles: <b>Dueño</b>, <b>Empleado</b> y <b>Técnico</b> pueden registrar cierres de monedero y billetero. <b>Solo lectura</b> mira y no carga nada. La vista <b>Completa</b> es el panel entero. La <b>Simple</b> muestra estado, hielo, ventas y avisos, y no deja cambiar la configuración ni los accesos.</p>`, { ancha: true });
 }
@@ -2016,7 +2052,8 @@ function formAcceso(email) {
       </fieldset>
       <p class="ayuda" style="grid-column:1/-1">La simple no muestra la parte técnica ni deja cambiar la configuración o los accesos. Si no elegís, queda completa.</p>
       <label class="check"><input type="checkbox" name="ver_dinero" ${a.ver_dinero !== false ? 'checked' : ''}> Puede ver importes</label>
-      <label class="check"><input type="checkbox" name="permitir_link" ${a.permitir_link ? 'checked' : ''}> Permitir ingreso con link al email (para emails que no son de Google)</label>
+      <label class="check"><input type="checkbox" name="permitir_link" ${(email ? a.permitir_link : true) ? 'checked' : ''}> Puede entrar con email y clave (o link al email), además de Google</label>
+      <p class="ayuda" style="grid-column:1/-1">La clave la crea la persona: en la pantalla de ingreso escribe su email y toca «Crear mi clave». Le llega un mail para elegirla.</p>
       <div class="acc"><button class="btn primario">Guardar</button>${email ? ' <button type="button" class="btn peligro" data-quitar-acceso="' + esc(email) + '">Quitar acceso</button>' : ''}</div><p class="form-msg"></p></form>`);
 }
 const aLocal = ms => { const p = C.partesAR(ms), z = n => String(n).padStart(2, '0'); return p.y + '-' + z(p.m) + '-' + z(p.d) + 'T' + z(p.h) + ':' + z(p.mi); };

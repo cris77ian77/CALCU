@@ -2,7 +2,7 @@
 // - Hace que el panel se pueda instalar en el celular como app.
 // - Muestra las notificaciones que manda el servicio polair-avisos (Web Push, claves VAPID propias).
 // No guarda el panel en caché: los datos son en vivo y cada versión nueva llega al recargar.
-const VERSION = 'sw-3.12.1';
+const VERSION = 'sw-3.13.0';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', ev => ev.waitUntil(self.clients.claim()));

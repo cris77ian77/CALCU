@@ -289,7 +289,9 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 #login .btn { padding: 9px; }
 #btn-google { width: 100%; background: var(--marca); color: #fff; border: 0; border-radius: 8px; padding: 11px; font-weight: 600; cursor: pointer; margin-top: 14px; }
 #login details { margin-top: 14px; font-size: .84rem; } #login summary { cursor: pointer; color: var(--tinta2); }
-#login-msg { color: var(--marca2); font-size: .84rem; min-height: 1.2em; margin: 10px 0 0; }
+#login .login-o { margin: 16px 0 0; text-align: center; font-size: .84rem; color: var(--tinta2); }
+#login .login-crear { margin: 8px 0 0; font-size: .84rem; }
+#login-msg {color: var(--marca2); font-size: .84rem; min-height: 1.2em; margin: 10px 0 0; }
 #aviso { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--tinta); color: var(--sup); padding: 9px 16px; border-radius: 20px; font-size: .84rem; z-index: 60; }
 .nombre-maq { font-weight: 700; font-size: .9rem; }
 .chip.pg-pagado { background: var(--bueno-bg); color: var(--bueno); }
@@ -329,11 +331,11 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
   <h2>Ingresar al panel</h2>
   <p class="muted">Usá el email que le diste a Polair.</p>
   <button id="btn-google">Ingresar con Google</button>
-  <details><summary>Mi email no es de Google: recibir un link de ingreso</summary>
+  <p class="login-o">o con tu email y clave</p>
+  <form id="form-pass" class="form-login"><input id="pass-email" type="email" placeholder="Email" required autocomplete="username"><input id="pass-clave" type="password" placeholder="Clave" required autocomplete="current-password"><button class="btn">Ingresar</button></form>
+  <p class="login-crear"><button type="button" class="btn-link" id="btn-crear-clave">Crear mi clave o me olvidé la clave</button></p>
+  <details><summary>Recibir un link de ingreso por mail, sin clave</summary>
     <form id="form-link" class="form-login"><input id="link-email" type="email" placeholder="tu@email.com" required autocomplete="email"><button class="btn">Mandarme el link</button></form>
-  </details>
-  <details><summary>Equipo Polair: email y contraseña</summary>
-    <form id="form-pass" class="form-login"><input id="pass-email" type="email" placeholder="Email" required autocomplete="username"><input id="pass-clave" type="password" placeholder="Contraseña" required autocomplete="current-password"><button class="btn">Ingresar</button></form>
   </details>
   <p id="login-msg" role="status"></p>
 </section>
@@ -379,6 +381,6 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <footer class="pie-app"><span>Vending Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
-<script type="module" src="./app.js?v=3.12.1"></script>
+<script type="module" src="./app.js?v=3.13.0"></script>
 </body>
 </html>
