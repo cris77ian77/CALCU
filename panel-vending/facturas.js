@@ -9,7 +9,7 @@ export const esNC = f => Number(f.tipo) === 13;
 /** Lo que suma al total: facturas vigentes (ni anuladas ni notas de crédito). */
 export const vigente = f => f.estado === 'emitida' && !esNC(f);
 export const tipoTxt = f => esNC(f) ? 'Nota de crédito C' : 'Factura C';
-export const clienteTxt = f => f.receptor?.cuit ? (f.receptor.nombre || 'CUIT') + ' · ' + f.receptor.cuit : 'Consumidor final';
+export const clienteTxt = f => f.receptor?.doc_label ? (f.receptor.nombre || 'Consumidor final') + ' · ' + f.receptor.doc_label + ' ' + f.receptor.doc_nro : 'Consumidor final';
 
 /** Link a la página pública de la factura (la misma que abre el cliente desde la máquina). */
 export function linkFactura(origen, f, prueba) {
@@ -46,7 +46,7 @@ export function resumenFacturas(facturas, ventas, { desde, hasta, maquina = '', 
     .sort((a, b) => num(b.fecha_ms) - num(a.fecha_ms))
     .map(v => ({ venta: v, motivo: motivoSinFactura(v, ahora) }));
   return {
-    lista, emitidas: emitidas.length, errores, sinFactura, aCuit: emitidas.filter(f => f.receptor?.cuit).length, notasCredito: lista.filter(f => esNC(f) && f.estado === 'emitida').length,
+    lista, emitidas: emitidas.length, errores, sinFactura, aCuit: emitidas.filter(f => f.receptor?.doc_label).length, notasCredito: lista.filter(f => esNC(f) && f.estado === 'emitida').length,
     total: Math.round(emitidas.reduce((s, f) => s + (num(f.total) || 0), 0) * 100) / 100,
     enviadas: emitidas.filter(f => (f.envios || 0) > 0).length,
     mails: emitidas.reduce((s, f) => s + (f.envios || 0), 0),
@@ -72,7 +72,7 @@ export function facturasDemo(ventas, ahora) {
     o.estado = 'anulada'; o.reemplazo = o.id + '-R'; o.anulada_por = o.id + '-NC';
     lista.push({ ...o, id: o.id + '-NC', estado: 'emitida', tipo: 13, nro: 1, numero: '00002-00000001', asociado: { numero: o.numero, fecha: o.fecha }, envios: 0, reemplazo: undefined, anulada_por: undefined });
     lista.push({ ...o, id: o.id + '-R', estado: 'emitida', tipo: 11, nro: n + 1, numero: '00002-' + String(n + 1).padStart(8, '0'), envios: 1, reemplazo: undefined, anulada_por: undefined,
-      receptor: { condicion_iva: 'IVA Responsable Inscripto', cuit: '30712345671', nombre: 'Hielería de muestra SA' } });
+      receptor: { condicion_iva: 'IVA Responsable Inscripto', cuit: '30712345671', doc_label: 'CUIT', doc_nro: '30712345671', nombre: 'Hielería de muestra SA' } });
   }
   return lista;
 }

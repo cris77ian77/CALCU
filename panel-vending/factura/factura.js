@@ -21,7 +21,7 @@ const estado = html => { $('#estado').hidden = false; $('#estado').innerHTML = h
 const esperando = t => estado(`<div class="espera"><div class="rueda"></div><div>${t}</div></div>`);
 if (PRUEBA) $('#banda-prueba').hidden = false;
 
-const cuitTxt = c => { const s = String(c); return s.slice(0, 2) + '-' + s.slice(2, 10) + '-' + s.slice(10); };
+const cuitTxt = c => { const s = String(c); return s.length === 11 ? s.slice(0, 2) + '-' + s.slice(2, 10) + '-' + s.slice(10) : s; };
 function cuitValido(c) {
   const s = String(c || '').replace(/\D/g, '');
   if (!/^(20|23|24|25|26|27|30|33|34)\d{9}$/.test(s)) return false;
@@ -31,13 +31,13 @@ function cuitValido(c) {
 }
 function clienteHtml(f) {
   const r = f.receptor || {};
-  if (!r.cuit) return '<div class="fila"><span>Cliente</span><span>Consumidor Final</span></div>';
-  return `<div class="fila"><span>Cliente</span><span style="text-align:right"><b>${esc(r.nombre)}</b><br>CUIT ${esc(cuitTxt(r.cuit))} · ${esc(r.condicion_iva)}${r.domicilio ? '<br>' + esc(r.domicilio) : ''}</span></div>`;
+  if (!r.doc_label) return '<div class="fila"><span>Cliente</span><span>Consumidor Final</span></div>';
+  return `<div class="fila"><span>Cliente</span><span style="text-align:right"><b>${esc(r.nombre || 'Consumidor Final')}</b><br>${esc(r.doc_label)} ${esc(cuitTxt(r.doc_nro))} · ${esc(r.condicion_iva)}${r.domicilio ? '<br>' + esc(r.domicilio) : ''}</span></div>`;
 }
-// La original (consumidor final) se puede rehacer a un CUIT una vez, dentro de los 7 días de la compra.
+// La primera factura (al documento que informó Mercado Pago o a consumidor final) se puede rehacer a otro CUIT una vez, dentro de los 7 días.
 let original = null;
 function puedeCuit(f) {
-  return f === original && f.estado === 'emitida' && (f.tipo ?? 11) === 11 && !(f.receptor && f.receptor.cuit) && !f.reemplazo
+  return f === original && f.estado === 'emitida' && (f.tipo ?? 11) === 11 && !f.reemplazo
     && Date.now() - (f.venta_ms || f.emitida_ms || 0) <= DIAS_CUIT * DIA && (f.cuit_intentos || 0) < 3;
 }
 
@@ -58,6 +58,7 @@ function mostrar(f) {
       <div><b>Comprobante autorizado por ARCA</b><br>CAE: ${esc(f.cae)}<br>Vencimiento del CAE: ${esc(fecha(f.cae_vto))}${f.lugar ? '<br>' + esc(f.lugar) : ''}</div></div>`;
   $('#factura').hidden = false; $('#acciones').hidden = false;
   $('#cuit').hidden = !puedeCuit(f);
+  $('#btn-abrir-cuit').textContent = f.receptor && f.receptor.doc_label ? '¿La necesitás a otro CUIT?' : '¿Necesitás la factura a tu CUIT?';
   document.title = (f.titulo || 'Factura') + ' C ' + f.numero;
 }
 
@@ -157,7 +158,7 @@ $('#form-mail').addEventListener('submit', async e => {
 if (DEMO) {
   $('#banda-prueba').hidden = false; $('#banda-prueba').textContent = 'Factura de muestra: datos inventados.';
   // ?demo=1&cuit=1: cómo queda la factura ya hecha a un CUIT
-  if (q.get('cuit') === '1') { DEMO.receptor = { cuit: '30712345671', nombre: 'HIELERÍA DE MUESTRA SA', condicion_iva: 'IVA Responsable Inscripto', domicilio: 'San Martín 100, Rosario, Santa Fe' }; DEMO.numero = '00002-00000017'; }
-  else { DEMO.venta_ms = Date.now() - 60000; original = DEMO; }
+  if (q.get('cuit') === '1') { DEMO.receptor = { cuit: '30712345671', doc_label: 'CUIT', doc_nro: '30712345671', nombre: 'HIELERÍA DE MUESTRA SA', condicion_iva: 'IVA Responsable Inscripto', domicilio: 'San Martín 100, Rosario, Santa Fe' }; DEMO.numero = '00002-00000017'; }
+  DEMO.venta_ms = Date.now() - 60000; original = DEMO;
   mostrar(DEMO);
 } else buscar();
