@@ -284,12 +284,12 @@ test('si el neto mensual no es positivo no hay meses y la tarjeta se muestra igu
   assert.equal(C.textoMeses(cero.meses), null);
 });
 
-test('el panel 3.13.0 arma la tarjeta, el formulario y la versión', () => {
+test('el panel 3.14.0 arma la tarjeta, el formulario y la versión', () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
   const calc = readFileSync(new URL('../calculos.js', import.meta.url), 'utf8');
-  assert.match(app, /VERSION_PANEL = '3\.13\.0'/);
+  assert.match(app, /VERSION_PANEL = '3\.14\.0'/);
   assert.match(app, /Precio contado sin IVA \(USD, para el retorno; se le suma IVA 10,5%\)/);
   assert.match(app, /placeholder="23500"/);
   assert.match(app, /Al ritmo promedio desde la instalación/);
@@ -317,6 +317,6 @@ test('el panel 3.13.0 arma la tarjeta, el formulario y la versión', () => {
   assert.match(calc, /RETORNO_MAX_MESES/);
   assert.match(calc, /costosHielo\(maq, lista, o\.eventos \|\| \[\], desde, ahora, ahora, o\.extra \|\| \{\}\)/);
   assert.match(calc, /desde = desdeOperacion\(desde, corte\)/);
-  assert.match(html, /app\.js\?v=3\.13\.0/);
-  assert.match(sw, /const VERSION = 'sw-3\.13\.0'/);
+  assert.match(html, /app\.js\?v=3\.14\.0/);
+  assert.match(sw, /const VERSION = 'sw-3\.14\.0'/);
 });

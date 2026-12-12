@@ -6,8 +6,9 @@ import * as V from './vista.js';
 import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 import { nombreCanal } from './nombre-canal.js';
+import * as Fa from './facturas.js';
 
-export const VERSION_PANEL = '3.13.0';
+export const VERSION_PANEL = '3.14.0';
 export const FECHA_PANEL = '06/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -34,6 +35,7 @@ const S = {
   ultimaAct: null, sinConexion: false, desuscribir: [], detalles: new Map(),
   notif: new Map(), notifUsuario: '',   // preferencias de avisos por email (vending_notif); el admin elige de quién
   notifBorr: new Map(),                 // cambios sin guardar de la solapa Notificaciones (el panel se redibuja con cada dato nuevo)
+  facturas: new Map(), facturasPrueba: false,   // solapa Facturas: Factura C de las ventas por QR (vista completa); prueba = homologación (solo admin)
 };
 let fb = null;  // módulos de Firebase (solo fuera de la demo)
 const pesos = n => S.verDinero ? pesosFmt.format(Math.round(n || 0)) : '—';
@@ -68,6 +70,7 @@ async function iniciarDemo() {
   (d.eventos || []).forEach(v => S.eventos.set(v.id, v));
   (d.estados || []).forEach(v => S.estados.set(v.id, v));
   (d.comandos || []).forEach(v => S.comandos.set(v.id, v));
+  Fa.facturasDemo(d.ventas, ahora()).forEach(f => S.facturas.set(f.id, f));
   S.ultimaAct = ahora();
   $('#demo-banda').hidden = false;
   if (DEMO_SIMPLE) {
@@ -192,7 +195,7 @@ async function entrar(u) {
 function sinAcceso(t) { $('#sin-acceso').hidden = false; $('#sin-acceso-txt').textContent = t; $('#panel').hidden = true; }
 
 // ======================= datos en vivo =======================
-function pararSuscripciones() { S.desuscribir.forEach(f => { try { f(); } catch {} }); S.desuscribir = []; subsPeriodo.forEach(f => f()); subsPeriodo = []; }
+function pararSuscripciones() { S.desuscribir.forEach(f => { try { f(); } catch {} }); S.desuscribir = []; subsPeriodo.forEach(f => f()); subsPeriodo = []; subsFacturas.forEach(f => f()); subsFacturas = []; S.facturas.clear(); }
 function misMaquinas() { return S.rol === 'admin' || S.rol === 'demo' ? null : (S.acceso?.maquinas || []); }
 
 function arrancarDatos() {
@@ -203,7 +206,23 @@ function arrancarDatos() {
   suscribirMaquinas();
   if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); }
   suscribirPeriodo();
+  suscribirFacturas();
   mostrarPanel();
+}
+// Facturas de las ventas por QR: el admin ve todas; un acceso con vista completa, las de sus máquinas (así lo piden las reglas).
+let subsFacturas = [];
+function suscribirFacturas() {
+  subsFacturas.forEach(f => f()); subsFacturas = []; S.facturas.clear();
+  if (DEMO || esSimple() || !S.verDinero) return;
+  const { collection, query, where, onSnapshot } = fb.fs;
+  const col = collection(fb.db, S.facturasPrueba ? 'vending_facturas_prueba' : 'vending_facturas');
+  const ids = misMaquinas();
+  for (const q of ids ? ids.map(id => query(col, where('maquina_id', '==', id))) : [col]) {
+    subsFacturas.push(onSnapshot(q, snap => {
+      snap.docChanges().forEach(ch => { if (ch.type === 'removed') S.facturas.delete(ch.doc.id); else S.facturas.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
+      pedirRender();
+    }, e => console.warn('facturas', e.code)));
+  }
 }
 function marcarSnapshot(snap) {
   const cache = snap.metadata.fromCache;
@@ -521,7 +540,7 @@ function aplicarTabs() {
   const ocultar = {
     estado: simple || !conHielo, eventos: simple || !conHielo, stock: simple || !conHielo,
     costos: simple || !conHielo || !S.verDinero, cierres: simple, maquinas: simple, notificaciones: simple,
-    accesos: simple || S.rol !== 'admin', avisos: !simple,
+    accesos: simple || S.rol !== 'admin', avisos: !simple, facturas: simple || !S.verDinero,
   };
   for (const [k, hidden] of Object.entries(ocultar)) {
     const b = document.querySelector(`.tabs [data-tab="${k}"]`);
@@ -530,6 +549,7 @@ function aplicarTabs() {
   if (simple && !V.TABS_SIMPLE.includes(S.tab)) S.tab = 'inicio';
   else if (['estado', 'eventos', 'stock'].includes(S.tab) && !conHielo) S.tab = 'inicio';
   else if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
+  else if (S.tab === 'facturas' && !S.verDinero) S.tab = 'inicio';
 }
 function render() {
   if (!S.rol) return;
@@ -552,7 +572,7 @@ function render() {
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
   const vistas = esSimple()
     ? { inicio: vInicioSimple, ventas: vVentasSimple, horarios: vHorarios, avisos: vAvisos }
-    : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos };
+    : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, facturas: vFacturas, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos };
   $('#contenido').innerHTML = (vistas[S.tab] || (esSimple() ? vInicioSimple : vInicio))();
   restaurarUi($('#contenido'));
 }
@@ -1678,6 +1698,53 @@ function vHorarios() {
 }
 
 // ---------- CIERRES ----------
+// ======================= Facturas (ventas por QR, Factura C de ARCA) =======================
+const origenPanel = () => location.origin + location.pathname.replace(/\/[^/]*$/, '');
+function resumenFacturasActual() {
+  const r = periodoActual();
+  return Fa.resumenFacturas([...S.facturas.values()], [...S.ventas.values()], { desde: r.desde, hasta: r.hasta, maquina: S.elegida || '', ahora: ahora() });
+}
+function vFacturas() {
+  const res = resumenFacturasActual(), prueba = S.facturasPrueba, conMaq = !S.elegida;
+  let h = '';
+  if (S.rol === 'admin') h += `<label class="check" style="display:block;margin:0 0 10px"><input type="checkbox" id="facturas-prueba" ${prueba ? 'checked' : ''}> Ver las facturas de prueba (homologación de ARCA, sin validez fiscal)</label>`;
+  h += `<div class="kpis">
+    ${kpi('Facturas emitidas', String(res.emitidas), res.emitidas, undefined, null, 'Factura C de las ventas cobradas por QR')}
+    ${kpi('Total facturado', pesos(res.total), res.total, undefined, null, 'Suma de las facturas del período')}
+    ${kpi('Enviadas por mail', String(res.enviadas), res.enviadas, undefined, null, res.mails + (res.mails === 1 ? ' mail pedido' : ' mails pedidos') + ' por los clientes')}
+    ${kpi('Ventas por QR sin factura', String(res.sinFactura.length + res.errores.length), res.sinFactura.length, undefined, null, res.errores.length ? res.errores.length + ' rechazadas por ARCA' : 'Devueltas, con entrega fallida o en proceso')}
+  </div>`;
+  if (!S.facturas.size) h += `<div class="nota">Todavía no hay facturas${prueba ? ' de prueba' : ''}. Se emiten solas, a los pocos segundos del pago, para las ventas por QR de las máquinas que tienen la facturación activada.</div>`;
+  const cab = `<th>Fecha</th><th>Número</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Detalle</th><th class="num">Total</th><th>CAE</th><th class="num">Mails</th><th>Estado</th><th></th>`;
+  const filas = res.lista.map(f => `<tr><td>${esc(Fa.fechaFactura(f.fecha) || C.fechaTxt(f.venta_ms))}${f.venta_ms ? `<br><span class="muted">venta ${C.horaTxt(f.venta_ms)}</span>` : ''}</td>
+    <td>${esc(f.numero || '—')}</td>${conMaq ? `<td>${esc(nombreMaq(f.maquina_id))}</td>` : ''}<td>${esc(f.items?.[0]?.descripcion || '')}</td>
+    <td class="num">${f.total != null ? pesos(f.total) : '—'}</td><td>${esc(f.cae || '')}${f.cae_vto ? `<br><span class="muted">vence ${esc(Fa.fechaFactura(f.cae_vto))}</span>` : ''}</td>
+    <td class="num">${f.envios || 0}</td><td>${esc(Fa.ESTADOS[f.estado] || f.estado || '')}${f.error ? `<br><span class="muted">${esc(f.error)}</span>` : ''}</td>
+    <td>${f.estado === 'emitida' ? `<a href="${esc(DEMO ? origenPanel() + '/factura/?demo=1' : Fa.linkFactura(origenPanel(), f, prueba))}" target="_blank" rel="noopener">Ver</a>` : ''}</td></tr>`).join('');
+  h += tarjeta('Facturas del período', `<div class="tabla-scroll"><table class="tabla"><thead><tr>${cab}</tr></thead><tbody>${filas || `<tr><td colspan="${conMaq ? 9 : 8}" class="vacio">Sin facturas en el período</td></tr>`}</tbody></table></div>`,
+    { ancha: true, extra: '<button class="btn" data-exportar-facturas="csv">CSV</button> <button class="btn" data-exportar-facturas="xlsx">Excel</button>',
+      ayuda: 'Factura C a Consumidor Final, emitida en ARCA con el CUIT de quien cobra el QR. «Ver» abre la misma página que ve el cliente al escanear el código de la máquina, donde puede descargarla o pedirla por mail.' });
+  if (res.sinFactura.length) h += tarjeta('Ventas por QR cobradas sin factura', `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Fecha</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Producto</th><th class="num">Importe</th><th>Por qué</th></tr></thead><tbody>
+    ${res.sinFactura.map(({ venta: v, motivo }) => `<tr class="fila" data-venta="${esc(v.id)}" tabindex="0"><td>${C.fechaHoraTxt(v.fecha_ms)}</td>${conMaq ? `<td>${esc(nombreMaq(v.maquina_id))}</td>` : ''}<td>${esc(v.producto || '')}</td><td class="num">${pesos(v.monto)}</td><td>${esc(motivo)}</td></tr>`).join('')}</tbody></table></div>`,
+    { ancha: true, ayuda: 'Las devueltas y las que tuvieron la entrega fallida no se facturan. Si alguna queda «Pendiente» mucho tiempo, avisá para revisar el servicio.' });
+  return h;
+}
+async function exportarFacturas(tipo) {
+  if (esSimple() || !S.verDinero) return avisar('Tu acceso no incluye las facturas.');
+  const r = periodoActual(), filas = Fa.filasExportFacturas(resumenFacturasActual().lista, nombreMaq);
+  const base = 'facturas-' + (S.facturasPrueba ? 'prueba-' : '') + (S.elegida ? nombreMaq(S.elegida).toLowerCase().replace(/\W+/g, '-') : 'vending') + '-' + C.claveDia(r.desde);
+  if (tipo === 'csv') {
+    const celda = x => { const s = x == null ? '' : typeof x === 'number' ? String(x).replace('.', ',') : String(x); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    return descargar(base + '.csv', new Blob(['﻿' + filas.map(f => f.map(celda).join(';')).join('\n')], { type: 'text/csv;charset=utf-8' }));
+  }
+  try {
+    const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), 'Facturas');
+    descargar(base + '.xlsx', new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  } catch { avisar('No se pudo generar el Excel. Probá con CSV.'); }
+}
+
 function vCierres() {
   const r = periodoActual();
   const cs = cierresFiltrados();
@@ -2295,6 +2362,7 @@ function alHacerClick(e) {
   if (b.dataset.p) { S.periodo = b.dataset.p; if (S.periodo === 'custom' && !S.desdeTxt) { S.desdeTxt = S.hastaTxt = C.claveDia(ahora()); $('#c-desde').value = S.desdeTxt; $('#c-hasta').value = S.hastaTxt; } suscribirPeriodo(); render(); return; }
   if (b.dataset.serie) { S.serieVal = b.dataset.serie; render(); return; }
   if (b.dataset.exportar) return exportar(b.dataset.exportar);
+  if (b.dataset.exportarFacturas) return exportarFacturas(b.dataset.exportarFacturas);
   if (b.dataset.nuevoCierre !== undefined) return formCierre();
   if (b.dataset.renombrar) return formRenombrar(b.dataset.renombrar);
   if (b.dataset.editarMaquina !== undefined) return formMaquina(b.dataset.editarMaquina);
@@ -2327,6 +2395,7 @@ document.addEventListener('change', e => {
   const id = e.target.id;
   if (id.startsWith('f-')) { S.f[id.slice(2)] = e.target.value; render(); }
   if (id === 'filtro-lista') { S.filtroLista = e.target.value; render(); }
+  if (id === 'facturas-prueba' && S.rol === 'admin') { S.facturasPrueba = e.target.checked; suscribirFacturas(); render(); }
   if (id === 'c-desde' || id === 'c-hasta') { S.desdeTxt = $('#c-desde').value; S.hastaTxt = $('#c-hasta').value || S.desdeTxt; suscribirPeriodo(); render(); }
 });
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') $('#modal').close(); });
