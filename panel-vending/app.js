@@ -1709,21 +1709,21 @@ function vFacturas() {
   let h = '';
   if (S.rol === 'admin') h += `<label class="check" style="display:block;margin:0 0 10px"><input type="checkbox" id="facturas-prueba" ${prueba ? 'checked' : ''}> Ver las facturas de prueba (homologación de ARCA, sin validez fiscal)</label>`;
   h += `<div class="kpis">
-    ${kpi('Facturas emitidas', String(res.emitidas), res.emitidas, undefined, null, 'Factura C de las ventas cobradas por QR')}
-    ${kpi('Total facturado', pesos(res.total), res.total, undefined, null, 'Suma de las facturas del período')}
+    ${kpi('Facturas emitidas', String(res.emitidas), res.emitidas, undefined, null, res.aCuit || res.notasCredito ? res.aCuit + ' a CUIT · ' + res.notasCredito + (res.notasCredito === 1 ? ' nota de crédito' : ' notas de crédito') : 'Factura C de las ventas cobradas por QR')}
+    ${kpi('Total facturado', pesos(res.total), res.total, undefined, null, 'Facturas vigentes del período (sin las anuladas)')}
     ${kpi('Enviadas por mail', String(res.enviadas), res.enviadas, undefined, null, res.mails + (res.mails === 1 ? ' mail pedido' : ' mails pedidos') + ' por los clientes')}
     ${kpi('Ventas por QR sin factura', String(res.sinFactura.length + res.errores.length), res.sinFactura.length, undefined, null, res.errores.length ? res.errores.length + ' rechazadas por ARCA' : 'Devueltas, con entrega fallida o en proceso')}
   </div>`;
   if (!S.facturas.size) h += `<div class="nota">Todavía no hay facturas${prueba ? ' de prueba' : ''}. Se emiten solas, a los pocos segundos del pago, para las ventas por QR de las máquinas que tienen la facturación activada.</div>`;
-  const cab = `<th>Fecha</th><th>Número</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Detalle</th><th class="num">Total</th><th>CAE</th><th class="num">Mails</th><th>Estado</th><th></th>`;
+  const cab = `<th>Fecha</th><th>Comprobante</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Cliente</th><th>Detalle</th><th class="num">Total</th><th>CAE</th><th class="num">Mails</th><th>Estado</th><th></th>`;
   const filas = res.lista.map(f => `<tr><td>${esc(Fa.fechaFactura(f.fecha) || C.fechaTxt(f.venta_ms))}${f.venta_ms ? `<br><span class="muted">venta ${C.horaTxt(f.venta_ms)}</span>` : ''}</td>
-    <td>${esc(f.numero || '—')}</td>${conMaq ? `<td>${esc(nombreMaq(f.maquina_id))}</td>` : ''}<td>${esc(f.items?.[0]?.descripcion || '')}</td>
-    <td class="num">${f.total != null ? pesos(f.total) : '—'}</td><td>${esc(f.cae || '')}${f.cae_vto ? `<br><span class="muted">vence ${esc(Fa.fechaFactura(f.cae_vto))}</span>` : ''}</td>
+    <td>${esc(Fa.tipoTxt(f))}<br><span class="muted">${esc(f.numero || '—')}</span>${f.asociado ? `<br><span class="muted">anula ${esc(f.asociado.numero)}</span>` : ''}</td>${conMaq ? `<td>${esc(nombreMaq(f.maquina_id))}</td>` : ''}<td>${esc(Fa.clienteTxt(f))}</td><td>${esc(f.items?.[0]?.descripcion || '')}</td>
+    <td class="num">${f.total == null ? '—' : (Fa.esNC(f) ? '− ' : '') + pesos(f.total)}</td><td>${esc(f.cae || '')}${f.cae_vto ? `<br><span class="muted">vence ${esc(Fa.fechaFactura(f.cae_vto))}</span>` : ''}</td>
     <td class="num">${f.envios || 0}</td><td>${esc(Fa.ESTADOS[f.estado] || f.estado || '')}${f.error ? `<br><span class="muted">${esc(f.error)}</span>` : ''}</td>
-    <td>${f.estado === 'emitida' ? `<a href="${esc(DEMO ? origenPanel() + '/factura/?demo=1' : Fa.linkFactura(origenPanel(), f, prueba))}" target="_blank" rel="noopener">Ver</a>` : ''}</td></tr>`).join('');
-  h += tarjeta('Facturas del período', `<div class="tabla-scroll"><table class="tabla"><thead><tr>${cab}</tr></thead><tbody>${filas || `<tr><td colspan="${conMaq ? 9 : 8}" class="vacio">Sin facturas en el período</td></tr>`}</tbody></table></div>`,
+    <td>${Fa.vigente(f) || f.estado === 'anulada' ? `<a href="${esc(DEMO ? origenPanel() + '/factura/?demo=1' : Fa.linkFactura(origenPanel(), f, prueba))}" target="_blank" rel="noopener">Ver</a>` : ''}</td></tr>`).join('');
+  h += tarjeta('Facturas del período', `<div class="tabla-scroll"><table class="tabla"><thead><tr>${cab}</tr></thead><tbody>${filas || `<tr><td colspan="${conMaq ? 10 : 9}" class="vacio">Sin facturas en el período</td></tr>`}</tbody></table></div>`,
     { ancha: true, extra: '<button class="btn" data-exportar-facturas="csv">CSV</button> <button class="btn" data-exportar-facturas="xlsx">Excel</button>',
-      ayuda: 'Factura C a Consumidor Final, emitida en ARCA con el CUIT de quien cobra el QR. «Ver» abre la misma página que ve el cliente al escanear el código de la máquina, donde puede descargarla o pedirla por mail.' });
+      ayuda: 'Factura C a Consumidor Final, emitida en ARCA con el CUIT de quien cobra el QR. Si el cliente la pide a su CUIT desde la página, sale una factura nueva a su nombre y la de consumidor final se anula con una nota de crédito. «Ver» abre la misma página que ve el cliente al escanear el código de la máquina, donde puede descargarla o pedirla por mail.' });
   if (res.sinFactura.length) h += tarjeta('Ventas por QR cobradas sin factura', `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Fecha</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Producto</th><th class="num">Importe</th><th>Por qué</th></tr></thead><tbody>
     ${res.sinFactura.map(({ venta: v, motivo }) => `<tr class="fila" data-venta="${esc(v.id)}" tabindex="0"><td>${C.fechaHoraTxt(v.fecha_ms)}</td>${conMaq ? `<td>${esc(nombreMaq(v.maquina_id))}</td>` : ''}<td>${esc(v.producto || '')}</td><td class="num">${pesos(v.monto)}</td><td>${esc(motivo)}</td></tr>`).join('')}</tbody></table></div>`,
     { ancha: true, ayuda: 'Las devueltas y las que tuvieron la entrega fallida no se facturan. Si alguna queda «Pendiente» mucho tiempo, avisá para revisar el servicio.' });

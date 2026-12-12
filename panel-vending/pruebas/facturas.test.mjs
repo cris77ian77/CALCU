@@ -59,6 +59,28 @@ test('link a la página de la factura y exportación', () => {
   assert.equal(filas[1][9], '25/12/2026');
 });
 
+test('factura rehecha a CUIT: la anulada y la nota de crédito no suman, la nueva sí', () => {
+  const fs_ = [factura('ORD1', T0, { estado: 'anulada', reemplazo: 'ORD1-R' }),
+    factura('ORD1-NC', T0, { order_id: 'ORD1', tipo: 13, asociado: { numero: '00002-00000001', fecha: '20261215' } }),
+    factura('ORD1-R', T0, { order_id: 'ORD1', tipo: 11, receptor: { cuit: '30712345671', nombre: 'Hielería SA' }, envios: 1 }),
+    factura('ORD2', T0 + H, { total: 4500 })];
+  const r = Fa.resumenFacturas(fs_, [venta('ORD1', T0)], { desde: T0 - H, hasta: T0 + 24 * H, ahora: T0 + 3 * H });
+  assert.equal(r.emitidas, 2);
+  assert.equal(r.total, 7500);
+  assert.equal(r.aCuit, 1);
+  assert.equal(r.notasCredito, 1);
+  assert.equal(r.sinFactura.length, 0);
+  const filas = Fa.filasExportFacturas(r.lista, () => 'M');
+  const nc = filas.find(f => f[1] === 'Nota de crédito C');
+  assert.equal(nc[7], -3000);
+  assert.equal(nc[15], '00002-00000001');
+  assert.equal(Fa.clienteTxt(fs_[2]), 'Hielería SA · 30712345671');
+  assert.equal(Fa.clienteTxt(fs_[3]), 'Consumidor final');
+  // en la demo hay un caso rehecho a CUIT
+  const demo = Fa.facturasDemo([venta('A', T0), venta('B', T0 + H)], T0 + 5 * H);
+  assert.deepEqual(demo.map(f => f.id + ':' + f.estado), ['A:emitida', 'B:anulada', 'B-NC:emitida', 'B-R:emitida']);
+});
+
 test('la solapa Facturas no está en la vista simple y existe en el panel', () => {
   assert.ok(!V.TABS_SIMPLE.includes('facturas'));
   assert.ok(V.TABS_OCULTAS_EN_SIMPLE.includes('facturas'));

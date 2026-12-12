@@ -11,6 +11,8 @@ const orden = (q.get('o') || '').trim();
 const PRUEBA = q.get('prueba') === '1';
 const COL = PRUEBA ? 'vending_facturas_prueba' : 'vending_facturas';
 const COL_PEDIDOS = PRUEBA ? 'vending_facturas_pedidos_prueba' : 'vending_facturas_pedidos';
+const COL_CUIT = PRUEBA ? 'vending_facturas_cuit_prueba' : 'vending_facturas_cuit';
+const DIA = 86400000, DIAS_CUIT = 7;
 const db = getFirestore(initializeApp(firebaseConfig));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const pesos = n => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', minimumFractionDigits: 2 }).format(n);
@@ -19,6 +21,26 @@ const estado = html => { $('#estado').hidden = false; $('#estado').innerHTML = h
 const esperando = t => estado(`<div class="espera"><div class="rueda"></div><div>${t}</div></div>`);
 if (PRUEBA) $('#banda-prueba').hidden = false;
 
+const cuitTxt = c => { const s = String(c); return s.slice(0, 2) + '-' + s.slice(2, 10) + '-' + s.slice(10); };
+function cuitValido(c) {
+  const s = String(c || '').replace(/\D/g, '');
+  if (!/^(20|23|24|25|26|27|30|33|34)\d{9}$/.test(s)) return false;
+  let dv = 11 - [5, 4, 3, 2, 7, 6, 5, 4, 3, 2].reduce((t, p, i) => t + p * Number(s[i]), 0) % 11;
+  if (dv === 11) dv = 0;
+  return dv !== 10 && dv === Number(s[10]);
+}
+function clienteHtml(f) {
+  const r = f.receptor || {};
+  if (!r.cuit) return '<div class="fila"><span>Cliente</span><span>Consumidor Final</span></div>';
+  return `<div class="fila"><span>Cliente</span><span style="text-align:right"><b>${esc(r.nombre)}</b><br>CUIT ${esc(cuitTxt(r.cuit))} · ${esc(r.condicion_iva)}${r.domicilio ? '<br>' + esc(r.domicilio) : ''}</span></div>`;
+}
+// La original (consumidor final) se puede rehacer a un CUIT una vez, dentro de los 7 días de la compra.
+let original = null;
+function puedeCuit(f) {
+  return f === original && f.estado === 'emitida' && (f.tipo ?? 11) === 11 && !(f.receptor && f.receptor.cuit) && !f.reemplazo
+    && Date.now() - (f.venta_ms || f.emitida_ms || 0) <= DIAS_CUIT * DIA && (f.cuit_intentos || 0) < 3;
+}
+
 function mostrar(f) {
   $('#estado').hidden = true;
   const it = (f.items || [])[0] || {};
@@ -26,16 +48,17 @@ function mostrar(f) {
     <div class="fac-cab">
       <div class="emisor"><b>${esc(f.emisor.razon_social)}</b>${esc(f.emisor.domicilio)}<br>${esc(f.emisor.condicion_iva)}</div>
       <div class="letra"><b>C</b><small>COD. 011</small></div>
-      <div class="comp"><b>Factura ${esc(f.numero)}</b>Fecha: ${esc(fecha(f.fecha))}<br>CUIT: ${esc(f.emisor.cuit)}<br>IIBB: ${esc(f.emisor.iibb || f.emisor.cuit)}<br>Inicio act.: ${esc(f.emisor.inicio_actividades || '-')}</div>
+      <div class="comp"><b>${esc(f.titulo || 'Factura')} ${esc(f.numero)}</b>Fecha: ${esc(fecha(f.fecha))}<br>CUIT: ${esc(f.emisor.cuit)}<br>IIBB: ${esc(f.emisor.iibb || f.emisor.cuit)}<br>Inicio act.: ${esc(f.emisor.inicio_actividades || '-')}</div>
     </div>
-    <div class="fila"><span>Cliente</span><span>Consumidor Final</span></div>
+    ${clienteHtml(f)}
     <div class="fila"><span>${esc(it.descripcion)} × ${esc(it.cantidad)}</span><span>${pesos(it.subtotal)}</span></div>
     <div class="fila"><span>Forma de pago</span><span>${esc(f.medio_pago)}</span></div>
     <div class="total"><span>Total</span><span>${pesos(f.total)}</span></div>
     <div class="pie"><div class="qr">${f.qr_svg || ''}</div>
       <div><b>Comprobante autorizado por ARCA</b><br>CAE: ${esc(f.cae)}<br>Vencimiento del CAE: ${esc(fecha(f.cae_vto))}${f.lugar ? '<br>' + esc(f.lugar) : ''}</div></div>`;
   $('#factura').hidden = false; $('#acciones').hidden = false;
-  document.title = 'Factura C ' + f.numero;
+  $('#cuit').hidden = !puedeCuit(f);
+  document.title = (f.titulo || 'Factura') + ' C ' + f.numero;
 }
 
 async function buscar() {
@@ -49,13 +72,64 @@ async function buscar() {
       esperando('Sin conexión. Reintentando…'); await new Promise(r => setTimeout(r, 4000)); continue;
     }
     const f = d.exists() ? d.data() : null;
-    if (f?.estado === 'emitida') return mostrar(f);
+    if (f?.estado === 'anulada' && f.reemplazo) return mostrarReemplazo(f);
+    if (f?.estado === 'emitida') { original = f; return mostrar(f); }
     if (f?.estado === 'error') return estado('<b>No pudimos generar la factura automáticamente.</b><p class="muted">Ya quedó registrado y la revisamos. Si la necesitás, volvé a escanear el código más tarde.</p>');
     if (Date.now() - inicio > 3 * 60000) return estado('<b>La factura todavía no está lista.</b><p class="muted">Suele tardar unos segundos después del pago. Volvé a escanear el código en unos minutos.</p>');
     esperando('Estamos generando tu factura. Tarda unos segundos…');
     await new Promise(r => setTimeout(r, 3000));
   }
 }
+
+// Si se rehízo a un CUIT, la original quedó anulada: se muestra la nueva.
+async function mostrarReemplazo(f) {
+  original = null;
+  try {
+    const d = await getDoc(doc(db, COL, f.reemplazo));
+    if (d.exists() && d.data().estado === 'emitida') {
+      mostrar(d.data());
+      $('#msg-cuit').className = 'ok'; $('#msg-cuit').textContent = '';
+      $('#nota-reemplazo')?.remove();
+      $('#factura').insertAdjacentHTML('afterbegin', `<p id="nota-reemplazo" class="muted no-imprimir" style="margin:0 0 10px">Esta factura reemplaza a la de consumidor final ${esc(f.numero)}, anulada con una nota de crédito.</p>`);
+      return;
+    }
+  } catch {}
+  estado('<b>Tu factura a CUIT se está terminando de generar.</b><p class="muted">Volvé a escanear el código en unos minutos.</p>');
+}
+
+$('#btn-abrir-cuit').addEventListener('click', () => { $('#cuit-form-caja').hidden = !$('#cuit-form-caja').hidden; if (!$('#cuit-form-caja').hidden) $('#c-cuit').focus(); });
+$('#form-cuit').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = $('#msg-cuit'), btn = $('#btn-cuit');
+  const cuit = $('#c-cuit').value.replace(/\D/g, ''), nombre = $('#c-nombre').value.trim().replace(/\s+/g, ' '), condicion = $('#c-cond').value;
+  const email = $('#c-mail').value.trim().toLowerCase();
+  const mal = t => { msg.className = 'mal'; msg.textContent = t; };
+  if (!cuitValido(cuit)) return mal('Revisá el CUIT: tiene que tener 11 números y el último no coincide.');
+  if (nombre.length < 2) return mal('Escribí tu nombre o razón social.');
+  if (!condicion) return mal('Elegí tu condición frente al IVA.');
+  if (email && !/^[^@\s<>"']+@[^@\s<>"']+\.[a-z]{2,}$/i.test(email)) return mal('Revisá el mail: parece que está mal escrito.');
+  btn.disabled = true; msg.className = ''; msg.textContent = 'Enviando…';
+  if (DEMO) { msg.className = 'ok'; msg.textContent = `Muestra: acá se pediría la factura a CUIT ${cuitTxt(cuit)}.`; return; }
+  const enviado = Date.now();
+  try {
+    await addDoc(collection(db, COL_CUIT), { orden, cuit, nombre, condicion, ...(email ? { email } : {}), ms: enviado, estado: 'pendiente' });
+  } catch {
+    btn.disabled = false;
+    return mal('No se pudo pedir. Puede que esta factura ya no se pueda cambiar, o que la hora de tu celular esté mal.');
+  }
+  $('#cuit-form-caja').hidden = true;
+  msg.className = ''; msg.innerHTML = '<span class="espera"><span class="rueda"></span><span>Generando tu factura a CUIT. Tarda unos segundos…</span></span>';
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 3000));
+    let f; try { const d = await getDoc(doc(db, COL, orden)); f = d.exists() ? d.data() : null; } catch { continue; }
+    if (f?.reemplazo) return mostrarReemplazo(f);
+    if (f?.cuit_rechazo && (f.cuit_rechazo_ms || 0) >= enviado - 60000) {
+      original = f; btn.disabled = false; $('#cuit-form-caja').hidden = !puedeCuit(f);
+      return mal(f.cuit_rechazo + (puedeCuit(f) ? '' : ' Te queda la factura de consumidor final de arriba.'));
+    }
+  }
+  msg.className = ''; msg.textContent = 'Está tardando más de lo normal. Volvé a escanear el código en unos minutos: si salió, vas a ver la factura nueva.';
+});
 
 // ?demo=1: factura de muestra para ver cómo queda la página (no lee ni escribe nada)
 const DEMO = q.get('demo') === '1' && {
@@ -80,4 +154,10 @@ $('#form-mail').addEventListener('submit', async e => {
     btn.disabled = false;
   }
 });
-if (DEMO) { $('#banda-prueba').hidden = false; $('#banda-prueba').textContent = 'Factura de muestra: datos inventados.'; mostrar(DEMO); } else buscar();
+if (DEMO) {
+  $('#banda-prueba').hidden = false; $('#banda-prueba').textContent = 'Factura de muestra: datos inventados.';
+  // ?demo=1&cuit=1: cómo queda la factura ya hecha a un CUIT
+  if (q.get('cuit') === '1') { DEMO.receptor = { cuit: '30712345671', nombre: 'HIELERÍA DE MUESTRA SA', condicion_iva: 'IVA Responsable Inscripto', domicilio: 'San Martín 100, Rosario, Santa Fe' }; DEMO.numero = '00002-00000017'; }
+  else { DEMO.venta_ms = Date.now() - 60000; original = DEMO; }
+  mostrar(DEMO);
+} else buscar();
