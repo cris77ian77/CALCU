@@ -9,7 +9,7 @@ import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
 
-export const VERSION_PANEL = '3.16.0';
+export const VERSION_PANEL = '3.17.0';
 export const FECHA_PANEL = '13/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -1304,7 +1304,9 @@ function vStock() {
     } else {
       const a = st.actual, b = st.balance, an = st.ancla;
       const anTxt = (an.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo') + ' · ' + C.fechaHoraTxt(an.ms) + (an.origen === 'estado' ? ' (estado leído de la máquina)' : '');
-      const consumoH = rit.kgH + mAhora, neto = pAhora - mAhora - rit.kgH;
+      // el derretimiento depende del hielo que hay: mAhora es con el depósito lleno
+      const mHay = C.AJUSTE_PROD.derretimientoProporcional && par.capacidad_kg > 0 ? mAhora * Math.min(1, a.kg / par.capacidad_kg) : mAhora;
+      const consumoH = rit.kgH + mHay, neto = pAhora - mHay - rit.kgH;
       const sinFabricar = consumoH > 0 ? a.kg / consumoH : null;
       const siFabrica = neto >= 0 ? 'La producción alcanza: se mantiene lleno' : 'Se vacía en ~' + horasTxt(a.kg / -neto);
       h += tarjeta('Stock estimado de hielo' + titulo, `
@@ -1312,10 +1314,10 @@ function vStock() {
           ${caja('lleno', 'Hielo en el depósito', '~' + kgTxt(a.kg), `de ${kgTxt(par.capacidad_kg)} · ${pctFmt.format(a.pct)} · ±${kgTxt(Math.max(1, a.margen))}<div class="st-medidor"><span style="width:${Math.round(a.pct * 100)}%"></span></div>`)}
           ${caja('ciclo', 'Último aviso de la máquina', esc(an.tipo === 'lleno' ? 'Lleno' : 'Vacío'), esc(anTxt))}
           ${caja('marcha', 'Desde ese aviso', '+' + kgTxt(b.producido) + ' / −' + kgTxt(b.vendido + b.derretido), `fabricó ${kgTxt(b.producido)} en ${horasTxt(b.horasMarcha)} · vendió ${kgTxt(b.vendido, 1)} en ${b.ventas} ventas · se derritieron ${kgTxt(b.derretido)}`)}
-          ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(mAhora, 1)}/h de derretimiento (${esc(mTxt)})`)}
+          ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(mHay, 1)}/h de derretimiento (${esc(mTxt)})`)}
           ${caja('marcha', 'Si sigue fabricando', neto >= 0 ? 'Alcanza' : '~' + horasTxt(a.kg / -neto), siFabrica)}
           ${cajaBolsas}
-        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (${st.conTabla && Thora != null && tablaP.tanda ? `de a una tanda de ${kgTxt(tablaP.tanda.kg, 1)}, que cae al terminar; con ${numFmt.format(Thora)} °C cada tanda tarda ${numFmt.format(Math.round(tablaP.tanda.minutos(Thora) * 10) / 10)} min, ${kgTxt(pAhora, 1)}/h` : st.conTabla && Thora != null ? `cada hora, los kg/h del tramo de esa temperatura en la tabla de abajo; ahora ${kgTxt(pAhora, 2)}/h${bandaAhora ? ` (${bandaAhora.desde}–${bandaAhora.hasta} °C)` : ''}` : `horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h, la producción cargada, hasta que llegue la temperatura`}) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(parM.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)}; ahora ${kgTxt(mAhora, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo». Mientras dice «Falta hielo» el depósito está en 0 (aunque ya esté fabricando). Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. ${reglaHueco} El margen crece con el tiempo desde el último aviso.` });
+        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (${st.conTabla && Thora != null && tablaP.tanda ? `de a una tanda de ${kgTxt(tablaP.tanda.kg, 1)}, que cae al terminar; con ${numFmt.format(Thora)} °C cada tanda tarda ${numFmt.format(Math.round(tablaP.tanda.minutos(Thora) * 10) / 10)} min, ${kgTxt(pAhora, 1)}/h` : st.conTabla && Thora != null ? `cada hora, los kg/h del tramo de esa temperatura en la tabla de abajo; ahora ${kgTxt(pAhora, 2)}/h${bandaAhora ? ` (${bandaAhora.desde}–${bandaAhora.hasta} °C)` : ''}` : `horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h, la producción cargada, hasta que llegue la temperatura`}) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(parM.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)} con el depósito lleno, y proporcionalmente menos con menos hielo; ahora ${kgTxt(mHay, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo». Mientras dice «Falta hielo» el depósito está en 0 (aunque ya esté fabricando). Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. ${reglaHueco} El margen crece con el tiempo desde el último aviso.` });
     }
     // 2) en el período
     if (!st.sinAncla) {
@@ -1359,7 +1361,7 @@ function vStock() {
       if (!conTemp) return 'Esperando la temperatura: mientras tanto se usa el fijo';
       const k = parM.derretimiento_kg_h_c;
       const de = tablaP.kFuente === 'datos' ? `Sale de ${tablaP.intervalos} intervalos entre avisos${par.derretimiento_kg_h_c != null ? ` (cargado: ${kFmt(par.derretimiento_kg_h_c)})` : ''}` : `Con ${tablaP.intervalos} intervalo${tablaP.intervalos === 1 ? '' : 's'} todavía no alcanza para calcularlo (hacen falta ${C.AJUSTE_PROD.minIntervalosK})`;
-      return `${de} · ahora ${kgTxt(mAhora, 2)}/h${Tahora != null ? ' con ' + numFmt.format(Tahora) + ' °C' : ''} · a 15 °C ${kgTxt(k * 15, 2)}/h · a 35 °C ${kgTxt(k * 35, 2)}/h`;
+      return `${de} · ahora ${kgTxt(mAhora, 2)}/h${Tahora != null ? ' con ' + numFmt.format(Tahora) + ' °C' : ''} · a 15 °C ${kgTxt(k * 15, 2)}/h · a 35 °C ${kgTxt(k * 35, 2)}/h${C.AJUSTE_PROD.derretimientoProporcional ? ' (con el depósito lleno; con la mitad, la mitad)' : ''}`;
     };
     const filasV = C.VARIABLES_STOCK.map(([k, etq, uni, para]) => {
       const datos = k === 'produccion_kg_dia' ? prodDatos : k === 'derretimiento_kg_h_c' ? kDatosTxt()

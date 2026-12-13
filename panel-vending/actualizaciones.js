@@ -5,6 +5,13 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR'
 
 export const ACTUALIZACIONES = [
+  { fecha: '13/12/2026', version: '3.17.0', partes: ['Panel'], respaldo: '20261213-1053-antes-de-317-y-maquinas-iguales', titulo: 'Derretimiento según el hielo que hay',
+    cambios: [
+      'Lo que se derrite depende de los kilos que hay en el depósito: lleno se derrite lo de la tabla, con la mitad la mitad y vacío nada.',
+      'El derretimiento por grado que se aprende de los datos es el del depósito lleno.',
+      '«Si para de fabricar» usa el derretimiento con el hielo de ahora.',
+      'Todas las máquinas son iguales: la 03 y la 06 quedan con depósito de 75 kg y 6,1 kg por tanda (lo medido en la 07). La 03, con ubicación en la planta (Rosario).',
+    ] },
   { fecha: '13/12/2026', version: '3.16.0', partes: ['Panel'], respaldo: '20261213-1023-antes-de-stock-por-tandas-316', titulo: 'Stock de hielo: tandas, escalones y «sin dato» tras un corte',
     cambios: [
       'La producción se calcula por tandas: cada tanda hace siempre los mismos kilos y lo que cambia con el calor es cuánto tarda (medido en cada «Fabricando» → «Depósito lleno»).',

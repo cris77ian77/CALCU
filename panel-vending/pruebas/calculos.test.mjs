@@ -203,7 +203,9 @@ test('consolidar: importe distinto o fuera de tiempo no se empareja; cobro sin r
   assert.deepEqual(r2.ventas.map(v => v.id).sort(), ['MP1', 'R1']);
 });
 
-test('stock de hielo: balance con los eventos reales del 01/12 y valores por defecto', () => {
+// Estas cuentas a mano son con derretimiento fijo por hora (como era hasta el 13/12); el proporcional a los kg se prueba aparte
+const conDerretimientoFijo = fn => () => { const v = C.AJUSTE_PROD.derretimientoProporcional; C.AJUSTE_PROD.derretimientoProporcional = false; try { fn(); } finally { C.AJUSTE_PROD.derretimientoProporcional = v; } };
+test('stock de hielo: balance con los eventos reales del 01/12 y valores por defecto', conDerretimientoFijo(() => {
   const ev = (h, codigo, txt) => ({ ms: AR('2026-12-01T' + h + ':00'), codigo, txt });
   const evs = [ev('11:34', '021', 'Venta detenida'), ev('11:34', '061', 'Falta hielo'), ev('11:36', '041', 'Fabricando hielo'),
     ev('13:42', '121', 'Protección por alta presión'), ev('14:27', '041', 'Fabricando hielo'), ev('16:39', '051', 'Depósito de hielo lleno'),
@@ -233,9 +235,9 @@ test('stock de hielo: balance con los eventos reales del 01/12 y valores por def
   assert.ok(Math.abs(pd.kgH - (100 + 4 * (5 + 3 / 60)) / 4.3) < 1e-6); assert.equal(pd.llenados, 1);
   // sin avisos no hay modelo
   assert.equal(C.stockHielo(par, [ev('11:36', '041', 'Fabricando hielo')], [], desde, hasta, ahora).sinAncla, true);
-});
+}));
 
-test('stock de hielo: derretimiento por grado con la temperatura de cada hora', () => {
+test('stock de hielo: derretimiento por grado con la temperatura de cada hora', conDerretimientoFijo(() => {
   const ev = (h, codigo) => ({ ms: AR('2026-12-01T' + h + ':00'), codigo });
   const evs = [ev('16:39', '051'), ev('20:57', '041'), ev('21:18', '051')];
   const desde = AR('2026-12-01T00:00:00'), hasta = desde + C.DIA, ahora = AR('2026-12-01T23:30:00');
@@ -265,7 +267,7 @@ test('stock de hielo: derretimiento por grado con la temperatura de cada hora', 
   // Open-Meteo con timeformat=unixtime
   const om = C.tempHoraDesdeOpenMeteo({ hourly: { time: [1796180400, 1796184000], temperature_2m: [22.5, null] } });
   assert.equal(om.temp(1796180400 * 1000 + 1800000), 22.5); assert.equal(om.temp(1796184000 * 1000), null);
-});
+}));
 test('última actividad: solo para máquinas que no informan conexión', () => {
   const ahora = AR('2026-12-02T10:00:00');
   const v1 = { tec: { ultima_actividad_ms: AR('2026-12-02T09:15:00'), ultima_actividad_que: 'confirmo_pulsos' } };
@@ -666,6 +668,21 @@ test('stock con hueco: sin dato desde que se apaga hasta el próximo aviso, sin 
   assert.equal(C.stockHielo(par, eventos.slice(0, 1), [], t, t + 2 * H, t + 2 * H, null, null, { estados: ap }).actual.kg, null);
 });
 
+test('derretimiento según el hielo que hay: lleno derrite lo cargado, a la mitad la mitad, vacío nada', () => {
+  const H = 3600000, t = AR('2026-12-10T06:00:00');
+  const par = { capacidad_kg: 80, produccion_kg_h: 20, derretimiento_kg_h: 2, derretimiento_kg_h_c: null, ubicacion: null };
+  const st = C.stockHielo(par, [{ ms: t, codigo: '051' }], [], t, t + 5 * H, t + 5 * H);
+  // parada 5 h desde lleno: 80 × e^(−2/80 × 5) = 70,6 (con el fijo serían 70)
+  assert.ok(Math.abs(st.actual.kg - 80 * Math.exp(-0.125)) < 0.05, String(st.actual.kg));   // de a 10 min: casi exacto
+  // con 40 kg (vendió 40 al arrancar) se derrite la mitad por hora
+  const v = { kg: 40, kg_origen: 'maquina', fecha_ms: t + 1000, estado_pago: 'aprobado', prueba: false };
+  const st2 = C.stockHielo(par, [{ ms: t, codigo: '051' }], [v], t, t + 5 * H, t + 5 * H);
+  assert.ok(Math.abs(st2.actual.kg - 40 * Math.exp(-0.125 * (5 * H - 1000) / (5 * H))) < 0.05, String(st2.actual.kg));
+  assert.ok(st2.balance.derretido < st.balance.derretido / 2 + 0.01);
+  // con el fijo (como antes) bajaría 10 kg en los dos casos
+  assert.ok(Math.abs(C.stockHielo(par, [{ ms: t, codigo: '051' }], [], t, t + 5 * H, t + 5 * H, null, null, { derretimientoProporcional: false }).actual.kg - 70) < 1e-9);
+});
+
 test('stock: usa la tabla de cada hora según la temperatura', () => {
   const t0 = Date.UTC(2026, 11, 1, 15, 0, 0), H = 3600000;
   const par = C.parametrosStock({ stock: { capacidad_kg: 100, produccion_kg_dia: 480, derretimiento_kg_h: 0 } });
@@ -676,7 +693,7 @@ test('stock: usa la tabla de cada hora según la temperatura', () => {
   const st = C.stockHielo(par, ev2, [], t0, t0 + 2 * H, t0 + 2 * H, null, ms => ms < t0 + H ? 22 : 32, { tablaProduccion: { bandas } });
   assert.equal(st.conTabla, true);
   assert.ok(Math.abs(st.actual.kg - 30) < 1e-6, String(st.actual.kg));
-  assert.equal(st.balance.producido, 30);
+  assert.ok(Math.abs(st.balance.producido - 30) < 1e-9);
 });
 
 test('temperatura horaria: el archivo histórico y el pronóstico se unen, y el pronóstico pisa el solape', () => {
