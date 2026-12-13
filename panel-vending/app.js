@@ -9,7 +9,7 @@ import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
 
-export const VERSION_PANEL = '3.15.0';
+export const VERSION_PANEL = '3.16.0';
 export const FECHA_PANEL = '13/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -484,9 +484,17 @@ const nombreMaq = id => S.maquinas[id]?.nombre || id;
 // cortes del sistema de cobro (en una HIELO-<MCN>, los de la placa, que es la que cobra)
 // Producción y stock de una máquina de hielo: cambios de estado guardados y cortes de conexión de la placa
 // (desenchufada o sin internet no se cuenta como fabricando).
+// Un corte en el que la máquina siguió mandando eventos o ventas no cuenta: estaba prendida, solo no contestaba al servidor.
 function extraHielo(m) {
+  const cortes = tramosOperacion(m.id, (mm, t) => C.tramoDeMaquina(mm, t));
   return { estados: estadosDe(m.id).filter(e => !C.esReconexion(e)),
-    cortes: tramosOperacion(m.id, (mm, t) => C.tramoDeMaquina(mm, t)) };
+    cortes: C.cortesSinActividad(cortes, eventosDe(m.id), todasVentas().filter(v => v.maquina_id === m.id), ahora()) };
+}
+// Tabla de producción por temperatura (aprendida con todos los avisos) y las variables con el derretimiento que salió de los datos.
+function modeloStock(m, evs, vs, t0, estado, temp, ex) {
+  const par = C.parametrosStock(m);
+  const tablaP = C.tablaProduccion(par, evs, vs, t0, temp, { ...ex, estado });
+  return { par, parM: C.parametrosConTabla(par, tablaP), tablaP };
 }
 function tramosDe(id) { return tramosOperacion(id, (m, t) => C.esHieloPropia(m) || t.sistema !== 'maquina'); }
 function tramosTodosDe(id) { return tramosOperacion(id, () => true); }
@@ -896,10 +904,9 @@ function hieloActual(m) {
   const par = C.parametrosStock(m);
   const estado = hl.estado_ms && val.S5 != null ? { ms: hl.estado_ms, lleno: val.S5 === 1, vacio: val.S6 === 1 } : null;
   const temp = tempDe(par), ex = extraHielo(m);
-  const meds = C.medicionesProduccion(par, evs, vs, t0, temp, { ...ex, estado });
-  const tablaP = C.tablaProduccion(par, meds);
-  const st = C.stockHielo(par, evs, vs, t0 - C.DIA, t0 + 1, t0, estado, temp, { ...ex, tablaProduccion: tablaP });
-  if (st.sinAncla || !st.actual || st.actual.kg == null) return { sinDato: true };
+  const { parM, tablaP } = modeloStock(m, evs, vs, t0, estado, temp, ex);
+  const st = C.stockHielo(parM, evs, vs, t0 - C.DIA, t0 + 1, t0, estado, temp, { ...ex, tablaProduccion: tablaP });
+  if (st.sinAncla || !st.actual || st.actual.kg == null) return { sinDato: true, desconocido: !!st.actual?.desconocido };
   return { kg: st.actual.kg, pct: st.actual.pct, capacidad: par.capacidad_kg };
 }
 function textoEstadoSimple(m) {
@@ -972,7 +979,7 @@ function tarjetaMaquinaSimple(m) {
     <p class="muted">${esc(m.sede || 'Sin ubicación')}</p>
     <ul class="simple-cx">${lineasConexionSimple(m).map(([k, t]) => `<li><span>${esc(k)}</span> <b>${esc(t)}</b></li>`).join('')}</ul>
     <p class="simple-ult"><span class="muted">Última venta</span><b>${ult ? esc(ult.producto) + ' · ' + pesos(ult.monto) + '<br>' + C.fechaHoraTxt(ult.fecha_ms) : 'Sin ventas recientes'}</b></p>
-    ${hielo ? `<div class="simple-hielo"><span class="muted">Hielo estimado</span><b>${esc(V.textoHielo(hielo.sinDato ? {} : hielo))}</b>${barra}</div>` : ''}
+    ${hielo ? `<div class="simple-hielo"><span class="muted">Hielo estimado</span><b>${esc(V.textoHielo(hielo.sinDato ? { desconocido: hielo.desconocido } : hielo))}</b>${barra}</div>` : ''}
     ${bolsas != null ? `<p class="simple-bolsas"><span class="muted">Bolsas en la máquina</span><b>${bolsas}${autonomiaSimple(m)}</b></p>` : ''}
   </article>`;
 }
@@ -1231,19 +1238,24 @@ function htmlTablaProduccion(tablaP, temp, t0) {
   const filas = tablaP.bandas.map(b => {
     const esAhora = !!(ahoraB && Thora != null && b.desde === ahoraB.desde);
     const cls = [b.origen !== 'medido' ? 'tenue' : '', esAhora ? 'banda-ahora' : ''].filter(Boolean).join(' ');
-    const como = b.detalle === 'medido' ? 'Medido' : b.detalle === 'sin datos · interpolado' ? 'Sin datos · interpolado' : 'Sin datos · estimado';
-    return `<tr class="${cls}"><td>${b.desde}–${b.hasta} °C${esAhora ? ' · ahora' : ''}</td><td class="num">${kgTxt(b.kgH * 24)}</td><td class="num">${kgTxt(b.kgH, 1)}/h</td><td class="num">${b.n ? b.n + ' · ' + horasTxt(b.horas) : '—'}</td><td>${como}</td></tr>`;
+    const T_ = tablaP.tanda;
+    const como = b.origen === 'medido' ? 'Según los datos' : T_ ? 'Sin tandas a esa temperatura · sigue la recta' : 'Sin datos · sigue la curva y los tramos vecinos';
+    const tandaTd = T_ ? `<td class="num">${numFmt.format(Math.round(b.minutos * 10) / 10)} min${b.ciclos ? ` <span class="muted">(${b.ciclos} medida${b.ciclos > 1 ? 's' : ''}${b.minutosMedidos != null ? ', ' + numFmt.format(Math.round(b.minutosMedidos * 10) / 10) : ''})</span>` : ''}</td>` : '';
+    return `<tr class="${cls}"><td>${b.desde}–${b.hasta} °C${esAhora ? ' · ahora' : ''}</td><td class="num">${kgTxt(b.kgH * 24)}</td><td class="num">${kgTxt(b.kgH, 1)}/h</td>${tandaTd}<td class="num">${b.horas >= 0.05 ? horasTxt(b.horas) : '—'}</td><td>${como}</td></tr>`;
   }).join('');
+  const td = tablaP.tanda;
   const partes = [];
-  if (tablaP.usadas) partes.push(`${tablaP.usadas} ${tablaP.usadas > 1 ? 'mediciones' : 'medición'} con temperatura (${tablaP.llenados} llenado${tablaP.llenados === 1 ? '' : 's'} desde vacío, ${tablaP.intervalos} intervalo${tablaP.intervalos === 1 ? '' : 's'} entre avisos)`);
-  else partes.push('Todavía no hay una medición con temperatura');
-  if (tablaP.sinTemp) partes.push(`${tablaP.sinTemp} sin temperatura de esas horas (no entran en un tramo)`);
-  if (tablaP.descartadas) partes.push(`${tablaP.descartadas} descartada${tablaP.descartadas > 1 ? 's' : ''} por dar una producción poco creíble (menos de un cuarto o más del triple de la cargada)`);
-  const clima = Thora == null
-    ? 'Sin la temperatura de cada hora el stock sigue con la producción cargada. Esta tabla es la que se usa cuando llega el clima.'
-    : 'El hielo estimado de arriba está recalculado con esta tabla, hora por hora, también en los avisos anteriores.';
-  return `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Temperatura</th><th class="num">Cada 24 h</th><th class="num">Por hora</th><th class="num">Mediciones</th><th>De dónde sale</th></tr></thead><tbody>${filas}</tbody></table></div>
-    <p class="ayuda">${esc(partes.join('. '))}. ${clima} Donde no hay mediciones se interpola entre los tramos medidos, o se usa una curva: 1,2 % menos de producción por cada grado más de calor (y 1,2 % más si hace más frío), apoyada en el tramo medido más cercano o, si no hay ninguno, en el valor cargado a 20 °C. No se guarda en la máquina: se recalcula en el navegador. Por debajo de 0 °C se usa el primer tramo; por encima de 40 °C, el último.</p>`;
+  if (!tablaP.conTemp) partes.push('Todavía no llegó la temperatura de cada hora: la tabla es la curva de referencia');
+  else if (tablaP.intervalos) partes.push(`Sale de ${tablaP.intervalos} intervalo${tablaP.intervalos > 1 ? 's' : ''} entre avisos de la máquina, con ${horasTxt(tablaP.horasMarcha)} fabricando`
+    + (tablaP.errorMedio != null ? `; con esta tabla, el balance de cada intervalo cierra en promedio con ${kgTxt(tablaP.errorMedio, 1)} de diferencia` : '')
+    + (tablaP.raros ? `. ${tablaP.raros} intervalo${tablaP.raros > 1 ? 's' : ''} no cerraba${tablaP.raros > 1 ? 'n' : ''} por algo raro (una falla, una limpieza) y casi no ${tablaP.raros > 1 ? 'cuentan' : 'cuenta'}` : ''));
+  else partes.push('Todavía no hay dos avisos seguidos de la máquina sin un hueco en el medio');
+  const resumenTanda = td ? `<div class="prod-kpis">
+      <div class="prod-kpi lleno"><span>Cada tanda hace</span><b>${kgTxt(td.kg, 1)}</b><span>siempre lo mismo: la máquina usa la misma cantidad de agua en cada tanda · ${td.fuente === 'cargado' ? `cargado${td.kgDatos != null ? ` (los datos de esta máquina dan ${kgTxt(td.kgDatos, 1)})` : ''}` : 'según los datos'}</span></div>
+      <div class="prod-kpi marcha"><span>Una tanda tarda</span><b>${numFmt.format(Math.round(td.minutos20 * 10) / 10)} min a 20 °C</b><span>${td.porGrado >= 0.005 ? '+' + numFmt.format(Math.round(td.porGrado * 100) / 100) + ' min por cada grado más de calor' : 'casi lo mismo con frío o con calor'} · ${tablaP.ciclos} tandas medidas («Fabricando» → «Depósito lleno»)</span></div>
+    </div>` : '';
+  return `${resumenTanda}<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Temperatura</th><th class="num">Cada 24 h</th><th class="num">Por hora</th>${td ? '<th class="num">Tanda</th>' : ''}<th class="num">Horas fabricando</th><th>De dónde sale</th></tr></thead><tbody>${filas}</tbody></table></div>
+    <p class="ayuda">${td ? `La máquina fabrica por tandas: cada una usa la misma agua, así que hace siempre los mismos kilos; con calor lo que cambia es cuánto tarda. La duración sale de cada vez que pasó de «Fabricando» a «Depósito lleno» (si tardó el doble, fueron dos tandas seguidas), y los kilos de cada tanda y lo que se derrite por grado salen de los balances entre avisos. Por hora = kilos de la tanda × 60 ÷ minutos de la tanda. ` : ''}${esc(partes.join(''))}. Cada intervalo entre dos avisos («Depósito lleno» o «Falta hielo») es un balance cerrado: se sabe el hielo al empezar y al terminar, lo vendido (pesado por la máquina) y las horas que fabricó a cada temperatura. ${td ? 'Con todos juntos se calculan los kilos por tanda y lo que se derrite por grado.' : 'Con todos juntos se calculan a la vez los kg/h de cada tramo y lo que se derrite por grado.'} Un relleno corto pesa poco; un día entero vendiendo y fabricando pesa mucho. ${td ? 'Un tramo sin tandas medidas sigue la recta de las demás.' : 'Un tramo con pocas horas sigue a los de al lado y a la curva de referencia (1,2 % menos por cada grado más de calor, desde la producción cargada a 20 °C).'} No entran los intervalos con la máquina apagada o sin conexión más de 15 minutos en el medio. Se recalcula en el navegador.</p>`;
 }
 function vStock() {
   const r = periodoActual(), t0 = ahora();
@@ -1254,38 +1266,47 @@ function vStock() {
     const evs = eventosDe(m.id);
     const vs = todasVentas().filter(v => v.maquina_id === m.id);
     const hl = m.hielo || {}, val = hl.valores || {};
-    const par = C.parametrosStock(m);
     // estado actual (vale desde que cambió, hielo.estado_ms): «Falta hielo» = 0 mientras siga prendido · «Depósito lleno» = capacidad
     const estado = hl.estado_ms && val.S5 != null ? { ms: hl.estado_ms, lleno: val.S5 === 1, vacio: val.S6 === 1 } : null;
-    const temp = tempDe(par), conTemp = C.usaTemperatura(par, temp), ex = extraHielo(m);
-    const meds = C.medicionesProduccion(par, evs, vs, t0, temp, { ...ex, estado });
-    const tablaP = C.tablaProduccion(par, meds);
+    const par0 = C.parametrosStock(m), temp = tempDe(par0), ex = extraHielo(m);
+    const { par, parM, tablaP } = modeloStock(m, evs, vs, t0, estado, temp, ex);
+    const conTemp = C.usaTemperatura(parM, temp);
     const desdeSt = C.desdeOperacion(r.desde, corteDe(m.id));
-    const stViejo = C.stockHielo(par, evs, vs, desdeSt, r.hasta, t0, estado, temp, ex);
-    const st = C.stockHielo(par, evs, vs, desdeSt, r.hasta, t0, estado, temp, { ...ex, tablaProduccion: tablaP });
-    const mAhora = C.derretimientoEn(par, temp, t0), Thora = typeof temp === 'function' ? temp(t0) : null, Tahora = conTemp ? Thora : null;
+    const st = C.stockHielo(parM, evs, vs, desdeSt, r.hasta, t0, estado, temp, { ...ex, tablaProduccion: tablaP });
+    const mAhora = C.derretimientoEn(parM, temp, t0), Thora = typeof temp === 'function' ? temp(t0) : null, Tahora = conTemp ? Thora : null;
     const bandaAhora = C.bandaProduccion(tablaP, Thora);
-    const pAhora = C.produccionEn(tablaP, temp, t0, par);
-    const lugar = par.ubicacion ? (par.ubicacion.ciudad || 'la ubicación cargada') : '';
+    const pAhora = C.produccionEn(tablaP, temp, t0, parM);
+    const lugar = parM.ubicacion ? (parM.ubicacion.ciudad || 'la ubicación cargada') : '';
     const mTxt = conTemp && Tahora != null ? `con ${numFmt.format(Tahora)} °C en ${lugar}` : 'fijo';
     const titulo = maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '';
     const rit = C.ritmoHielo(vs, t0, 7);
     const boton = editable ? `<button class="btn" data-stock="${esc(m.id)}">Cargar variables</button>` : '';
+    const aut = C.autonomiaBolsas(vs, hl.bolsas, t0), avB = C.avisoBolsas(m, aut);
+    const bolsasSub = hl.bolsas == null ? 'La máquina no informó' : !aut || aut.sinVentas ? 'dato de la máquina · sin ventas en bolsa en 28 días'
+      : `al ritmo de esta semana (${numFmt.format(Math.round(aut.promedioDia * 10) / 10)} por día): ${aut.horasPromedio != null ? '~' + horasTxt(aut.horasPromedio) : 'sin ventas esta semana'}`
+        + ` · si se vende como el mejor día (${numFmt.format(aut.picoDia)} el ${C.fechaTxt(aut.picoFecha).slice(0, 5)}): ~${horasTxt(aut.horasPico)}`
+        + (avB.bajas || avB.poca_autonomia ? `<br><b>Hay que reponer bolsas</b> (aviso con ${avB.bajas ? numFmt.format(avB.cfg.umbral_bolsas) + ' bolsas o menos' : 'menos de ' + horasTxt(avB.cfg.umbral_horas) + ' de autonomía'})` : '');
+    const caja = (cls, et, v, sub) => `<div class="prod-kpi ${cls}"><span>${et}</span><b>${v}</b><span>${sub}</span></div>`;
+    const cajaBolsas = caja(avB.bajas || avB.poca_autonomia ? 'falla' : 'ciclo', 'Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', bolsasSub);
+    const reglaHueco = 'Si la máquina estuvo apagada o sin conexión más de 15 minutos no se sabe qué pasó con el hielo (pudieron vaciarla, limpiarla o vender sin registro): desde ese momento el stock queda «sin dato» y vuelve con el próximo aviso de «Depósito lleno» o «Falta hielo».';
     // 1) ahora
     if (st.sinAncla) {
       h += tarjeta('Stock estimado de hielo' + titulo, `<div class="vacio">Todavía no hay un aviso de la máquina («Depósito de hielo lleno» o «Falta hielo») para arrancar el cálculo. Aparece solo con el próximo aviso.</div>`, { ancha: true });
+    } else if (st.actual.desconocido) {
+      const hu = st.actual.hueco, a = st.actual;
+      const cuando = `${C.MOTIVO_HUECO[hu.motivo] || 'sin conexión'} ${horasTxt((hu.hasta - hu.desde) / H_)} desde el ${C.fechaHoraTxt(hu.desde)}${hu.hasta < t0 - 60000 ? '' : ' (sigue así)'}`;
+      h += tarjeta('Stock estimado de hielo' + titulo, `
+        <div class="prod-kpis">
+          ${caja('falla', 'Hielo en el depósito', 'Sin dato', `La máquina estuvo ${esc(cuando)}. No se sabe qué pasó con el hielo en ese tiempo.`)}
+          ${caja('ciclo', 'Vuelve a saberse', 'Con el próximo aviso', '«Depósito lleno» (está al 100 %) o «Falta hielo» (está en 0)')}
+          ${cajaBolsas}
+        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. ${reglaHueco}` });
     } else {
       const a = st.actual, b = st.balance, an = st.ancla;
       const anTxt = (an.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo') + ' · ' + C.fechaHoraTxt(an.ms) + (an.origen === 'estado' ? ' (estado leído de la máquina)' : '');
-      const caja = (cls, et, v, sub) => `<div class="prod-kpi ${cls}"><span>${et}</span><b>${v}</b><span>${sub}</span></div>`;
       const consumoH = rit.kgH + mAhora, neto = pAhora - mAhora - rit.kgH;
       const sinFabricar = consumoH > 0 ? a.kg / consumoH : null;
       const siFabrica = neto >= 0 ? 'La producción alcanza: se mantiene lleno' : 'Se vacía en ~' + horasTxt(a.kg / -neto);
-      const aut = C.autonomiaBolsas(vs, hl.bolsas, t0), avB = C.avisoBolsas(m, aut);
-      const bolsasSub = hl.bolsas == null ? 'La máquina no informó' : !aut || aut.sinVentas ? 'dato de la máquina · sin ventas en bolsa en 28 días'
-        : `al ritmo de esta semana (${numFmt.format(Math.round(aut.promedioDia * 10) / 10)} por día): ${aut.horasPromedio != null ? '~' + horasTxt(aut.horasPromedio) : 'sin ventas esta semana'}`
-          + ` · si se vende como el mejor día (${numFmt.format(aut.picoDia)} el ${C.fechaTxt(aut.picoFecha).slice(0, 5)}): ~${horasTxt(aut.horasPico)}`
-          + (avB.bajas || avB.poca_autonomia ? `<br><b>Hay que reponer bolsas</b> (aviso con ${avB.bajas ? numFmt.format(avB.cfg.umbral_bolsas) + ' bolsas o menos' : 'menos de ' + horasTxt(avB.cfg.umbral_horas) + ' de autonomía'})` : '');
       h += tarjeta('Stock estimado de hielo' + titulo, `
         <div class="prod-kpis">
           ${caja('lleno', 'Hielo en el depósito', '~' + kgTxt(a.kg), `de ${kgTxt(par.capacidad_kg)} · ${pctFmt.format(a.pct)} · ±${kgTxt(Math.max(1, a.margen))}<div class="st-medidor"><span style="width:${Math.round(a.pct * 100)}%"></span></div>`)}
@@ -1293,64 +1314,69 @@ function vStock() {
           ${caja('marcha', 'Desde ese aviso', '+' + kgTxt(b.producido) + ' / −' + kgTxt(b.vendido + b.derretido), `fabricó ${kgTxt(b.producido)} en ${horasTxt(b.horasMarcha)} · vendió ${kgTxt(b.vendido, 1)} en ${b.ventas} ventas · se derritieron ${kgTxt(b.derretido)}`)}
           ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(mAhora, 1)}/h de derretimiento (${esc(mTxt)})`)}
           ${caja('marcha', 'Si sigue fabricando', neto >= 0 ? 'Alcanza' : '~' + horasTxt(a.kg / -neto), siFabrica)}
-          ${caja(avB.bajas || avB.poca_autonomia ? 'falla' : 'ciclo', 'Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', bolsasSub)}
-        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (${st.conTabla && Thora != null ? `cada hora, los kg/h del tramo de esa temperatura; ahora ${kgTxt(pAhora, 2)}/h${bandaAhora ? ` (${bandaAhora.desde}–${bandaAhora.hasta} °C)` : ''}` : `horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h, la producción cargada`}) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(par.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)}; ahora ${kgTxt(mAhora, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo» y está conectada: desenchufada o sin internet no suma. Mientras dice «Falta hielo» el depósito está en 0 (aunque ya esté fabricando). Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. El margen crece con el tiempo desde el último aviso.` });
-      // 2) en el período
+          ${cajaBolsas}
+        </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (${st.conTabla && Thora != null && tablaP.tanda ? `de a una tanda de ${kgTxt(tablaP.tanda.kg, 1)}, que cae al terminar; con ${numFmt.format(Thora)} °C cada tanda tarda ${numFmt.format(Math.round(tablaP.tanda.minutos(Thora) * 10) / 10)} min, ${kgTxt(pAhora, 1)}/h` : st.conTabla && Thora != null ? `cada hora, los kg/h del tramo de esa temperatura en la tabla de abajo; ahora ${kgTxt(pAhora, 2)}/h${bandaAhora ? ` (${bandaAhora.desde}–${bandaAhora.hasta} °C)` : ''}` : `horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h, la producción cargada, hasta que llegue la temperatura`}) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(parM.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)}; ahora ${kgTxt(mAhora, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo». Mientras dice «Falta hielo» el depósito está en 0 (aunque ya esté fabricando). Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. ${reglaHueco} El margen crece con el tiempo desde el último aviso.` });
+    }
+    // 2) en el período
+    if (!st.sinAncla) {
       const span = Math.min(r.hasta, t0) - r.desde;
       const ticks = [];
       if (span <= 2 * C.DIA) { for (let x = C.inicioDia(r.desde); x <= r.desde + span; x += 3 * H_) if (x >= r.desde) ticks.push({ ms: x, et: C.horaTxt(x).slice(0, 2) + ' h' }); }
       else { const paso = Math.ceil(span / C.DIA / 10); for (let x = C.inicioDia(r.desde) + C.DIA; x < r.desde + span; x += paso * C.DIA) ticks.push({ ms: x, et: C.fechaTxt(x).slice(0, 5) }); }
       const fin = Math.min(r.hasta, t0), N = 96, muestras = [];
+      const enSinDato = ms => st.sinDato.find(u => ms >= u.desde && ms < u.hasta);
       for (let k = 0; k < N; k++) {
-        const a1 = r.desde + span * k / N, b1 = r.desde + span * (k + 1) / N, kg = C.stockEn(st.serieCompleta, (a1 + b1) / 2);
-        if (kg != null) muestras.push({ desde: a1, hasta: b1, tip: C.fechaHoraTxt((a1 + b1) / 2) + ' · ~' + kgTxt(kg) });
+        const a1 = r.desde + span * k / N, b1 = r.desde + span * (k + 1) / N, medio = (a1 + b1) / 2, kg = C.stockEn(st.serieCompleta, medio), u = enSinDato(medio);
+        if (kg != null) muestras.push({ desde: a1, hasta: b1, tip: C.fechaHoraTxt(medio) + ' · ~' + kgTxt(kg) });
+        else if (u) muestras.push({ desde: a1, hasta: b1, tip: C.fechaHoraTxt(medio) + ' · sin dato: la máquina estuvo ' + (C.MOTIVO_HUECO[u.motivo] || 'sin conexión') + ' más de 15 min' });
       }
       const marcas = st.correcciones.map(c => ({ ms: c.ms, kg: c.real, clase: c.tipo, tip: `${c.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo'} · ${C.fechaHoraTxt(c.ms)} · el modelo estimaba ${kgTxt(c.modelado)} (${c.error >= 0 ? '+' : ''}${kgTxt(c.error)})` }));
-      if (st.ancla && st.ancla.ms >= r.desde && !marcas.some(x => x.ms === st.ancla.ms)) marcas.push({ ms: st.ancla.ms, kg: st.ancla.kg, clase: st.ancla.tipo, tip: anTxt });
-      const graf = linea({ serie: st.serie, desde: r.desde, hasta: fin, max: par.capacidad_kg, fmtY: v => v + ' kg', ticks, muestras, marcas, vacio: 'Sin estimación en el período (todavía no había un aviso de la máquina)',
-        bandas: (st.tramos || []).filter(t => ['marcha', 'falla', 'sin_conexion'].includes(t.estado)).map(t => ({ desde: t.desde, hasta: t.hasta, clase: t.estado })) });
-      const ley = `<div class="prod-ley"><span><i class="lleno"></i>Hielo estimado (línea) · aviso de lleno</span><span><i class="marcha"></i>Fabricando</span><span><i class="falla"></i>Parada por falla · aviso de vacío</span><span><i class="sin_conexion"></i>Sin conexión (no se cuenta que fabrica)</span></div>`;
+      if (st.ancla && st.ancla.ms >= r.desde && !marcas.some(x => x.ms === st.ancla.ms)) marcas.push({ ms: st.ancla.ms, kg: st.ancla.kg, clase: st.ancla.tipo, tip: (st.ancla.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo') + ' · ' + C.fechaHoraTxt(st.ancla.ms) });
+      const bandas = [...(st.tramos || []).filter(t => ['marcha', 'falla', 'sin_conexion'].includes(t.estado)).map(t => ({ desde: t.desde, hasta: t.hasta, clase: t.estado })),
+        ...st.sinDato.map(u => ({ desde: u.desde, hasta: u.hasta, clase: 'sin_stock' }))];
+      const graf = linea({ serie: st.serie, desde: r.desde, hasta: fin, max: par.capacidad_kg, fmtY: v => v + ' kg', ticks, muestras, marcas, bandas,
+        vacio: st.sinDato.length ? 'Sin dato en todo el período: la máquina estuvo apagada o sin conexión y todavía no volvió a avisar' : 'Sin estimación en el período (todavía no había un aviso de la máquina)' });
+      const ley = `<div class="prod-ley"><span><i class="lleno"></i>Hielo estimado (línea${tablaP.tanda ? ', sube de a una tanda' : ''}) · aviso de lleno</span><span><i class="marcha"></i>Fabricando</span><span><i class="falla"></i>Parada por falla · aviso de vacío</span><span><i class="sin_stock"></i>Sin dato (apagada o sin conexión más de 15 min, hasta el próximo aviso)</span></div>`;
       const cs = st.correcciones.slice().reverse();
-      const maeDe = xs => xs.length ? xs.reduce((s, c) => s + Math.abs(c.error), 0) / xs.length : null;
-      const mae = maeDe(cs), maeV = maeDe(stViejo.correcciones);
-      const viejo = new Map(stViejo.correcciones.map(c => [c.ms + '|' + c.tipo, c]));
-      const cmp = mae != null && maeV != null ? (Math.abs(mae - maeV) >= 0.05 ? ` (con la producción fija, ${kgTxt(maeV)})` : ' (igual que con la producción fija)') : '';
+      const mae = cs.length ? cs.reduce((s, c) => s + Math.abs(c.error), 0) / cs.length : null;
       const difTxt = e => e == null || !Number.isFinite(e) ? '—' : (e >= 0 ? '+' : '') + kgTxt(e);
-      const tablaC = cs.length ? `<details class="canales" data-persist="modelo-${esc(m.id)}"><summary>Ver cuánto se equivocó el modelo en los ${cs.length} avisos${mae != null ? ' (en promedio ' + kgTxt(mae) + cmp + ')' : ''}</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Aviso</th><th class="num">Con la tabla</th><th class="num">Con producción fija</th><th class="num">Real</th><th class="num">Diferencia</th><th class="num">Antes</th><th class="num">Desde el aviso anterior</th></tr></thead><tbody>${cs.slice(0, 60).map(c => {
-        const v = viejo.get(c.ms + '|' + c.tipo);
-        return `<tr><td>${C.fechaHoraTxt(c.ms)}</td><td>${c.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo'}${c.origen === 'estado' ? ' (estado)' : ''}</td><td class="num">${kgTxt(c.modelado)}</td><td class="num">${v ? kgTxt(v.modelado) : '—'}</td><td class="num">${kgTxt(c.real)}</td><td class="num">${difTxt(c.error)}</td><td class="num">${difTxt(v ? v.error : null)}</td><td class="num">${horasTxt(c.horas)}</td></tr>`;
-      }).join('')}</tbody></table></div>
-        <p class="ayuda">La diferencia es el modelo nuevo (producción según la temperatura de cada hora). «Antes» es el mismo aviso con la producción fija cargada. Si al llegar a «lleno» siempre estima de menos, la producción real es mayor; si estima de más, al revés.</p></details>` : '';
-      h += tarjeta('Hielo en el depósito durante el período' + titulo, ley + graf + tablaC, { ancha: true, ayuda: 'Pasá el dedo o el mouse por el gráfico para ver los kilos estimados. Los puntos son los avisos de la máquina: ahí el cálculo se corrige al valor real.' });
+      const tablaC = cs.length ? `<details class="canales" data-persist="modelo-${esc(m.id)}"><summary>Ver cuánto se equivocó el modelo en los ${cs.length} avisos${mae != null ? ' (en promedio ' + kgTxt(mae) + ')' : ''}</summary><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Aviso</th><th class="num">Estimado</th><th class="num">Real</th><th class="num">Diferencia</th><th class="num">Desde el aviso anterior</th></tr></thead><tbody>${cs.slice(0, 60).map(c =>
+        `<tr><td>${C.fechaHoraTxt(c.ms)}</td><td>${c.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo'}${c.origen === 'estado' ? ' (estado)' : ''}</td><td class="num">${kgTxt(c.modelado)}</td><td class="num">${kgTxt(c.real)}</td><td class="num">${difTxt(c.error)}</td><td class="num">${horasTxt(c.horas)}</td></tr>`).join('')}</tbody></table></div>
+        <p class="ayuda">Si al llegar a «lleno» siempre estima de menos, la producción real es mayor; si estima de más, al revés. El primer aviso después de un tramo sin dato no se cuenta: ahí no había estimación.</p></details>` : '';
+      h += tarjeta('Hielo en el depósito durante el período' + titulo, ley + graf + tablaC, { ancha: true, ayuda: 'Pasá el dedo o el mouse por el gráfico para ver los kilos estimados. Los puntos son los avisos de la máquina: ahí el cálculo se corrige al valor real. Donde no hay línea, la máquina estuvo apagada o sin conexión más de 15 minutos y todavía no había vuelto a avisar.' });
     }
     // 3) tabla de producción aprendida (no se guarda) y variables del modelo
     h += tarjeta('Producción según la temperatura' + titulo, htmlTablaProduccion(tablaP, temp, t0),
-      { ancha: true, ayuda: 'Cada tramo es la producción de la máquina a esa temperatura ambiente. «Medido» sale de los llenados desde vacío y de los intervalos entre avisos (se sabe cuánto hielo había al empezar y al terminar, cuánto se vendió y cuánto se derritió). «Sin datos» se completa interpolando o con la curva de referencia. El stock usa el tramo de la temperatura de cada hora.' });
-    const pd = C.produccionSegunDatos(par, evs, vs, t0, temp, ex);
-    const ORIGEN = { cargado: 'Cargado', por_defecto: 'Por defecto', sin_cargar: 'Sin cargar' };
+      { ancha: true, ayuda: 'Cada tramo es la producción de la máquina a esa temperatura ambiente. El stock usa el tramo de la temperatura de cada hora.' });
+    const pd = C.produccionSegunDatos(parM, evs, vs, t0, temp, ex);
+    const ORIGEN = { cargado: 'Cargado', por_defecto: 'Por defecto', sin_cargar: 'Sin cargar', datos: 'Según los datos' };
     const llT = pAhora > mAhora ? par.capacidad_kg / (pAhora - mAhora) : null;
     const prodDatos = Thora != null && bandaAhora
-      ? `${kgTxt(pAhora * 24)} cada 24 h (${kgTxt(pAhora, 1)}/h) a ${numFmt.format(Thora)} °C · tramo ${bandaAhora.desde}–${bandaAhora.hasta} °C · ${bandaAhora.origen === 'medido' ? bandaAhora.n + (bandaAhora.n > 1 ? ' mediciones' : ' medición') : 'estimado'}`
+      ? `${kgTxt(pAhora * 24)} cada 24 h (${kgTxt(pAhora, 1)}/h) a ${numFmt.format(Thora)} °C · tramo ${bandaAhora.desde}–${bandaAhora.hasta} °C · ${bandaAhora.origen === 'medido' ? 'según los datos' : 'sin datos en ese tramo'}`
       : (pd ? `${kgTxt(pd.kgDia)} cada 24 h (${kgTxt(pd.kgH, 1)}/h) · ${pd.llenados} llenado${pd.llenados > 1 ? 's' : ''} desde vacío · la tabla entra cuando llega la temperatura` : '—');
+    const kDatosTxt = () => {
+      if (!parM.ubicacion) return 'Falta cargar la ubicación: se usa el fijo';
+      if (!conTemp) return 'Esperando la temperatura: mientras tanto se usa el fijo';
+      const k = parM.derretimiento_kg_h_c;
+      const de = tablaP.kFuente === 'datos' ? `Sale de ${tablaP.intervalos} intervalos entre avisos${par.derretimiento_kg_h_c != null ? ` (cargado: ${kFmt(par.derretimiento_kg_h_c)})` : ''}` : `Con ${tablaP.intervalos} intervalo${tablaP.intervalos === 1 ? '' : 's'} todavía no alcanza para calcularlo (hacen falta ${C.AJUSTE_PROD.minIntervalosK})`;
+      return `${de} · ahora ${kgTxt(mAhora, 2)}/h${Tahora != null ? ' con ' + numFmt.format(Tahora) + ' °C' : ''} · a 15 °C ${kgTxt(k * 15, 2)}/h · a 35 °C ${kgTxt(k * 35, 2)}/h`;
+    };
     const filasV = C.VARIABLES_STOCK.map(([k, etq, uni, para]) => {
-      const datos = k === 'produccion_kg_dia' ? prodDatos
-        : k === 'derretimiento_kg_h_c' && par[k] != null
-          ? (!par.ubicacion ? 'Falta cargar la ubicación: se usa el fijo'
-            : conTemp ? `Ahora ${kgTxt(mAhora, 2)}/h${Tahora != null ? ' con ' + numFmt.format(Tahora) + ' °C' : ''} · a 15 °C ${kgTxt(par[k] * 15, 2)}/h · a 35 °C ${kgTxt(par[k] * 35, 2)}/h`
-            : 'Esperando la temperatura: mientras tanto se usa el fijo')
-        : '—';
-      const valor = par[k] == null ? '—' : `<b>${k === 'derretimiento_kg_h_c' ? kFmt(par[k]) : numFmt.format(par[k])}</b> ${esc(uni)}`;
-      const origen = ORIGEN[par.fuente[k]] + (par.fuente[k] === 'por_defecto' ? ' (' + numFmt.format(C.STOCK_DEFECTO[k]) + ')' : par.fuente[k] === 'sin_cargar' ? ' (se usa el fijo)' : '');
+      const datos = k === 'produccion_kg_dia' ? prodDatos : k === 'derretimiento_kg_h_c' ? kDatosTxt()
+        : k === 'kg_tanda' ? (tablaP.tanda ? (tablaP.tanda.kgDatos != null ? `Los datos dan ${kgTxt(tablaP.tanda.kgDatos, 1)} por tanda` : '—') + ` · una tanda tarda ${numFmt.format(Math.round(tablaP.tanda.minutos20 * 10) / 10)} min a 20 °C (${tablaP.ciclos} medidas)` : 'Hacen falta la ubicación y al menos ' + C.AJUSTE_PROD.minCiclos + ' tandas medidas') : '—';
+      const v = parM[k], f = (parM.fuente || {})[k];
+      const valor = v == null ? '—' : `<b>${k === 'derretimiento_kg_h_c' ? kFmt(v) : numFmt.format(v)}</b> ${esc(uni)}`;
+      const origen = ORIGEN[f] + (f === 'por_defecto' ? ' (' + numFmt.format(C.STOCK_DEFECTO[k]) + ')' : f === 'sin_cargar' ? (k === 'kg_tanda' ? '' : ' (se usa el fijo)') : '');
       return `<tr><td><b>${esc(etq)}</b><br><span class="muted">${esc(para)}</span></td><td class="num">${valor}</td><td>${origen}</td><td>${datos}</td></tr>`;
     }).join('') + `<tr><td><b>Ubicación para la temperatura</b><br><span class="muted">Ciudad de la máquina: de ahí sale la temperatura de cada hora (Open-Meteo).</span></td>
-      <td class="num">${par.ubicacion ? esc(par.ubicacion.ciudad || '') + ' <span class="muted">(' + par.ubicacion.lat + ', ' + par.ubicacion.lon + ')</span>' : '—'}</td>
-      <td>${par.ubicacion ? 'Cargado' : 'Sin cargar'}</td><td>${Thora != null ? 'Ahora ' + numFmt.format(Thora) + ' °C' : (par.ubicacion ? 'Esperando la temperatura' : '—')}</td></tr>`;
+      <td class="num">${parM.ubicacion ? esc(parM.ubicacion.ciudad || '') + ' <span class="muted">(' + parM.ubicacion.lat + ', ' + parM.ubicacion.lon + ')</span>' : '—'}</td>
+      <td>${parM.ubicacion ? 'Cargado' : 'Sin cargar'}</td><td>${Thora != null ? 'Ahora ' + numFmt.format(Thora) + ' °C' : (parM.ubicacion ? 'Esperando la temperatura' : 'Sin ubicación no hay temperatura: no se usa la tabla')}</td></tr>`;
     const origenP = st.conTabla && Thora != null ? 'Tabla de temperatura' : 'Producción cargada';
-    const derivadas = `<tr><td>Producción por hora, ahora</td><td class="num">${kgTxt(pAhora, 2)}/h</td><td>${origenP}</td><td>${par.produccion_kg_h !== pAhora ? 'Cargada: ' + kgTxt(par.produccion_kg_h, 2) + '/h' : '—'}</td></tr>
+    const derivadas = `<tr><td>Producción por hora, ahora</td><td class="num">${kgTxt(pAhora, 2)}/h</td><td>${origenP}</td><td>${par.produccion_kg_h !== pAhora ? 'Cargada: ' + kgTxt(par.produccion_kg_h, 2) + '/h a 20 °C' : '—'}</td></tr>
       <tr><td>Ganancia neta fabricando (producción − derretimiento ${conTemp ? 'de ahora' : 'fijo'})</td><td class="num">${kgTxt(pAhora - mAhora, 2)}/h</td><td>Calculado</td><td>—</td></tr>
       <tr><td>Llenado desde vacío sin ventas</td><td class="num">${llT != null ? horasTxt(llT) : 'No se llena'}</td><td>Calculado</td><td>${pd ? 'Último medido: ' + horasTxt(pd.ultimo.marcha / H_) + ' fabricando (' + horasTxt(pd.ultimo.dur / H_) + ' en total)' : 'Sin llenados desde vacío registrados'}</td></tr>`;
     h += tarjeta('Variables del modelo' + titulo, `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Variable</th><th class="num">Valor que se usa</th><th>Origen</th><th>Según los datos de la máquina</th></tr></thead><tbody>${filasV}${derivadas}</tbody></table></div>${boton}`,
-      { ancha: true, ayuda: 'Los valores por defecto sirven hasta que cargues los de esta máquina. La producción que usa el stock es la de la tabla de arriba, no este número fijo: el fijo queda como referencia a 20 °C cuando un tramo no tiene mediciones.' });
+      { ancha: true, ayuda: 'Los valores por defecto sirven hasta que cargues los de esta máquina. La producción que usa el stock es la de la tabla de arriba: el valor cargado es la referencia a 20 °C para los tramos sin datos. El derretimiento por grado sale de los datos cuando hay suficientes intervalos entre avisos; si no, se usa el cargado.' });
   }
   return h + '</div>';
 }
@@ -2184,7 +2210,7 @@ function tablaSeguimiento(maqs, t0) {
     return `<tr><td><b>${esc(m.nombre || m.id)}</b><br><span class="muted">${esc(m.sede || '')}</span></td>
       <td><span class="chip h-${est.clave}">${esc(est.txt)}</span></td>
       <td>${lineasConexionSimple(m).map(([k, t]) => `${esc(k)}: ${esc(t)}`).join('<br>')}</td>
-      <td>${hielo ? esc(V.textoHielo(hielo.sinDato ? {} : hielo)) : '—'}</td>
+      <td>${hielo ? esc(V.textoHielo(hielo.sinDato ? { desconocido: hielo.desconocido } : hielo)) : '—'}</td>
       <td class="num"${claseB}>${bolsas}</td>
       <td class="num">${deHoy.length}${S.verDinero && deHoy.length ? ' · ' + pesos(plata) : ''}</td>
       <td>${ult ? C.fechaHoraTxt(ult.fecha_ms) : 'Sin ventas'}</td>

@@ -64,7 +64,8 @@ export function textoTieneProhibido(texto) {
 const kgFmt = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 0 });
 
 // Resultado del hielo, sin decir cómo se llegó. kg y % redondeados.
-export function textoHielo({ kg, pct, capacidad } = {}) {
+export function textoHielo({ kg, pct, capacidad, desconocido } = {}) {
+  if (desconocido) return 'Sin dato: estuvo apagada o sin conexión';
   if (kg == null || pct == null || !(capacidad > 0)) return 'Sin dato de hielo';
   return `${kgFmt.format(Math.round(kg))} kg · ${Math.round(pct * 100)} % · de ${kgFmt.format(Math.round(capacidad))} kg`;
 }

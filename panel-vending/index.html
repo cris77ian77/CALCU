@@ -249,6 +249,7 @@ details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { 
 .prod-barra s.sin_conexion, .prod-ley i.sin_conexion { background: repeating-linear-gradient(135deg, #6b7280 0 3px, transparent 3px 6px); border: 1px solid #6b7280; }
 .prod-kpi.parada { border-left-color: #9aa3b2; } .prod-kpi.sin_conexion { border-left-color: #6b7280; border-left-style: dashed; }
 .svg .bnd.sin_conexion { fill: #6b7280; opacity: .16; }
+.svg .bnd.sin_stock { fill: #6b7280; opacity: .22; } .prod-ley i.sin_stock { background: repeating-linear-gradient(45deg, #6b7280 0 2px, transparent 2px 5px); border: 1px solid #6b7280; }
 .prod-barra .ahora { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--tinta); }
 .prod-escala { display: grid; grid-template-columns: 74px 1fr 76px; gap: 8px; font-size: .7rem; color: var(--muted); }
 .prod-escala div { position: relative; height: 14px; } .prod-escala div span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
@@ -390,6 +391,6 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <footer class="pie-app"><span>Vending Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
-<script type="module" src="./app.js?v=3.15.0"></script>
+<script type="module" src="./app.js?v=3.16.0"></script>
 </body>
 </html>

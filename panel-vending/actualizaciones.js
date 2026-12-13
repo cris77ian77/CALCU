@@ -5,6 +5,16 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR'
 
 export const ACTUALIZACIONES = [
+  { fecha: '13/12/2026', version: '3.16.0', partes: ['Panel'], respaldo: '20261213-1023-antes-de-stock-por-tandas-316', titulo: 'Stock de hielo: tandas, escalones y «sin dato» tras un corte',
+    cambios: [
+      'La producción se calcula por tandas: cada tanda hace siempre los mismos kilos y lo que cambia con el calor es cuánto tarda (medido en cada «Fabricando» → «Depósito lleno»).',
+      'El gráfico del stock sube en escalones, una tanda a la vez, en lugar de una línea continua.',
+      'Los kilos por tanda y el derretimiento por grado se aprenden con todos los avisos de lleno y vacío de la máquina.',
+      'Si la máquina estuvo apagada o sin conexión más de 15 minutos, el stock queda «sin dato» hasta el próximo aviso de lleno o falta de hielo.',
+      'Nueva variable «Kilos por tanda»: vacía sale de los datos; cargada (pesada o de otra máquina igual) queda fija y los datos solo calculan el derretimiento.',
+      'Los intervalos que no cierran por más de 24 kg (una falla, una limpieza) no cuentan para el cálculo.',
+      'Se sacó la comparación con la producción fija.',
+    ] },
   { fecha: '13/12/2026', version: '3.15.0', partes: ['Panel', 'Servidor de hielo', 'Avisos', 'Reglas de acceso'], respaldo: '20261213-0933-estado-en-produccion-antes-de-mejoras-315',
     titulo: 'Bolsas, seguimiento de todas las máquinas y notas internas',
     cambios: [

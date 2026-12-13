@@ -120,7 +120,11 @@ export function dispersion(puntos, { fmtTip }) {
 // Línea en el tiempo (stock del depósito). serie [{ ms, kg }] · bandas [{ desde, hasta, clase }] detrás (marcha, falla)
 // · marcas [{ ms, kg, clase, tip }] (avisos de la máquina) · muestras [{ desde, hasta, tip }] (zonas para el tooltip) · ticks [{ ms, et }]
 export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], muestras = [], ticks = [], fmtY = v => v, alto = 240, ancho: W = 720, vacio = 'Sin datos' }) {
-  if (!serie.length || hasta <= desde) return `<div class="vacio">${esc(vacio)}</div>`;
+  // un punto con kg null corta la línea (tramo sin dato): cada pedazo se dibuja aparte
+  const tramos = [];
+  for (const p of serie) { if (p.kg == null) { if (tramos.length && tramos[tramos.length - 1].length) tramos.push([]); } else { if (!tramos.length) tramos.push([]); tramos[tramos.length - 1].push(p); } }
+  const pedazos = tramos.filter(t => t.length);
+  if (!pedazos.length || hasta <= desde) return `<div class="vacio">${esc(vacio)}</div>`;
   const H = alto, ml = 44, mr = 10, mt = 12, mb = 26;
   const paso = escalon(max || 1), top = Math.ceil((max || 1) / paso) * paso;
   const X = ms => ml + (W - ml - mr) * Math.min(1, Math.max(0, (ms - desde) / (hasta - desde)));
@@ -129,9 +133,11 @@ export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], mues
   for (const b of bandas) if (b.hasta > desde && b.desde < hasta) s += `<rect x="${X(b.desde)}" y="${mt}" width="${Math.max(0.5, X(b.hasta) - X(b.desde))}" height="${H - mt - mb}" class="bnd ${b.clase}"/>`;
   for (let v = 0; v <= top + 1e-9; v += paso) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="${v ? 'grid' : 'base'}"/><text x="${ml - 6}" y="${Y(v) + 4}" class="eje" text-anchor="end">${esc(fmtY(v))}</text>`;
   if (max) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(max)}" y2="${Y(max)}" class="tope"/>`;
-  const d = serie.map((p, i) => (i ? 'L' : 'M') + X(p.ms).toFixed(1) + ',' + Y(p.kg).toFixed(1)).join('');
-  const ult = serie[serie.length - 1], pri = serie[0];
-  s += `<path d="${d}L${X(ult.ms).toFixed(1)},${Y(0)}L${X(pri.ms).toFixed(1)},${Y(0)}Z" class="area"/><path d="${d}" class="lin"/>`;
+  for (const t of pedazos) {
+    const d = t.map((p, i) => (i ? 'L' : 'M') + X(p.ms).toFixed(1) + ',' + Y(p.kg).toFixed(1)).join('');
+    const ult = t[t.length - 1], pri = t[0];
+    s += `<path d="${d}L${X(ult.ms).toFixed(1)},${Y(0)}L${X(pri.ms).toFixed(1)},${Y(0)}Z" class="area"/><path d="${d}" class="lin"/>`;
+  }
   for (const t of ticks) s += `<text x="${X(t.ms)}" y="${H - 8}" class="eje" text-anchor="middle">${esc(t.et)}</text>`;
   for (const m of muestras) s += `<rect x="${X(m.desde)}" y="${mt}" width="${Math.max(0.5, X(m.hasta) - X(m.desde))}" height="${H - mt - mb}" class="hit" data-tip="${esc(m.tip)}"/>`;
   for (const m of marcas) s += `<circle cx="${X(m.ms)}" cy="${Y(m.kg)}" r="5" class="mk ${m.clase}" data-tip="${esc(m.tip)}"/>`;
