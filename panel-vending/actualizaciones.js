@@ -5,6 +5,15 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR'
 
 export const ACTUALIZACIONES = [
+  { fecha: '13/12/2026', version: '3.18.0', partes: ['Panel', 'Avisos'], respaldo: '20261213-2029-antes-de-318-tandas-lentas', titulo: 'Tandas lentas, sobrante del lleno y avisos con el mismo cálculo',
+    cambios: [
+      'Tandas lentas: si una corrida de fabricación tarda más de 30 min por tanda (más una tanda de margen), se marca en la solapa Stock y se puede avisar («Las tandas tardan más de 30 min» en Notificaciones). En la historia de la 03 marca justo las protecciones por presión y el 30/11; en la 07, ninguna.',
+      'Sobrante del lleno: la última tanda cae entera, así que con «Depósito lleno» el hielo queda entre lleno y lleno + una tanda. El error de la 07 contra los avisos nuevos baja de 2,6 a 1,4 kg.',
+      'Un cobro que la máquina no registró no sacó hielo: no toca el stock y ya no impide aprender de ese tramo.',
+      '«Pago cobrado y la máquina no entregó» se avisa solo si la máquina está en un cliente (en la planta, de prueba, es normal) y ahora también en las máquinas con QR propio, como la 07.',
+      'Las máquinas sin cliente cargado están en la planta (La República 7951, Rosario): sin ubicación cargada usan esa para la temperatura.',
+      'El servicio de avisos calcula el stock igual que la solapa Stock (tandas, temperatura, cortes) y no avisa «poco hielo» cuando el stock es «sin dato».',
+    ] },
   { fecha: '13/12/2026', version: '3.17.0', partes: ['Panel'], respaldo: '20261213-1053-antes-de-317-y-maquinas-iguales', titulo: 'Derretimiento según el hielo que hay',
     cambios: [
       'Lo que se derrite depende de los kilos que hay en el depósito: lleno se derrite lo de la tabla, con la mitad la mitad y vacío nada.',

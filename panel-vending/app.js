@@ -9,7 +9,7 @@ import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
 
-export const VERSION_PANEL = '3.17.0';
+export const VERSION_PANEL = '3.18.0';
 export const FECHA_PANEL = '13/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -1318,6 +1318,18 @@ function vStock() {
           ${caja('marcha', 'Si sigue fabricando', neto >= 0 ? 'Alcanza' : '~' + horasTxt(a.kg / -neto), siFabrica)}
           ${cajaBolsas}
         </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (${st.conTabla && Thora != null && tablaP.tanda ? `de a una tanda de ${kgTxt(tablaP.tanda.kg, 1)}, que cae al terminar; con ${numFmt.format(Thora)} °C cada tanda tarda ${numFmt.format(Math.round(tablaP.tanda.minutos(Thora) * 10) / 10)} min, ${kgTxt(pAhora, 1)}/h` : st.conTabla && Thora != null ? `cada hora, los kg/h del tramo de esa temperatura en la tabla de abajo; ahora ${kgTxt(pAhora, 2)}/h${bandaAhora ? ` (${bandaAhora.desde}–${bandaAhora.hasta} °C)` : ''}` : `horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h, la producción cargada, hasta que llegue la temperatura`}) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(parM.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)} con el depósito lleno, y proporcionalmente menos con menos hielo; ahora ${kgTxt(mHay, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo». Mientras dice «Falta hielo» el depósito está en 0 (aunque ya esté fabricando). Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. ${reglaHueco} El margen crece con el tiempo desde el último aviso.` });
+    }
+    // 1b) tandas lentas: cada tanda tiene hasta 30 min (13/12/2026)
+    const ct = C.controlTandas(parM, st, vs, tablaP, t0, temp);
+    if (ct.corridas.length) {
+      const lentasP = ct.lentas.filter(c => c.hasta > r.desde && c.desde < r.hasta);
+      const lin = c => `<li>${esc(C.fechaHoraTxt(c.desde))} → ${c.abierta ? 'sigue fabricando' : esc(C.fechaHoraTxt(c.hasta))}: <b>${horasTxt(c.minutos / 60)}</b> fabricando para ${c.necesarias} ${c.necesarias === 1 ? 'tanda' : 'tandas'} (~${kgTxt(c.faltaKg)}) · ${numFmt.format(Math.round(c.porTanda))} min por tanda${c.termina === 'lleno' ? ' · terminó lleno' : ''}</li>`;
+      const ahoraLenta = ct.actual && ct.actual.lenta;
+      h += tarjeta('Tiempo de las tandas' + titulo, `
+        ${ahoraLenta ? `<div class="prod-kpis">${caja('falla', 'Está tardando de más', horasTxt(ct.actual.minutos / 60) + ' fabricando', `hacían falta ${ct.actual.necesarias} ${ct.actual.necesarias === 1 ? 'tanda' : 'tandas'} (~${kgTxt(ct.actual.faltaKg)}); con 30 min por tanda y una de margen ya tendría que haber terminado. Revisar el agua, el condensador y el gas.`)}</div>` : ''}
+        ${lentasP.length ? `<p>Corridas que tardaron de más en el período:</p><ul>${lentasP.map(lin).join('')}</ul>`
+          : `<p class="muted">${ahoraLenta ? 'Antes de esta, ninguna' : 'Ninguna'} corrida tardó de más en el período.</p>`}`,
+        { ancha: true, ayuda: `Una tanda normal tarda unos ${tablaP.tanda ? numFmt.format(Math.round(tablaP.tanda.minutos20)) : '15 a 20'} min. La máquina no avisa cada tanda, solo cuándo empieza a fabricar y cuándo se llena; por eso se mira la corrida entera. Con el hielo que faltaba al arrancar, lo vendido y lo derretido se sabe cuántas tandas hacían falta. Cada una tiene hasta ${ct.limiteMin} min, más una tanda de margen (a veces el depósito pide una más). Si la corrida dura más, se marca y se avisa («Las tandas tardan más de 30 min» en Notificaciones): puede ser falta de agua, condensador sucio, poco gas o una protección que salta.` });
     }
     // 2) en el período
     if (!st.sinAncla) {

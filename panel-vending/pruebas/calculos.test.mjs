@@ -245,7 +245,11 @@ test('stock de hielo: derretimiento por grado con la temperatura de cada hora', 
   // sin ubicación o sin k: se usa el fijo aunque haya temperatura
   const fijo = C.parametrosStock({ stock: base }), T25 = () => 25;
   assert.equal(fijo.derretimiento_kg_h_c, null); assert.equal(fijo.fuente.derretimiento_kg_h_c, 'sin_cargar');
-  assert.equal(C.usaTemperatura(C.parametrosStock({ stock: { ...base, derretimiento_kg_h_c: 0.04 } }), T25), false);
+  // sin ubicación cargada: en un cliente no hay temperatura; sin cliente está en la planta (Rosario) y sí
+  assert.equal(C.usaTemperatura(C.parametrosStock({ cliente: 'Shell', stock: { ...base, derretimiento_kg_h_c: 0.04 } }), T25), false);
+  const enPlanta = C.parametrosStock({ stock: { ...base, derretimiento_kg_h_c: 0.04 } });
+  assert.deepEqual(enPlanta.ubicacion, C.UBICACION_PLANTA); assert.equal(enPlanta.fuente.ubicacion, 'por_defecto');
+  assert.equal(C.usaTemperatura(enPlanta, T25), true);
   const par = C.parametrosStock({ stock: { ...base, derretimiento_kg_h_c: 0.04, ciudad: 'Rosario', lat: -32.95, lon: -60.66 } });
   assert.deepEqual(par.ubicacion, { ciudad: 'Rosario', lat: -32.95, lon: -60.66 });
   assert.equal(C.usaTemperatura(par, T25), true); assert.equal(C.usaTemperatura(par, null), false);
@@ -307,8 +311,8 @@ test('dos sistemas: cobro (ESP32 o Point) y máquina (placa PukuiCloud) por sepa
 test('notificaciones: avisos según la máquina y WhatsApp en formato internacional', () => {
   const ev = m => C.eventosNotif(m).map(e => e.k);
   assert.deepEqual(ev({ id: 'VENDING-1' }), ['venta', 'resumen_dia', 'cobro_conexion', 'pago_sin_entrega']);
-  assert.deepEqual(ev({ id: 'HIELO-X', tipo: 'hielo' }), ['venta', 'resumen_dia', 'maquina_conexion', 'maquina_falla', 'stock_bajo', 'bolsas_bajas']);
-  assert.equal(ev({ id: 'VENDING-2', tipo: 'hielo' }).length, 8);                 // cobro aparte + placa: todos
+  assert.deepEqual(ev({ id: 'HIELO-X', tipo: 'hielo' }), ['venta', 'resumen_dia', 'maquina_conexion', 'maquina_falla', 'stock_bajo', 'tanda_lenta', 'bolsas_bajas']);
+  assert.equal(ev({ id: 'VENDING-2', tipo: 'hielo' }).length, 9);                 // cobro aparte + placa: todos
   assert.deepEqual(C.normalizarWhatsapp('+54 9 341 123-4567'), { ok: true, numero: '5493411234567' });
   assert.deepEqual(C.normalizarWhatsapp(''), { ok: true, numero: '' });
   assert.equal(C.normalizarWhatsapp('0341 15 1234567').ok, false);
@@ -543,7 +547,7 @@ test('tabla de producción: aprende los kg/h y el derretimiento con los interval
   assert.equal(pocos.kFuente, 'cargado'); assert.equal(pocos.k, 0.04);
 }));
 
-test('tabla de producción: un intervalo raro pesa poco, uno con hueco o con venta sin pesar no entra', sinTandas(() => {
+test('tabla de producción: un intervalo raro pesa poco, uno con hueco no entra y uno con un cobro que la máquina no registró sí', sinTandas(() => {
   const sim = simulada();
   const par = C.parametrosStock({ stock: { capacidad_kg: 80, produccion_kg_dia: 480, derretimiento_kg_h: 0.5 } });
   const base = C.tablaProduccion(par, sim.eventos, sim.ventas, sim.ahora, sim.temp);
@@ -555,9 +559,11 @@ test('tabla de producción: un intervalo raro pesa poco, uno con hueco o con ven
   // un corte de 20 min en el primer intervalo: ese no se usa
   const ex = { cortes: [{ desde_ms: sim.eventos[0].ms + 600000, hasta_ms: sim.eventos[0].ms + 600000 + 20 * 60000 }] };
   assert.equal(C.intervalosProduccion(par, sim.eventos, sim.ventas, sim.ahora, sim.temp, ex).length, 16);
-  // una venta sin pesar sola: no se sabe cuánto salió, el intervalo no se usa…
+  // una venta cobrada que la máquina no registró: no salió hielo (13/12), el intervalo se usa igual…
   const cat = { kg: 3, kg_origen: 'catalogo', fecha_ms: sim.eventos[0].ms + 2 * 3600000, estado_pago: 'aprobado', prueba: false };
-  assert.equal(C.intervalosProduccion(par, sim.eventos, [...sim.ventas, cat], sim.ahora, sim.temp).length, 16);
+  assert.equal(C.intervalosProduccion(par, sim.eventos, [...sim.ventas, cat], sim.ahora, sim.temp).length, 17);
+  // (como era antes: no se sabía cuánto salió y el intervalo no se usaba)
+  assert.equal(C.intervalosProduccion(par, sim.eventos, [...sim.ventas, cat], sim.ahora, sim.temp, { ignorarSinRegistro: false }).length, 16);
   // …pero si a menos de 5 min hay una pesada, es la misma venta registrada dos veces
   const doble = { ...cat, fecha_ms: sim.ventas[0].fecha_ms + 60000 };
   assert.equal(C.intervalosProduccion(par, sim.eventos, [...sim.ventas, doble], sim.ahora, sim.temp).length, 17);
@@ -706,4 +712,26 @@ test('temperatura horaria: el archivo histórico y el pronóstico se unen, y el 
   assert.equal(u.temp(h2 * 1000), 22);
   assert.equal(u.desde, h0 * 1000);
   assert.equal(u.temp((h0 - 3600) * 1000), null);
+});
+
+test('tandas lentas: 30 min por tanda que hacía falta, más una de margen (13/12)', () => {
+  const M = 60000, t = AR('2026-12-10T10:00:00'), par = { capacidad_kg: 75, derretimiento_kg_h: 0, derretimiento_kg_h_c: null, ubicacion: null };
+  const tabla = { tanda: { kg: 6, minutos: () => 18 } };
+  // lleno 75 → parada → vende 20 kg → fabrica 100 min → lleno: hacían falta 4 tandas (20 kg) → hasta 150 min: bien
+  const st = (marchaMin, kgArranque, abierta = false) => ({ sinAncla: false, serieCompleta: [{ ms: t - 60 * M, kg: kgArranque }, { ms: t + 1e9, kg: kgArranque }],
+    tramos: [{ desde: t - 60 * M, hasta: t, estado: 'lleno' }, { desde: t, hasta: t + marchaMin * M, estado: 'marcha' }, ...(abierta ? [] : [{ desde: t + marchaMin * M, hasta: t + 1e9, estado: 'lleno' }])] });
+  let c = C.controlTandas(par, st(100, 55), [], tabla, t + 200 * M);
+  assert.equal(c.corridas.length, 1); assert.equal(c.corridas[0].necesarias, 4); assert.equal(c.lentas.length, 0);
+  // casi lleno (faltaban 3 kg): 1 tanda + 1 de margen = 60 min. 34 min (dos tandas normales) está bien; 70 min, lenta
+  assert.equal(C.controlTandas(par, st(34, 72), [], tabla, t + 200 * M).lentas.length, 0);
+  c = C.controlTandas(par, st(70, 72), [], tabla, t + 200 * M);
+  assert.equal(c.lentas.length, 1); assert.equal(c.lentas[0].termina, 'lleno');
+  // sigue fabricando hace 61 min: lenta y abierta
+  c = C.controlTandas(par, st(61, 72, true), [], tabla, t + 61 * M);
+  assert.ok(c.actual && c.actual.abierta && c.actual.lenta);
+  // una venta pesada en el medio suma tandas
+  const v = { kg: 12, kg_origen: 'maquina', fecha_ms: t + 5 * M, estado_pago: 'aprobado', prueba: false };
+  assert.equal(C.controlTandas(par, st(70, 72), [v], tabla, t + 200 * M).lentas.length, 0);
+  // sin tabla por tandas no se controla
+  assert.equal(C.controlTandas(par, st(70, 72), [], { tanda: null }, t + 200 * M).corridas.length, 0);
 });
