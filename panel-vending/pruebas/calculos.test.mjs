@@ -305,8 +305,8 @@ test('dos sistemas: cobro (ESP32 o Point) y máquina (placa PukuiCloud) por sepa
 test('notificaciones: avisos según la máquina y WhatsApp en formato internacional', () => {
   const ev = m => C.eventosNotif(m).map(e => e.k);
   assert.deepEqual(ev({ id: 'VENDING-1' }), ['venta', 'resumen_dia', 'cobro_conexion', 'pago_sin_entrega']);
-  assert.deepEqual(ev({ id: 'HIELO-X', tipo: 'hielo' }), ['venta', 'resumen_dia', 'maquina_conexion', 'maquina_falla', 'stock_bajo']);
-  assert.equal(ev({ id: 'VENDING-2', tipo: 'hielo' }).length, 7);                 // cobro aparte + placa: todos
+  assert.deepEqual(ev({ id: 'HIELO-X', tipo: 'hielo' }), ['venta', 'resumen_dia', 'maquina_conexion', 'maquina_falla', 'stock_bajo', 'bolsas_bajas']);
+  assert.equal(ev({ id: 'VENDING-2', tipo: 'hielo' }).length, 8);                 // cobro aparte + placa: todos
   assert.deepEqual(C.normalizarWhatsapp('+54 9 341 123-4567'), { ok: true, numero: '5493411234567' });
   assert.deepEqual(C.normalizarWhatsapp(''), { ok: true, numero: '' });
   assert.equal(C.normalizarWhatsapp('0341 15 1234567').ok, false);

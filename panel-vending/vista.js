@@ -25,7 +25,7 @@ export function esVistaSimple({ rol, acceso, demoSimple }) {
 
 // Solapas de la simple. El resto del panel completo queda oculto.
 export const TABS_SIMPLE = ['inicio', 'ventas', 'horarios', 'avisos'];
-export const TABS_OCULTAS_EN_SIMPLE = ['estado', 'eventos', 'stock', 'costos', 'cierres', 'facturas', 'maquinas', 'notificaciones', 'accesos'];
+export const TABS_OCULTAS_EN_SIMPLE = ['estado', 'eventos', 'stock', 'costos', 'cierres', 'facturas', 'maquinas', 'notificaciones', 'accesos', 'actualizaciones'];
 
 // Inventario para no irse de la proporción pedida (cerca de un tercio a la mitad de la completa)
 // y para no colar la cocina del cálculo.

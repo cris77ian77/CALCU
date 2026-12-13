@@ -7,9 +7,10 @@ import * as Ui from './ui-estado.js';
 import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
 import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
+import { ACTUALIZACIONES } from './actualizaciones.js';
 
-export const VERSION_PANEL = '3.14.0';
-export const FECHA_PANEL = '06/12/2026';
+export const VERSION_PANEL = '3.15.0';
+export const FECHA_PANEL = '13/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
@@ -29,6 +30,7 @@ const S = {
   eventos: new Map(), comandos: new Map(),   // máquinas de hielo: historial de la máquina y comandos enviados desde el panel
   estados: new Map(),                        // máquinas de hielo: cambios de estado que guarda el servidor (vending_estados)
   comandosQr: new Map(),                     // cambios de precios del QR de la Vending 1 (solo admin)
+  notasMaq: {},                              // notas y contactos internos por máquina (vending_maquinas_notas, solo admin)
   periodo: 'hoy', desdeTxt: '', hastaTxt: '', f: { sede: '', maquina: '', producto: '', medio: '' },
   elegida: null,            // null = todavía no eligió; '' = todas; id = una máquina
   tab: 'inicio', serieVal: 'ventas', filtroLista: '',
@@ -204,7 +206,7 @@ function arrancarDatos() {
   if (ids && ids.length === 1) S.elegida = ids[0];
   else if (pedida != null && (pedida === '' || !ids || ids.includes(pedida))) S.elegida = pedida;
   suscribirMaquinas();
-  if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); }
+  if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); suscribirNotasMaq(); }
   suscribirPeriodo();
   suscribirFacturas();
   mostrarPanel();
@@ -255,6 +257,14 @@ function suscribirAccesos() {
   S.desuscribir.push(onSnapshot(collection(fb.db, 'vending_accesos'), snap => {
     S.accesos = []; snap.forEach(d => S.accesos.push({ email: d.id, ...d.data() })); pedirRender();
   }, e => console.warn('accesos', e.code)));
+}
+// Notas y contactos internos de cada máquina (13/12/2026): van en una colección aparte porque vending_maquinas la leen
+// también los clientes con acceso a esa máquina; esta la lee y la escribe solo el admin (Polair).
+function suscribirNotasMaq() {
+  const { collection, onSnapshot } = fb.fs;
+  S.desuscribir.push(onSnapshot(collection(fb.db, 'vending_maquinas_notas'), snap => {
+    S.notasMaq = {}; snap.forEach(d => { S.notasMaq[d.id] = d.data(); }); pedirRender();
+  }, e => console.warn('notas de máquinas', e.code)));
 }
 // Órdenes de precios del QR (Vending 1) de los últimos 30 días, con el resultado que anota el servidor.
 function suscribirComandosQr() {
@@ -540,7 +550,7 @@ function aplicarTabs() {
   const ocultar = {
     estado: simple || !conHielo, eventos: simple || !conHielo, stock: simple || !conHielo,
     costos: simple || !conHielo || !S.verDinero, cierres: simple, maquinas: simple, notificaciones: simple,
-    accesos: simple || S.rol !== 'admin', avisos: !simple, facturas: simple || !S.verDinero,
+    accesos: simple || S.rol !== 'admin', actualizaciones: simple || S.rol !== 'admin', avisos: !simple, facturas: simple || !S.verDinero,
   };
   for (const [k, hidden] of Object.entries(ocultar)) {
     const b = document.querySelector(`.tabs [data-tab="${k}"]`);
@@ -572,7 +582,7 @@ function render() {
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
   const vistas = esSimple()
     ? { inicio: vInicioSimple, ventas: vVentasSimple, horarios: vHorarios, avisos: vAvisos }
-    : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, facturas: vFacturas, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos };
+    : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, facturas: vFacturas, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos, actualizaciones: vActualizaciones };
   $('#contenido').innerHTML = (vistas[S.tab] || (esSimple() ? vInicioSimple : vInicio))();
   restaurarUi($('#contenido'));
 }
@@ -800,6 +810,17 @@ function valoresAjustes(cf0) {                           // { clave: [tipo, etiq
   for (const c of cf.canales || []) for (const [k, etq, tipo] of AJ_CANAL) out[`c${c.canal}_${k}`] = [tipo, nombreCanal(maq, c.canal, 'tecnico') + ' ' + etq, normAjuste(tipo, c[k], etq)];
   return out;
 }
+// Igual, pero las bolsas salen del estado que la máquina manda cada minuto: los ajustes se releen cada 6 h y la máquina
+// descuenta una bolsa por venta, así que el número de los ajustes puede estar muy atrasado (12/12/2026: mostraba 40 con 18 reales).
+function valoresAjustesMaq(m) {
+  const hl = m?.hielo || {}, val = valoresAjustes(hl.config || {});
+  if (val.bolsas && bolsasEnVivo(m) != null) val.bolsas = [val.bolsas[0], val.bolsas[1], String(hl.bolsas)];
+  return val;
+}
+function bolsasEnVivo(m) {
+  const hl = m?.hielo || {};
+  return hl.bolsas != null && Number.isFinite(Number(hl.bolsas)) && (hl.estado_ms || 0) >= (hl.config_ms || 0) ? Number(hl.bolsas) : null;
+}
 
 // Canales en uso arriba. Los de seleccion 0 van en un desplegable cerrado, que el redibujado recuerda si se abrió.
 function bloqueCanales(id, canales, fila, { form = false } = {}) {
@@ -952,8 +973,15 @@ function tarjetaMaquinaSimple(m) {
     <ul class="simple-cx">${lineasConexionSimple(m).map(([k, t]) => `<li><span>${esc(k)}</span> <b>${esc(t)}</b></li>`).join('')}</ul>
     <p class="simple-ult"><span class="muted">Última venta</span><b>${ult ? esc(ult.producto) + ' · ' + pesos(ult.monto) + '<br>' + C.fechaHoraTxt(ult.fecha_ms) : 'Sin ventas recientes'}</b></p>
     ${hielo ? `<div class="simple-hielo"><span class="muted">Hielo estimado</span><b>${esc(V.textoHielo(hielo.sinDato ? {} : hielo))}</b>${barra}</div>` : ''}
-    ${bolsas != null ? `<p class="simple-bolsas"><span class="muted">Bolsas en la máquina</span><b>${bolsas}</b></p>` : ''}
+    ${bolsas != null ? `<p class="simple-bolsas"><span class="muted">Bolsas en la máquina</span><b>${bolsas}${autonomiaSimple(m)}</b></p>` : ''}
   </article>`;
+}
+// «alcanzan ~X» de la vista simple: la estimación más corta (si se vende como el mejor día)
+function autonomiaSimple(m) {
+  const aut = C.autonomiaBolsas(todasVentas().filter(v => v.maquina_id === m.id), m.hielo?.bolsas, ahora());
+  if (!aut || aut.sinVentas || !Number.isFinite(aut.horasMin)) return '';
+  const av = C.avisoBolsas(m, aut);
+  return `<br><span class="muted">alcanzan ~${horasTxt(aut.horasMin)} en un día de mucha venta${av.bajas || av.poca_autonomia ? ' · hay que reponer' : ''}</span>`;
 }
 function vInicioSimple() {
   const maqs = maquinasVisibles();
@@ -1253,7 +1281,11 @@ function vStock() {
       const consumoH = rit.kgH + mAhora, neto = pAhora - mAhora - rit.kgH;
       const sinFabricar = consumoH > 0 ? a.kg / consumoH : null;
       const siFabrica = neto >= 0 ? 'La producción alcanza: se mantiene lleno' : 'Se vacía en ~' + horasTxt(a.kg / -neto);
-      const bolsasDias = hl.bolsas != null && rit.bolsasDia > 0 ? hl.bolsas / rit.bolsasDia : null;
+      const aut = C.autonomiaBolsas(vs, hl.bolsas, t0), avB = C.avisoBolsas(m, aut);
+      const bolsasSub = hl.bolsas == null ? 'La máquina no informó' : !aut || aut.sinVentas ? 'dato de la máquina · sin ventas en bolsa en 28 días'
+        : `al ritmo de esta semana (${numFmt.format(Math.round(aut.promedioDia * 10) / 10)} por día): ${aut.horasPromedio != null ? '~' + horasTxt(aut.horasPromedio) : 'sin ventas esta semana'}`
+          + ` · si se vende como el mejor día (${numFmt.format(aut.picoDia)} el ${C.fechaTxt(aut.picoFecha).slice(0, 5)}): ~${horasTxt(aut.horasPico)}`
+          + (avB.bajas || avB.poca_autonomia ? `<br><b>Hay que reponer bolsas</b> (aviso con ${avB.bajas ? numFmt.format(avB.cfg.umbral_bolsas) + ' bolsas o menos' : 'menos de ' + horasTxt(avB.cfg.umbral_horas) + ' de autonomía'})` : '');
       h += tarjeta('Stock estimado de hielo' + titulo, `
         <div class="prod-kpis">
           ${caja('lleno', 'Hielo en el depósito', '~' + kgTxt(a.kg), `de ${kgTxt(par.capacidad_kg)} · ${pctFmt.format(a.pct)} · ±${kgTxt(Math.max(1, a.margen))}<div class="st-medidor"><span style="width:${Math.round(a.pct * 100)}%"></span></div>`)}
@@ -1261,7 +1293,7 @@ function vStock() {
           ${caja('marcha', 'Desde ese aviso', '+' + kgTxt(b.producido) + ' / −' + kgTxt(b.vendido + b.derretido), `fabricó ${kgTxt(b.producido)} en ${horasTxt(b.horasMarcha)} · vendió ${kgTxt(b.vendido, 1)} en ${b.ventas} ventas · se derritieron ${kgTxt(b.derretido)}`)}
           ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(mAhora, 1)}/h de derretimiento (${esc(mTxt)})`)}
           ${caja('marcha', 'Si sigue fabricando', neto >= 0 ? 'Alcanza' : '~' + horasTxt(a.kg / -neto), siFabrica)}
-          ${caja('ciclo', 'Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', hl.bolsas == null ? 'La máquina no informó' : bolsasDias != null ? `dato de la máquina · alcanzan ~${horasTxt(bolsasDias * 24)} a ${numFmt.format(Math.round(rit.bolsasDia * 10) / 10)} por día` : 'dato de la máquina · sin ventas en bolsa en 7 días')}
+          ${caja(avB.bajas || avB.poca_autonomia ? 'falla' : 'ciclo', 'Bolsas en la máquina', hl.bolsas != null ? numFmt.format(hl.bolsas) : 'Sin dato', bolsasSub)}
         </div>`, { ancha: true, ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (${st.conTabla && Thora != null ? `cada hora, los kg/h del tramo de esa temperatura; ahora ${kgTxt(pAhora, 2)}/h${bandaAhora ? ` (${bandaAhora.desde}–${bandaAhora.hasta} °C)` : ''}` : `horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h, la producción cargada`}) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(par.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)}; ahora ${kgTxt(mAhora, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo» y está conectada: desenchufada o sin internet no suma. Mientras dice «Falta hielo» el depósito está en 0 (aunque ya esté fabricando). Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. El margen crece con el tiempo desde el último aviso.` });
       // 2) en el período
       const span = Math.min(r.hasta, t0) - r.desde;
@@ -1331,6 +1363,13 @@ function formStock(id) {
       <label>Ciudad de la máquina<input name="ciudad" value="${esc(s.ciudad ?? '')}" placeholder="Ej.: Rosario"><span class="muted">Solo para mostrar.</span></label>
       <label>Ubicación (latitud, longitud)<input name="ubicacion" value="${esc(s.lat != null && s.lon != null ? s.lat + ', ' + s.lon : '')}" placeholder="Ej.: -32.95, -60.66"><span class="muted">De ahí sale la temperatura de cada hora.</span></label>
       <p class="ayuda" style="grid-column:1/-1">Dejá vacío para usar el valor por defecto. El derretimiento por grado se calibra con los datos de la máquina.</p>
+      <h3 style="grid-column:1/-1;margin:.6em 0 0">Aviso de bolsas</h3>
+      <label>Avisar con esta cantidad de bolsas o menos<input name="umbral_bolsas" inputmode="numeric" value="${esc(m.bolsas_aviso?.umbral_bolsas ?? '')}" placeholder="Por defecto ${C.BOLSAS_AVISO_DEF.umbral_bolsas}"><span class="muted">Cada máquina puede tener el suyo (una que vende mucho necesita más margen).</span></label>
+      <label>Avisar si alcanzan para menos de (horas)<input name="umbral_horas" inputmode="numeric" value="${esc(m.bolsas_aviso?.umbral_horas ?? '')}" placeholder="Por defecto ${C.BOLSAS_AVISO_DEF.umbral_horas}"><span class="muted">Con el ritmo del mejor día de las últimas 4 semanas. 0 = no avisar por horas.</span></label>
+      <h3 style="grid-column:1/-1;margin:.6em 0 0">Mantenimiento del agua</h3>
+      <label>Cambio de filtro cada (kg vendidos)<input name="agua_cada_kg" inputmode="numeric" value="${esc(m.mantenimiento_agua?.cada_kg ?? '')}" placeholder="Vacío: no se sigue"><span class="muted">Según la dureza del agua del lugar.</span></label>
+      <label>Último cambio<input name="agua_ultimo" type="date" value="${m.mantenimiento_agua?.ultimo_ms ? C.claveDia(m.mantenimiento_agua.ultimo_ms) : ''}"><span class="muted">Desde ese día se cuentan los kg. Al cambiarlo, poné la fecha nueva.</span></label>
+      <p class="ayuda" style="grid-column:1/-1">El aviso «Pocas bolsas en la máquina» se elige por persona en la solapa Notificaciones (email o celular). Llega una vez y vuelve a avisar recién después de que se carguen bolsas.</p>
       <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
 }
 
@@ -1442,7 +1481,7 @@ function formCostos(id) {
 function formAjustes(id) {
   const m = S.maquinas[id] || {}, cf = m.hielo?.config || {};
   if (cf.formato !== 'ice' || !cf.raw) return avisar('Todavía no se leyeron los ajustes de esta máquina. Probá con «Actualizar ahora».');
-  const val = valoresAjustes(cf);
+  const val = valoresAjustesMaq(m);
   const inp = k => {
     const [tipo, etq, v] = val[k];
     if (/_seleccion$/.test(k)) return `<select name="${k}" aria-label="${esc(etq)}">${v == null ? '<option value="">Sin dato</option>' : ''}${Object.entries(SELECCION_TXT).map(([c, t]) =>
@@ -1458,8 +1497,10 @@ function formAjustes(id) {
           ${S.rol === 'admin' ? '<button type="button" class="btn" data-set="borrar">Borrar el set</button>' : ''}</div>
         <p class="ayuda" id="set-info">Cargar un set solo completa el formulario: no se envía nada hasta que apretás «Enviar a la máquina». Los valores que quedan distintos de los de la máquina se marcan en amarillo.</p></div>
       ${AJ_GENERALES.map(([k, etq]) => `<label>${esc(etq)}${inp(k)}</label>`).join('')}
+      ${val.bolsas ? `<label>Sumar bolsas (rollo parcial)<input name="sumar_bolsas" data-no-ajuste inputmode="numeric" placeholder="Ej.: 150" aria-label="Bolsas a sumar">
+        <span class="muted" id="sumar-bolsas-txt">Escribí cuántas cargaste y se suman a las ${esc(val.bolsas[2] ?? '0')} que tiene ahora.</span></label>` : ''}
       <div style="grid-column:1/-1"><h3>Canales</h3>${bloqueCanales(id, cfAjustes(cf).canales || [], c => `<tr class="${Number(c.seleccion) === 0 ? 'sin-uso' : ''}"><td>${esc(nombreCanal(m, c.canal, 'tecnico'))}</td>${AJ_CANAL.map(([k]) => `<td class="${k === 'seleccion' ? '' : 'num'}">${inp(`c${c.canal}_${k}`)}</td>`).join('')}</tr>`, { form: true })}</div>
-      <p class="ayuda" style="grid-column:1/-1">Leídos el ${C.fechaHoraTxt(m.hielo.config_ms)}. Solo se envían los valores que cambies. La máquina los toma en el momento, aunque haya alguien comprando, y también se pone en hora su reloj. Si alguien los cambió en la máquina mientras tanto, no se envía nada. El peso (AD) es la calibración de la balanza: cambialo solo después de medir con hielo y báscula.</p>
+      <p class="ayuda" style="grid-column:1/-1">Leídos el ${C.fechaHoraTxt(m.hielo.config_ms)}.${bolsasEnVivo(m) != null ? ` Las bolsas son las que informó la máquina el ${C.fechaHoraTxt(m.hielo.estado_ms)} (baja sola con cada venta; si se vende una mientras tanto, el cambio se graba igual).` : ''} Solo se envían los valores que cambies. La máquina los toma en el momento, aunque haya alguien comprando, y también se pone en hora su reloj. Si alguien los cambió en la máquina mientras tanto, no se envía nada. El peso (AD) es la calibración de la balanza: cambialo solo después de medir con hielo y báscula.</p>
       <div class="acc"><button class="btn primario">Enviar a la máquina</button></div><p class="form-msg"></p></form>`);
   cargarSetsAjustes();
 }
@@ -1481,7 +1522,7 @@ async function cargarSetsAjustes() {
   } catch (e) { sel.innerHTML = '<option value="">No se pudieron leer los sets</option>'; console.warn('sets', e.code || e); }
 }
 function marcarDistintos(f) {
-  const val = valoresAjustes(S.maquinas[f.dataset.id]?.hielo?.config || {});
+  const val = valoresAjustesMaq(S.maquinas[f.dataset.id]);
   let n = 0;
   for (const [k, [tipo, etq, actual]] of Object.entries(val)) {
     const el = f.elements[k]; if (!el) continue;
@@ -1838,6 +1879,7 @@ function vMaquinas() {
   if (!maqs.length) return tarjeta('Máquinas', '<div class="vacio">Todavía no hay máquinas cargadas.</div>' + (S.rol === 'admin' ? '<button class="btn" data-editar-maquina="">Agregar máquina</button>' : ''), { ancha: true });
   let h = S.rol === 'admin' && !S.elegida ? '<div class="barra-acc"><button class="btn" data-editar-maquina="">+ Agregar máquina</button></div>' : '';
   h += '<div class="grid">';
+  if (maqs.length > 1) h += tablaSeguimiento(maqs, t0);
   for (const m of maqs) {
     const t = m.tec || {}, hielo = C.esHielo(m);
     const suyas = todasVentas().filter(v => v.maquina_id === m.id && !v.prueba).sort((a, b) => b.fecha_ms - a.fecha_ms);
@@ -1863,6 +1905,7 @@ function vMaquinas() {
         ${dispM ? fila('Disponibilidad de la máquina', `<b>${pctFmt.format(dispM.pct)}</b> <span class="muted">sin conexión ${C.duracionTxt(dispM.fueraMs)}</span>`) : ''}
         ${fila(dos ? 'Disponibilidad del cobro' : 'Disponibilidad del período', disp ? `<b>${pctFmt.format(disp.pct)}</b> <span class="muted">sin conexión ${C.duracionTxt(disp.fueraMs)}</span>` : 'Sin datos de conexión')}
         ${fila('Instalada', m.instalada_ms ? C.fechaTxt(m.instalada_ms) : 'Sin dato')}
+        ${hielo ? filaAgua(m, suyas, t0, fila) : ''}
       </dl>
       ${htmlRoi(m, roi)}
       <h3>Desconexiones del período</h3>
@@ -1871,7 +1914,8 @@ function vMaquinas() {
       ${hielo && !C.tieneCobroAparte(m) ? `<h3>Precios y cantidades</h3><p class="muted">Se ven y se cambian en la pestaña <button class="btn-link" data-tab="estado">Estado</button> («Cambiar ajustes»), o en la pantalla de la máquina; cada venta guarda el importe y los kilos que registró la máquina.</p>` : `<h3>Catálogo vigente</h3>
       ${(t.productos || m.productos || []).length ? `<table class="tabla"><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Kg</th><th class="num">Bolsas</th></tr></thead><tbody>${(t.productos || m.productos).map(p => `<tr><td>${esc(p.nombre)} <span class="muted">${esc(p.detalle || '')}</span></td><td class="num">${pesos(p.precio)}</td><td class="num">${p.kg ?? 'Sin dato'}</td><td class="num">${p.bolsas ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table><p class="ayuda">Cada venta guarda el precio, los kilos y las bolsas que correspondían cuando se cobró.</p>` : '<div class="vacio">Sin dato</div>'}`}
       ${esQrFirebase(m) ? bloquePreciosQr(m) : ''}
-      ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button></div>` : ''}`);
+      ${S.rol === 'admin' ? bloqueNotasMaq(m) : ''}
+      ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button> <button class="btn" data-notas-maq="${esc(m.id)}">Notas y contactos</button></div>` : ''}`);
   }
   return h + '</div>';
 }
@@ -2008,6 +2052,18 @@ function leerFormNotif(f) {
 }
 
 // ---------- ACCESOS (admin) ----------
+// ---------- historial de actualizaciones (solo admin) ----------
+function vActualizaciones() {
+  if (S.rol !== 'admin') return vInicio();
+  const items = ACTUALIZACIONES.map(a => `<li class="act-item">
+      <div class="act-cab"><b>${esc(a.fecha)}${a.hora ? ' ' + esc(a.hora) : ''}</b>${a.version ? ` <span class="chip h-ok">v${esc(a.version)}</span>` : ''}
+        ${(a.partes || []).map(p => `<span class="chip">${esc(p)}</span>`).join(' ')}</div>
+      <div class="act-tit">${esc(a.titulo)}</div>
+      <ul>${(a.cambios || []).map(c => `<li>${esc(c)}</li>`).join('')}</ul>
+      ${a.respaldo ? `<p class="ayuda">Respaldo previo: ${esc(a.respaldo)}</p>` : ''}</li>`).join('');
+  return `<div class="grid">${tarjeta('Historial de actualizaciones', `<ul class="act-lista">${items}</ul>`,
+    { ancha: true, ayuda: `Qué se cambió en el sistema vending y cuándo: panel, servidor de las máquinas, avisos, facturación y reglas de acceso. Antes de cada cambio se hace un respaldo completo. Versión del panel en uso: ${VERSION_PANEL}. Solo lo ven los administradores de Polair.` })}</div>`;
+}
 function vAccesos() {
   if (S.rol !== 'admin') return '';
   return tarjeta('Accesos: quién puede entrar', `<p class="ayuda">Cargá el email de la persona y elegí qué máquinas ve y si entra a la vista completa o a la simple. Entra con Google usando ese email (o con un link al email si lo habilitás). Cada cambio queda registrado con tu usuario. Si el acceso no tiene vista cargada, se toma como completa.</p>
@@ -2104,6 +2160,64 @@ function formMaquina(id) {
       <p class="ayuda" style="grid-column:1/-1">El precio es el contado en dólares sin IVA: al retorno se le suma el 10,5 %. El dólar es el oficial vendedor del día de instalación; si ese día no hay cotización, se usa la de hasta 7 días antes. El ritmo es el promedio desde la instalación. En las de hielo descuenta comisiones, devoluciones, electricidad y bolsas. En las máquinas reales el retorno solo se muestra si se paga en menos de un año; si con esos costos no se recupera, se avisa igual.</p>
       <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
 }
+function filaAgua(m, vs, t0, fila) {
+  const a = C.mantenimientoAgua(m, vs, t0);
+  if (!a) return '';
+  const resto = a.vencido ? '<b style="color:var(--critico)">Ya toca cambiar el filtro</b>' : `faltan ${numFmt.format(Math.round(a.faltanKg))} kg` + (a.dias != null ? ` (~${numFmt.format(Math.round(a.dias))} días al ritmo de esta semana)` : '');
+  return fila('Mantenimiento del agua', `${numFmt.format(Math.round(a.kg))} de ${numFmt.format(a.cadaKg)} kg desde ${a.desdeMs ? C.fechaTxt(a.desdeMs) : 'siempre'} · ${resto}`);
+}
+// ---------- tabla de seguimiento: todas las máquinas de un vistazo (solapa Máquinas) ----------
+function tablaSeguimiento(maqs, t0) {
+  const hoy = C.inicioDia(t0);
+  const filas = maqs.map(m => {
+    const est = textoEstadoSimple(m), vs = todasVentas().filter(v => v.maquina_id === m.id && !v.prueba);
+    const deHoy = vs.filter(v => C.esComercial(v) && v.fecha_ms >= hoy), plata = deHoy.reduce((s, v) => s + (v.monto || 0), 0);
+    const ult = vs.filter(C.esComercial).sort((a, b) => b.fecha_ms - a.fecha_ms)[0];
+    const hielo = hieloActual(m), hl = m.hielo || {};
+    let bolsas = '—', claseB = '';
+    if (C.esHielo(m) && hl.bolsas != null) {
+      const aut = C.autonomiaBolsas(vs, hl.bolsas, t0), av = C.avisoBolsas(m, aut);
+      bolsas = numFmt.format(hl.bolsas) + (aut && !aut.sinVentas && Number.isFinite(aut.horasMin) ? ` <span class="muted">· ~${horasTxt(aut.horasMin)}</span>` : '');
+      if (av.bajas || av.poca_autonomia) claseB = ' class="seg-alerta"';
+    }
+    const falla = eventosDe(m.id).filter(e => e.nivel === 'falla' && e.ms >= t0 - C.DIA).sort((a, b) => b.ms - a.ms)[0];
+    return `<tr><td><b>${esc(m.nombre || m.id)}</b><br><span class="muted">${esc(m.sede || '')}</span></td>
+      <td><span class="chip h-${est.clave}">${esc(est.txt)}</span></td>
+      <td>${lineasConexionSimple(m).map(([k, t]) => `${esc(k)}: ${esc(t)}`).join('<br>')}</td>
+      <td>${hielo ? esc(V.textoHielo(hielo.sinDato ? {} : hielo)) : '—'}</td>
+      <td class="num"${claseB}>${bolsas}</td>
+      <td class="num">${deHoy.length}${S.verDinero && deHoy.length ? ' · ' + pesos(plata) : ''}</td>
+      <td>${ult ? C.fechaHoraTxt(ult.fecha_ms) : 'Sin ventas'}</td>
+      <td>${falla ? esc(falla.txt || 'código ' + falla.codigo) + ' <span class="muted">' + C.horaTxt(falla.ms) + '</span>' : '<span class="muted">Ninguna</span>'}</td></tr>`;
+  }).join('');
+  return tarjeta('Seguimiento de todas las máquinas', `<div class="tabla-scroll"><table class="tabla tabla-seg"><thead><tr><th>Máquina</th><th>Estado</th><th>Conexión</th><th>Hielo</th><th class="num">Bolsas</th><th class="num">Ventas hoy</th><th>Última venta</th><th>Falla (24 h)</th></tr></thead><tbody>${filas}</tbody></table></div>`,
+    { ancha: true, ayuda: 'Bolsas: las que informó la máquina y para cuánto alcanzan si se vende como el mejor día de las últimas 4 semanas. En rojo, las que están por debajo de su aviso de bolsas (solapa Stock). Falla: la última que avisó la máquina en las últimas 24 horas.' });
+}
+// ---------- notas y contactos internos (solo Polair) ----------
+const ROLES_CONTACTO = ['Dueño', 'Encargado', 'Técnico', 'Proveedor de bolsas', 'Otro'];
+function bloqueNotasMaq(m) {
+  const n = S.notasMaq[m.id] || {}, cs = (n.contactos || []).filter(c => c.nombre || c.telefono || c.email);
+  if (!n.notas && !cs.length) return '<h3>Notas internas <span class="muted">(solo Polair)</span></h3><p class="muted">Sin notas ni contactos cargados.</p>';
+  const tel = t => { const d = String(t || '').replace(/\D/g, ''); return d ? `<a href="https://wa.me/${esc(d)}" target="_blank" rel="noopener">${esc(t)}</a>` : ''; };
+  return `<h3>Notas internas <span class="muted">(solo Polair)</span></h3>
+    ${n.notas ? `<p class="notas-maq" style="white-space:pre-wrap">${esc(n.notas)}</p>` : ''}
+    ${cs.length ? `<table class="tabla"><thead><tr><th>Contacto</th><th>Rol</th><th>Teléfono</th><th>Email</th></tr></thead><tbody>${cs.map(c => `<tr><td>${esc(c.nombre || '')}</td><td>${esc(c.rol || '')}</td><td>${tel(c.telefono)}</td><td>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+    ${n.editado_ms ? `<p class="ayuda">Última edición: ${C.fechaHoraTxt(n.editado_ms)}${n.editado_por ? ' · ' + esc(n.editado_por) : ''}</p>` : ''}`;
+}
+function formNotasMaq(id) {
+  const m = S.maquinas[id] || {}, n = S.notasMaq[id] || {}, cs = [...(n.contactos || []), {}, {}, {}].slice(0, Math.max(3, (n.contactos || []).length + 2));
+  abrirModal(`<h2>Notas y contactos · ${esc(m.nombre || id)}</h2>
+    <form id="form-notas-maq" class="form" data-id="${esc(id)}">
+      <label style="grid-column:1/-1">Notas (solo las ve Polair)<textarea name="notas" rows="6" maxlength="4000" placeholder="Ej.: llave del gabinete la tiene el encargado de la playa; el rollo de bolsas lo trae Juan los lunes">${esc(n.notas || '')}</textarea></label>
+      <div style="grid-column:1/-1"><h3>Contactos</h3><table class="tabla"><thead><tr><th>Nombre</th><th>Rol</th><th>Teléfono</th><th>Email</th></tr></thead><tbody>
+        ${cs.map((c, i) => `<tr><td><input name="c${i}_nombre" maxlength="80" value="${esc(c.nombre || '')}" aria-label="Nombre"></td>
+          <td><select name="c${i}_rol" aria-label="Rol">${['', ...ROLES_CONTACTO].map(r => `<option${(c.rol || '') === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select></td>
+          <td><input name="c${i}_telefono" maxlength="30" inputmode="tel" value="${esc(c.telefono || '')}" aria-label="Teléfono"></td>
+          <td><input name="c${i}_email" type="email" maxlength="120" value="${esc(c.email || '')}" aria-label="Email"></td></tr>`).join('')}
+      </tbody></table><p class="ayuda">Para borrar un contacto dejá la fila vacía. Para sumar más de los que entran, guardá y volvé a abrir.</p></div>
+      <p class="ayuda" style="grid-column:1/-1">Esto no lo ven los clientes ni las personas con acceso a la máquina: solo los administradores de Polair.</p>
+      <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
+}
 function formAcceso(email) {
   const a = S.accesos.find(x => x.email === email) || { maquinas: [], rol: 'dueno', ver_dinero: true };
   const vista = V.vistaDe(a);
@@ -2146,11 +2260,21 @@ document.addEventListener('change', e => {
   const fn = e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn));
   const fa = e.target.closest?.('#form-ajustes'); if (fa && e.target.id !== 'set-elegido') marcarDistintos(fa);
 });
+// Rollo parcial: «Sumar bolsas» pone en «Cantidad de bolsas» lo que tiene la máquina ahora + lo cargado.
+document.addEventListener('input', e => {
+  if (e.target.name !== 'sumar_bolsas') return;
+  const f = e.target.closest('#form-ajustes'), txt = $('#sumar-bolsas-txt'); if (!f || !f.elements.bolsas) return;
+  const actual = Number(valoresAjustesMaq(S.maquinas[f.dataset.id]).bolsas?.[2] ?? 0), s = e.target.value.trim();
+  if (s === '') { f.elements.bolsas.value = String(actual); txt.textContent = `Escribí cuántas cargaste y se suman a las ${actual} que tiene ahora.`; }
+  else if (!/^\d{1,5}$/.test(s)) txt.textContent = 'Poné un número entero.';
+  else { f.elements.bolsas.value = String(actual + Number(s)); txt.textContent = `${actual} + ${Number(s)} = ${actual + Number(s)} bolsas. Apretá «Enviar a la máquina».`; }
+  marcarDistintos(f);
+});
 document.addEventListener('input', e => { const fq = e.target.closest?.('#form-precios-qr'); if (fq) { pulsosPreciosQr(fq); fq.querySelector('.form-msg').textContent = ''; } });
 document.addEventListener('input', e => { const fn =e.target.name === 'whatsapp' && e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn)); });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr', 'form-notas-maq'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
   if (f.id === 'form-precios-qr') {
@@ -2176,7 +2300,7 @@ document.addEventListener('submit', async e => {
   }
   if (f.id === 'form-ajustes') {
     try {
-      const id = f.dataset.id, cf = S.maquinas[id]?.hielo?.config || {}, val = valoresAjustes(cf), cambios = {}, lineas = [];
+      const id = f.dataset.id, cf = S.maquinas[id]?.hielo?.config || {}, val = valoresAjustesMaq(S.maquinas[id]), cambios = {}, lineas = [];
       for (const [k, [tipo, etq, antes]] of Object.entries(val)) {
         const nuevo = normAjuste(tipo, fd.get(k), etq);
         if (nuevo == null || nuevo === antes) continue;
@@ -2209,7 +2333,19 @@ document.addEventListener('submit', async e => {
         if (!m2 || Math.abs(+m2[1]) > 90 || Math.abs(+m2[2]) > 180) throw new Error('Revisá la ubicación: latitud, longitud (ej.: -32.95, -60.66)');
         stock.lat = +m2[1]; stock.lon = +m2[2];
       }
-      await guardarMaquina(f.dataset.id, { stock });
+      const bolsas_aviso = {};
+      for (const k of ['umbral_bolsas', 'umbral_horas']) {
+        const v = String(fd.get(k) ?? '').trim();
+        if (v === '') { bolsas_aviso[k] = null; continue; }
+        if (!/^\d{1,5}$/.test(v)) throw new Error('El aviso de bolsas va en números enteros');
+        bolsas_aviso[k] = Number(v);
+      }
+      const cadaTxt = String(fd.get('agua_cada_kg') ?? '').trim(), ultTxt = String(fd.get('agua_ultimo') ?? '').trim();
+      if (cadaTxt !== '' && !/^\d{1,7}$/.test(cadaTxt)) throw new Error('El cambio de filtro va en kg enteros');
+      const ultimo_ms = ultTxt ? C.inicioFecha(...ultTxt.split('-').map(Number)) : null;
+      if (ultimo_ms != null && ultimo_ms > ahora()) throw new Error('El último cambio de filtro no puede ser futuro');
+      const mantenimiento_agua = { cada_kg: cadaTxt === '' ? null : Number(cadaTxt), ultimo_ms };
+      await guardarMaquina(f.dataset.id, { stock, bolsas_aviso, mantenimiento_agua });
     } else if (f.id === 'form-costos') {
       const id = f.dataset.id, ant = S.maquinas[id]?.costos || {};
       const num = k => { const v = String(fd.get(k) ?? '').trim().replace(',', '.'); if (v === '') return null; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error('Revisá el valor de ' + k.replace(/_/g, ' ')); return n; };
@@ -2235,6 +2371,17 @@ document.addEventListener('submit', async e => {
       S.notifBorr.delete(email);
       avisar('Notificaciones guardadas'); render();
       return;
+    } else if (f.id === 'form-notas-maq') {
+      if (S.rol !== 'admin') throw new Error('Solo los administradores cargan notas');
+      const id = f.dataset.id, contactos = [];
+      for (let i = 0; f.elements['c' + i + '_nombre']; i++) {
+        const c = {}; for (const k of ['nombre', 'rol', 'telefono', 'email']) c[k] = String(fd.get('c' + i + '_' + k) || '').trim();
+        if (c.nombre || c.telefono || c.email) contactos.push(c);
+      }
+      if (contactos.length > 20) throw new Error('Hasta 20 contactos por máquina');
+      const { doc, setDoc } = fb.fs;
+      await setDoc(doc(fb.db, 'vending_maquinas_notas', id), { notas: String(fd.get('notas') || '').trim().slice(0, 4000), contactos, editado_por: S.email, editado_ms: ahora() });
+      await auditar('notas_maquina_editadas', { id, contactos: contactos.length });      // el texto no va a la auditoría
     } else if (f.id === 'form-renombrar') {
       const nombre = String(fd.get('nombre') || '').trim();
       if (!nombre) throw new Error('Poné un nombre');
@@ -2371,6 +2518,7 @@ function alHacerClick(e) {
   if (b.dataset.preciosQr) return formPreciosQr(b.dataset.preciosQr);
   if (b.dataset.set) return accionSet(b.dataset.set);
   if (b.dataset.stock) return formStock(b.dataset.stock);
+  if (b.dataset.notasMaq) return formNotasMaq(b.dataset.notasMaq);
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);
   if (b.dataset.quitarAcceso) { if (confirm('¿Quitar el acceso de ' + b.dataset.quitarAcceso + '? Deja de ver el panel.')) borrarAcceso(b.dataset.quitarAcceso).then(() => { $('#modal').close(); avisar('Acceso quitado'); }).catch(er => avisar(er.message)); return; }
   if (b.dataset.actualizar) return enviarComando(b.dataset.actualizar, { accion: 'actualizar' }).catch(errComando);

@@ -595,6 +595,78 @@ export function ritmoHielo(ventas, ahora = Date.now(), dias = 7) {
   return { dias, ventas: vs.length, kg, kgH: kg / (dias * 24), kgDia: kg / dias, bolsasDia: bolsas / dias };
 }
 
+/**
+ * Autonomía de las bolsas de la máquina: cuándo se terminan las que quedan, con dos ritmos.
+ *  - promedio: bolsas por día de los últimos 7 días (o de lo que haya si la máquina vende hace menos);
+ *  - pico: el día que más bolsas vendió en los últimos `dias` días (hora de Argentina).
+ * El consumo se reparte en las horas del día según las horas de mayor venta del historial, así que un ritmo de 20 por día
+ * no gasta bolsas de madrugada si de madrugada no se vende. Devuelve null si no hay dato de bolsas.
+ */
+export function autonomiaBolsas(ventas, bolsas, ahora = Date.now(), dias = 28) {
+  if (bolsas == null || !Number.isFinite(Number(bolsas))) return null;
+  bolsas = Math.max(0, Number(bolsas));
+  const vs = ventas.filter(v => !v.prueba && esKgMaquina(v) && Number(v.bolsas) > 0 && v.fecha_ms > ahora - dias * DIA && v.fecha_ms <= ahora);
+  if (!vs.length) return { bolsas, dias, sinVentas: true };
+  const primera = Math.min(...vs.map(v => v.fecha_ms));
+  const semana = vs.filter(v => v.fecha_ms > ahora - 7 * DIA).reduce((s, v) => s + Number(v.bolsas), 0);
+  const promedioDia = semana / Math.max(1, Math.min(7, (ahora - Math.max(primera, ahora - 7 * DIA)) / DIA));
+  const porDia = new Map();
+  for (const v of vs) { const d = inicioDia(v.fecha_ms); porDia.set(d, (porDia.get(d) || 0) + Number(v.bolsas)); }
+  let picoDia = 0, picoFecha = null;
+  for (const [d, n] of porDia) if (n > picoDia) { picoDia = n; picoFecha = d; }
+  const perfil = Array(24).fill(0);
+  for (const v of vs) perfil[partesAR(v.fecha_ms).h] += Number(v.bolsas);
+  const tot = perfil.reduce((a, b) => a + b, 0);
+  for (let h = 0; h < 24; h++) perfil[h] /= tot;
+  // hora a hora desde ahora hasta que se terminan (máximo 60 días)
+  const agota = porDiaN => {
+    if (!(porDiaN > 0)) return null;
+    let quedan = bolsas, t = ahora;
+    if (quedan <= 0) return ahora;
+    for (let i = 0; i < 60 * 24 + 1; i++) {
+      const fin = Math.floor(t / H) * H + H, consumo = porDiaN * perfil[partesAR(t).h] * (fin - t) / H;
+      if (consumo >= quedan) return t + (quedan / consumo) * (fin - t);
+      quedan -= consumo; t = fin;
+    }
+    return null;
+  };
+  const agotaPromedioMs = agota(promedioDia), agotaPicoMs = agota(picoDia);
+  const hs = x => (x == null ? null : (x - ahora) / H);
+  return { bolsas, dias, diasHistorial: Math.min(dias, (ahora - primera) / DIA), promedioDia, picoDia, picoFecha,
+    agotaPromedioMs, agotaPicoMs, horasPromedio: hs(agotaPromedioMs), horasPico: hs(agotaPicoMs),
+    // la menor de las dos (la del día pico, salvo que no haya ventas esta semana)
+    horasMin: [hs(agotaPromedioMs), hs(agotaPicoMs)].filter(x => x != null).reduce((a, b) => Math.min(a, b), Infinity), perfil };
+}
+/**
+ * Avisos de bolsas de una máquina: { bajas, poca_autonomia } según vending_maquinas.bolsas_aviso.
+ * Vacío (null) = el valor por defecto. umbral_horas 0 = no avisar por horas; umbral_bolsas 0 = avisar recién cuando se acaban.
+ */
+export const BOLSAS_AVISO_DEF = { umbral_bolsas: 30, umbral_horas: 24 };
+export function avisoBolsas(m, aut) {
+  const cfg = {};
+  for (const k of Object.keys(BOLSAS_AVISO_DEF)) { const v = m?.bolsas_aviso?.[k]; cfg[k] = v == null || !Number.isFinite(Number(v)) ? BOLSAS_AVISO_DEF[k] : Number(v); }
+  if (!aut) return { cfg, bajas: false, poca_autonomia: false };
+  const bajas = aut.bolsas <= cfg.umbral_bolsas;
+  const poca_autonomia = cfg.umbral_horas > 0 && Number.isFinite(aut.horasMin) && aut.horasMin <= cfg.umbral_horas;
+  return { cfg, bajas, poca_autonomia };
+}
+
+/**
+ * Mantenimiento del agua (filtro / tratamiento) por kg vendidos: vending_maquinas.mantenimiento_agua = { cada_kg, ultimo_ms }.
+ * Kg = los que pesó la máquina desde el último cambio. Devuelve null si la máquina no tiene cargado cada cuántos kg.
+ */
+export function mantenimientoAgua(m, ventas, ahora = Date.now()) {
+  const ma = m?.mantenimiento_agua || {}, cada = Number(ma.cada_kg);
+  if (!(cada > 0)) return null;
+  const desde = Number(ma.ultimo_ms) || null;
+  const vs = ventas.filter(v => !v.prueba && esKgMaquina(v) && v.maquina_id === m.id && (desde == null || v.fecha_ms >= desde) && v.fecha_ms <= ahora);
+  const kg = vs.reduce((s, v) => s + v.kg, 0);
+  const sem = vs.filter(v => v.fecha_ms > ahora - 7 * DIA).reduce((s, v) => s + v.kg, 0);
+  const diasVistos = Math.max(1, Math.min(7, (ahora - (desde ?? ahora - 7 * DIA)) / DIA));
+  const kgDia = sem / diasVistos, faltan = Math.max(0, cada - kg);
+  return { cadaKg: cada, desdeMs: desde, kg, pct: kg / cada, faltanKg: faltan, kgDia, dias: kgDia > 0 ? faltan / kgDia : null, vencido: kg >= cada };
+}
+
 /** Parte los tramos por día (hora de Argentina) para dibujar una barra de 0 a 24 h por día. */
 export function produccionPorDia(tramos, desde, hasta) {
   const dias = [];
@@ -1097,6 +1169,7 @@ export const EVENTOS_NOTIF = [
   { k: 'maquina_conexion', txt: 'La máquina se queda sin conexión', ayuda: 'más de 15 min, y cuando vuelve', para: 'hielo' },
   { k: 'maquina_falla', txt: 'La máquina avisa una falla o una protección', para: 'hielo' },
   { k: 'stock_bajo', txt: 'Poco hielo en el depósito', ayuda: 'según la solapa Stock', para: 'hielo' },
+  { k: 'bolsas_bajas', txt: 'Pocas bolsas en la máquina', ayuda: 'según el aviso de bolsas de la máquina (solapa Stock)', para: 'hielo' },
 ];
 export function eventosNotif(m) {
   return EVENTOS_NOTIF.filter(e => e.para === 'todas' || (e.para === 'cobro' && tieneCobroAparte(m)) || (e.para === 'hielo' && esHielo(m)));
