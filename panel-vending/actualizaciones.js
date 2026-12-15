@@ -5,6 +5,14 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR'
 
 export const ACTUALIZACIONES = [
+  { fecha: '14/12/2026', version: '3.19.0', partes: ['Panel'], titulo: 'Chip, WiFi y cobro con Mercado Pago de cada máquina',
+    respaldo: '20261214-2352-antes-de-319-chip-wifi-y-cobro-mp',
+    cambios: [
+      'En «Notas, contactos y conexión» de cada máquina se cargan el número de chip, el nombre del WiFi y su clave, y quedan guardados.',
+      'En la demo se ve con datos de muestra (no se guardan).',
+      'Como las notas, solo los ven los administradores de Polair (no los clientes con acceso). La clave se muestra tapada hasta tocar «Ver clave» y no se anota en la auditoría.',
+      'Cobro con Mercado Pago (QR) de cada máquina: equipo, ID del firmware, cuenta que cobra, sucursal, caja QR y estado de la ruta. Cargados los de la 03 (fire-001, ruta inactiva) y la 07 (fire-002, ruta activa en la cuenta personal). Solo identificadores, nunca tokens ni claves.',
+    ] },
   { fecha: '13/12/2026', version: '3.18.0', partes: ['Panel', 'Avisos'], respaldo: '20261213-2029-antes-de-318-tandas-lentas', titulo: 'Tandas lentas, sobrante del lleno y avisos con el mismo cálculo',
     cambios: [
       'Tandas lentas: si una corrida de fabricación tarda más de 30 min por tanda (más una tanda de margen), se marca en la solapa Stock y se puede avisar («Las tandas tardan más de 30 min» en Notificaciones). En la historia de la 03 marca justo las protecciones por presión y el 30/11; en la 07, ninguna.',

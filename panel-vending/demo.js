@@ -168,7 +168,15 @@ export function generarDemo(ahora = Date.now()) {
   h.comandos.push({ id: 'demo-cmd-puesta', maquina_id: hielo.id, accion: 'control', dato: '4', quien: 'puesta-en-marcha', ms: hielo.instalada_ms - DIA, estado: 'ok', detalle: 'Prueba previa a la instalación' });
   estados.push({ id: hielo.id + '_puesta_reconexion', maquina_id: hielo.id, ms: hielo.instalada_ms - 4 * DIA, origen: 'reconexion', sin_respuesta_ms: 20 * 60000 });
   tramos.push({ id: 'demo-tramo-puesta', maquina_id: v1.id, desde_ms: v1.instalada_ms - 4 * DIA, hasta_ms: v1.instalada_ms - 4 * DIA + 2 * 3600000, dur_ms: 2 * 3600000, abierta: false });
-  return { maquinas, ventas, devoluciones, tramos, temps, tempHora, cierres, eventos: h.eventos, comandos: h.comandos, estados };
+  // notas internas de muestra (chip, WiFi y cobro con Mercado Pago): datos inventados, la demo no guarda nada
+  const notasMaq = { 'HIELO-DEMO03': {
+    notas: 'Llave del gabinete: la tiene el encargado de la playa.',
+    contactos: [{ nombre: 'Encargado (muestra)', rol: 'Encargado', telefono: '341 000-0000', email: '' }],
+    conexion: { chip: '341 555-0000 (muestra)', wifi: 'Playa-Clientes', wifi_clave: 'clave-de-muestra' },
+    cobro_mp: { ruta: 'activa', equipo: 'fire-demo', firmware: 'fire-demo', cuenta: 'Cuenta de muestra', vendedor: '000000000', sucursal: 'Sucursal de muestra',
+      store_id: '00000000', caja: 'HIELO-3', pos: '000000000', external_id: 'HIELO3', ruta_revision: '1', nota: 'Datos de muestra.' },
+    editado_ms: ahora, editado_por: 'demo' } };
+  return { maquinas, ventas, devoluciones, tramos, temps, tempHora, cierres, eventos: h.eventos, comandos: h.comandos, estados, notasMaq };
 }
 
 function cobroQR(maq, vid, ms, monto, bolsa) {

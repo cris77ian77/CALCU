@@ -9,8 +9,8 @@ import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
 
-export const VERSION_PANEL = '3.18.0';
-export const FECHA_PANEL = '13/12/2026';
+export const VERSION_PANEL = '3.19.0';
+export const FECHA_PANEL = '14/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
@@ -65,6 +65,7 @@ async function iniciarDemo() {
   const { generarDemo } = await import('./demo.js');
   const d = generarDemo();
   S.rol = 'demo'; S.email = DEMO_DUENO ? V.EMAIL_DUENO : ''; S.maquinas = d.maquinas; S.temps = d.temps; S.tempHoraDemo = d.tempHora || null;
+  S.notasMaq = d.notasMaq || {};
   d.ventas.forEach(v => S.ventas.set(v.id, v));
   d.devoluciones.forEach(v => S.devoluciones.set(v.id, v));
   d.tramos.forEach(v => S.tramos.set(v.id, v));
@@ -1954,8 +1955,9 @@ function vMaquinas() {
       ${hielo && !C.tieneCobroAparte(m) ? `<h3>Precios y cantidades</h3><p class="muted">Se ven y se cambian en la pestaña <button class="btn-link" data-tab="estado">Estado</button> («Cambiar ajustes»), o en la pantalla de la máquina; cada venta guarda el importe y los kilos que registró la máquina.</p>` : `<h3>Catálogo vigente</h3>
       ${(t.productos || m.productos || []).length ? `<table class="tabla"><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Kg</th><th class="num">Bolsas</th></tr></thead><tbody>${(t.productos || m.productos).map(p => `<tr><td>${esc(p.nombre)} <span class="muted">${esc(p.detalle || '')}</span></td><td class="num">${pesos(p.precio)}</td><td class="num">${p.kg ?? 'Sin dato'}</td><td class="num">${p.bolsas ?? 'Sin dato'}</td></tr>`).join('')}</tbody></table><p class="ayuda">Cada venta guarda el precio, los kilos y las bolsas que correspondían cuando se cobró.</p>` : '<div class="vacio">Sin dato</div>'}`}
       ${esQrFirebase(m) ? bloquePreciosQr(m) : ''}
-      ${S.rol === 'admin' ? bloqueNotasMaq(m) : ''}
-      ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button> <button class="btn" data-notas-maq="${esc(m.id)}">Notas y contactos</button></div>` : ''}`);
+      ${S.rol === 'admin' || (DEMO && !DEMO_DUENO) ? bloqueNotasMaq(m) : ''}
+      ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button> <button class="btn" data-notas-maq="${esc(m.id)}">Notas, contactos y conexión</button></div>`
+        : DEMO && !DEMO_DUENO ? `<div class="acc-maq"><button class="btn" data-notas-maq="${esc(m.id)}">Notas, contactos y conexión</button></div>` : ''}`);
   }
   return h + '</div>';
 }
@@ -2235,19 +2237,51 @@ function tablaSeguimiento(maqs, t0) {
 }
 // ---------- notas y contactos internos (solo Polair) ----------
 const ROLES_CONTACTO = ['Dueño', 'Encargado', 'Técnico', 'Proveedor de bolsas', 'Otro'];
+// conexión de la máquina (14/12/2026): número de chip, WiFi y su clave. Van con las notas porque solo las ve Polair.
+function bloqueConexionMaq(n) {
+  const c = n.conexion || {};
+  if (!c.chip && !c.wifi && !c.wifi_clave) return '';
+  const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
+  return `<dl class="dl">${fila('Número de chip', c.chip ? esc(c.chip) : '<span class="muted">Sin cargar</span>')}${fila('WiFi', c.wifi ? esc(c.wifi) : '<span class="muted">Sin cargar</span>')}
+    ${fila('Clave del WiFi', c.wifi_clave ? `<details class="clave-wifi"><summary>Ver clave</summary><code>${esc(c.wifi_clave)}</code></details>` : '<span class="muted">Sin cargar</span>')}</dl>`;
+}
+// cobro con Mercado Pago (14/12/2026): identificadores públicos del QR de cada máquina (equipo, ruta, cuenta, caja).
+// Nunca tokens ni claves: eso queda en el servidor de cobro.
+const CAMPOS_COBRO_MP = [['equipo', 'Equipo QR (ID en Firebase)', 'Ej. fire-002'], ['firmware', 'ID que manda el firmware', 'Ej. fire-002'],
+  ['cuenta', 'Cuenta que cobra (titular)', ''], ['vendedor', 'Vendedor de Mercado Pago (sellerId)', ''], ['sucursal', 'Sucursal de Mercado Pago', ''],
+  ['store_id', 'ID de la sucursal (storeId)', ''], ['caja', 'Caja QR (nombre)', ''], ['pos', 'Caja QR (POS interno)', ''], ['external_id', 'Caja QR (external_id)', ''],
+  ['ruta_revision', 'Revisión de la ruta', '']];
+const ESTADO_RUTA = { activa: 'Activa', inactiva: 'Inactiva (no cobra en esta cuenta)', sin_verificar: 'Sin verificar' };
+function bloqueCobroMp(n) {
+  const c = n.cobro_mp || {};
+  if (!CAMPOS_COBRO_MP.some(([k]) => c[k]) && !c.ruta && !c.nota) return '';
+  const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
+  return `<h3>Cobro con Mercado Pago (QR)</h3><dl class="dl">
+    ${c.ruta ? fila('Ruta de cobro', `<b>${esc(ESTADO_RUTA[c.ruta] || c.ruta)}</b>`) : ''}
+    ${CAMPOS_COBRO_MP.filter(([k]) => c[k]).map(([k, t]) => fila(esc(t), esc(c[k]))).join('')}</dl>
+    ${c.nota ? `<p class="notas-maq" style="white-space:pre-wrap">${esc(c.nota)}</p>` : ''}`;
+}
 function bloqueNotasMaq(m) {
-  const n = S.notasMaq[m.id] || {}, cs = (n.contactos || []).filter(c => c.nombre || c.telefono || c.email);
-  if (!n.notas && !cs.length) return '<h3>Notas internas <span class="muted">(solo Polair)</span></h3><p class="muted">Sin notas ni contactos cargados.</p>';
+  const n = S.notasMaq[m.id] || {}, cs = (n.contactos || []).filter(c => c.nombre || c.telefono || c.email), cx = bloqueConexionMaq(n);
+  const mp = bloqueCobroMp(n);
+  if (!n.notas && !cs.length && !cx) return '<h3>Notas internas <span class="muted">(solo Polair)</span></h3><p class="muted">Sin notas, contactos ni datos de conexión cargados.</p>' + mp;
   const tel = t => { const d = String(t || '').replace(/\D/g, ''); return d ? `<a href="https://wa.me/${esc(d)}" target="_blank" rel="noopener">${esc(t)}</a>` : ''; };
   return `<h3>Notas internas <span class="muted">(solo Polair)</span></h3>
+    ${cx}
     ${n.notas ? `<p class="notas-maq" style="white-space:pre-wrap">${esc(n.notas)}</p>` : ''}
     ${cs.length ? `<table class="tabla"><thead><tr><th>Contacto</th><th>Rol</th><th>Teléfono</th><th>Email</th></tr></thead><tbody>${cs.map(c => `<tr><td>${esc(c.nombre || '')}</td><td>${esc(c.rol || '')}</td><td>${tel(c.telefono)}</td><td>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+    ${mp}
     ${n.editado_ms ? `<p class="ayuda">Última edición: ${C.fechaHoraTxt(n.editado_ms)}${n.editado_por ? ' · ' + esc(n.editado_por) : ''}</p>` : ''}`;
 }
 function formNotasMaq(id) {
   const m = S.maquinas[id] || {}, n = S.notasMaq[id] || {}, cs = [...(n.contactos || []), {}, {}, {}].slice(0, Math.max(3, (n.contactos || []).length + 2));
-  abrirModal(`<h2>Notas y contactos · ${esc(m.nombre || id)}</h2>
+  const cx = n.conexion || {}, mp = n.cobro_mp || {};
+  abrirModal(`<h2>Notas, contactos y conexión · ${esc(m.nombre || id)}</h2>
     <form id="form-notas-maq" class="form" data-id="${esc(id)}">
+      <label>Número de chip<input name="chip" maxlength="40" autocomplete="off" spellcheck="false" value="${esc(cx.chip || '')}" placeholder="Número de línea o del chip (SIM)"></label>
+      <label>WiFi (nombre de la red)<input name="wifi" maxlength="64" autocomplete="off" spellcheck="false" value="${esc(cx.wifi || '')}"></label>
+      <label>Clave del WiFi<input name="wifi_clave" type="password" maxlength="64" autocomplete="new-password" spellcheck="false" value="${esc(cx.wifi_clave || '')}"></label>
+      <label class="check"><input type="checkbox" data-ver-clave> Mostrar la clave</label>
       <label style="grid-column:1/-1">Notas (solo las ve Polair)<textarea name="notas" rows="6" maxlength="4000" placeholder="Ej.: llave del gabinete la tiene el encargado de la playa; el rollo de bolsas lo trae Juan los lunes">${esc(n.notas || '')}</textarea></label>
       <div style="grid-column:1/-1"><h3>Contactos</h3><table class="tabla"><thead><tr><th>Nombre</th><th>Rol</th><th>Teléfono</th><th>Email</th></tr></thead><tbody>
         ${cs.map((c, i) => `<tr><td><input name="c${i}_nombre" maxlength="80" value="${esc(c.nombre || '')}" aria-label="Nombre"></td>
@@ -2255,6 +2289,11 @@ function formNotasMaq(id) {
           <td><input name="c${i}_telefono" maxlength="30" inputmode="tel" value="${esc(c.telefono || '')}" aria-label="Teléfono"></td>
           <td><input name="c${i}_email" type="email" maxlength="120" value="${esc(c.email || '')}" aria-label="Email"></td></tr>`).join('')}
       </tbody></table><p class="ayuda">Para borrar un contacto dejá la fila vacía. Para sumar más de los que entran, guardá y volvé a abrir.</p></div>
+      <div style="grid-column:1/-1"><h3>Cobro con Mercado Pago (QR)</h3></div>
+      <label>Ruta de cobro<select name="mp_ruta">${[['', 'Sin cargar'], ...Object.entries(ESTADO_RUTA)].map(([k, t]) => `<option value="${k}"${(mp.ruta || '') === k ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+      ${CAMPOS_COBRO_MP.map(([k, t, ph]) => `<label>${esc(t)}<input name="mp_${k}" maxlength="80" autocomplete="off" spellcheck="false" value="${esc(mp[k] || '')}"${ph ? ` placeholder="${esc(ph)}"` : ''}></label>`).join('')}
+      <label style="grid-column:1/-1">Nota del cobro<textarea name="mp_nota" rows="3" maxlength="1000">${esc(mp.nota || '')}</textarea></label>
+      <p class="ayuda" style="grid-column:1/-1">Solo identificadores: nunca cargues acá tokens, claves ni la firma del webhook.</p>
       <p class="ayuda" style="grid-column:1/-1">Esto no lo ven los clientes ni las personas con acceso a la máquina: solo los administradores de Polair.</p>
       <div class="acc"><button class="btn primario">Guardar</button></div><p class="form-msg"></p></form>`);
 }
@@ -2420,8 +2459,12 @@ document.addEventListener('submit', async e => {
       }
       if (contactos.length > 20) throw new Error('Hasta 20 contactos por máquina');
       const { doc, setDoc } = fb.fs;
-      await setDoc(doc(fb.db, 'vending_maquinas_notas', id), { notas: String(fd.get('notas') || '').trim().slice(0, 4000), contactos, editado_por: S.email, editado_ms: ahora() });
-      await auditar('notas_maquina_editadas', { id, contactos: contactos.length });      // el texto no va a la auditoría
+      const conexion = { chip: String(fd.get('chip') || '').trim().slice(0, 40), wifi: String(fd.get('wifi') || '').trim().slice(0, 64), wifi_clave: String(fd.get('wifi_clave') || '').slice(0, 64) };
+      const cobro_mp = { ruta: Object.hasOwn(ESTADO_RUTA, String(fd.get('mp_ruta') || '')) ? String(fd.get('mp_ruta')) : '', nota: String(fd.get('mp_nota') || '').trim().slice(0, 1000) };
+      for (const [k] of CAMPOS_COBRO_MP) cobro_mp[k] = String(fd.get('mp_' + k) || '').trim().slice(0, 80);
+      await setDoc(doc(fb.db, 'vending_maquinas_notas', id), { notas: String(fd.get('notas') || '').trim().slice(0, 4000), contactos, conexion, cobro_mp, editado_por: S.email, editado_ms: ahora() });
+      // el texto, el chip y la clave no van a la auditoría: solo si están cargados
+      await auditar('notas_maquina_editadas', { id, contactos: contactos.length, chip: !!conexion.chip, wifi: !!conexion.wifi, wifi_clave: !!conexion.wifi_clave });
     } else if (f.id === 'form-renombrar') {
       const nombre = String(fd.get('nombre') || '').trim();
       if (!nombre) throw new Error('Poné un nombre');
@@ -2580,6 +2623,7 @@ function alHacerClick(e) {
 }
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset?.venta) detalleVenta(e.target.dataset.venta); });
 document.addEventListener('change', e => {
+  if (e.target.matches('[data-ver-clave]')) { const c = e.target.form?.elements.wifi_clave; if (c) c.type = e.target.checked ? 'text' : 'password'; return; }
   const id = e.target.id;
   if (id.startsWith('f-')) { S.f[id.slice(2)] = e.target.value; render(); }
   if (id === 'filtro-lista') { S.filtroLista = e.target.value; render(); }
