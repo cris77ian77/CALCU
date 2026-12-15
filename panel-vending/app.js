@@ -9,7 +9,7 @@ import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
 
-export const VERSION_PANEL = '3.20.1';
+export const VERSION_PANEL = '3.20.2';
 export const FECHA_PANEL = '15/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -37,7 +37,7 @@ const S = {
   ultimaAct: null, sinConexion: false, desuscribir: [], detalles: new Map(),
   notif: new Map(), notifUsuario: '',   // preferencias de avisos por email (vending_notif); el admin elige de quién
   notifBorr: new Map(),                 // cambios sin guardar de la solapa Notificaciones (el panel se redibuja con cada dato nuevo)
-  facturas: new Map(), facturasPrueba: false,   // solapa Facturas: Factura C de las ventas por QR (vista completa); prueba = homologación (solo admin)
+  facturas: new Map(), pedidosMail: new Map(), facturasPrueba: false,   // solapa Facturas: Factura C de las ventas por QR (vista completa); prueba = homologación (solo admin)
 };
 let fb = null;  // módulos de Firebase (solo fuera de la demo)
 const pesos = n => S.verDinero ? pesosFmt.format(Math.round(n || 0)) : '—';
@@ -74,6 +74,7 @@ async function iniciarDemo() {
   (d.estados || []).forEach(v => S.estados.set(v.id, v));
   (d.comandos || []).forEach(v => S.comandos.set(v.id, v));
   Fa.facturasDemo(d.ventas, ahora()).forEach(f => S.facturas.set(f.id, f));
+  { const f = [...S.facturas.values()].at(-1); if (f) S.pedidosMail.set('demo-mail', { id: 'demo-mail', orden: f.order_id || f.id, email: 'cliente@ejemplo.com', ms: ahora() - 40 * 60000, estado: 'error', error: 'Connection closed unexpectedly' }); }
   S.ultimaAct = ahora();
   $('#demo-banda').hidden = false;
   if (DEMO_SIMPLE) {
@@ -215,8 +216,15 @@ function arrancarDatos() {
 // Facturas de las ventas por QR: el admin ve todas; un acceso con vista completa, las de sus máquinas (así lo piden las reglas).
 let subsFacturas = [];
 function suscribirFacturas() {
-  subsFacturas.forEach(f => f()); subsFacturas = []; S.facturas.clear();
+  subsFacturas.forEach(f => f()); subsFacturas = []; S.facturas.clear(); S.pedidosMail.clear();
   if (DEMO || esSimple() || !S.verDinero) return;
+  if (S.rol === 'admin') {   // pedidos de mail de los últimos 30 días, para ver los que no salieron y reenviarlos
+    const { collection: c, query: qq, where: w, onSnapshot: on } = fb.fs;
+    subsFacturas.push(on(qq(c(fb.db, S.facturasPrueba ? 'vending_facturas_pedidos_prueba' : 'vending_facturas_pedidos'), w('ms', '>=', ahora() - 30 * C.DIA)), snap => {
+      snap.docChanges().forEach(ch => { if (ch.type === 'removed') S.pedidosMail.delete(ch.doc.id); else S.pedidosMail.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
+      pedirRender();
+    }, e => console.warn('pedidos de mail', e.code)));
+  }
   const { collection, query, where, onSnapshot } = fb.fs;
   const col = collection(fb.db, S.facturasPrueba ? 'vending_facturas_prueba' : 'vending_facturas');
   const ids = misMaquinas();
@@ -1852,10 +1860,27 @@ function vFacturas() {
   h += tarjeta('Facturas del período', `<div class="tabla-scroll"><table class="tabla"><thead><tr>${cab}</tr></thead><tbody>${filas || `<tr><td colspan="${conMaq ? 10 : 9}" class="vacio">Sin facturas en el período</td></tr>`}</tbody></table></div>`,
     { ancha: true, extra: '<button class="btn" data-exportar-facturas="csv">CSV</button> <button class="btn" data-exportar-facturas="xlsx">Excel</button>',
       ayuda: 'Factura C a Consumidor Final, emitida en ARCA con el CUIT de quien cobra el QR. Si el cliente la pide a su CUIT desde la página, sale una factura nueva a su nombre y la de consumidor final se anula con una nota de crédito. «Ver» abre la misma página que ve el cliente al escanear el código de la máquina, donde puede descargarla o pedirla por mail.' });
+  const sinMail = S.rol === 'admin' || DEMO ? Fa.mailsSinEnviar([...S.pedidosMail.values()], [...S.facturas.values()], ahora()) : [];
+  if (sinMail.length) h += tarjeta('Mails de factura que no salieron', `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Pedido</th><th>Comprobante</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Mail</th><th>Estado</th><th></th></tr></thead><tbody>
+    ${sinMail.map(m => `<tr><td>${C.fechaHoraTxt(m.ms)}</td><td>${esc(m.numero || '—')}</td>${conMaq ? `<td>${esc(nombreMaq(m.maquina_id))}</td>` : ''}<td>${esc(m.email)}</td>
+      <td>${esc(Fa.ESTADOS_MAIL[m.estado])}${m.error ? `<br><span class="muted">${esc(m.error)}</span>` : ''}</td>
+      <td>${m.reenviable ? `<button class="btn" data-reenviar-mail="${esc(m.orden)}">Reenviar</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`,
+    { ancha: true, ayuda: 'El mail que el cliente dejó en la página de la factura queda guardado en el pedido. Si el correo se corta, el servicio reintenta solo durante 6 horas; si igual no sale, aparece acá y se puede reenviar. Cada factura se manda como máximo 3 veces.' });
   if (res.sinFactura.length) h += tarjeta('Ventas por QR cobradas sin factura', `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Fecha</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Producto</th><th class="num">Importe</th><th>Por qué</th></tr></thead><tbody>
     ${res.sinFactura.map(({ venta: v, motivo }) => `<tr class="fila" data-venta="${esc(v.id)}" tabindex="0"><td>${C.fechaHoraTxt(v.fecha_ms)}</td>${conMaq ? `<td>${esc(nombreMaq(v.maquina_id))}</td>` : ''}<td>${esc(v.producto || '')}</td><td class="num">${pesos(v.monto)}</td><td>${esc(motivo)}</td></tr>`).join('')}</tbody></table></div>`,
     { ancha: true, ayuda: 'Las devueltas y las que tuvieron la entrega fallida no se facturan. Si alguna queda «Pendiente» mucho tiempo, avisá para revisar el servicio.' });
   return h;
+}
+async function reenviarMail(orden) {
+  if (S.rol !== 'admin' || DEMO) return avisar(DEMO ? 'En la demo no se reenvía nada.' : 'Solo los administradores reenvían mails.');
+  const m = Fa.mailsSinEnviar([...S.pedidosMail.values()], [...S.facturas.values()], ahora()).find(x => x.orden === orden);
+  if (!m?.reenviable) return avisar('Ese mail ya no se puede reenviar.');
+  try {
+    const { collection, addDoc } = fb.fs;
+    await addDoc(collection(fb.db, S.facturasPrueba ? 'vending_facturas_pedidos_prueba' : 'vending_facturas_pedidos'), { orden, email: m.email, ms: Date.now(), estado: 'pendiente' });
+    auditar('mail_factura_reenviado', { orden, numero: m.numero }).catch(() => {});
+    avisar('Listo: la factura ' + m.numero + ' se vuelve a mandar en unos segundos.');
+  } catch (e) { avisar('No se pudo pedir el reenvío (' + (e.code || e.message) + ').'); }
 }
 async function exportarFacturas(tipo) {
   if (esSimple() || !S.verDinero) return avisar('Tu acceso no incluye las facturas.');
@@ -2639,6 +2664,7 @@ function alHacerClick(e) {
   if (b.dataset.serie) { S.serieVal = b.dataset.serie; render(); return; }
   if (b.dataset.exportar) return exportar(b.dataset.exportar);
   if (b.dataset.exportarFacturas) return exportarFacturas(b.dataset.exportarFacturas);
+  if (b.dataset.reenviarMail) return reenviarMail(b.dataset.reenviarMail);
   if (b.dataset.nuevoCierre !== undefined) return formCierre();
   if (b.dataset.renombrar) return formRenombrar(b.dataset.renombrar);
   if (b.dataset.editarMaquina !== undefined) return formMaquina(b.dataset.editarMaquina);

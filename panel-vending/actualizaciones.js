@@ -5,6 +5,12 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR'
 
 export const ACTUALIZACIONES = [
+  { fecha: '15/12/2026', version: '3.20.2', partes: ['Panel', 'Facturación'], respaldo: '20261215-0925-antes-de-3202-mails-que-no-salieron', titulo: 'Mails de factura que no salieron, con Reenviar',
+    cambios: [
+      'Facturas › «Mails de factura que no salieron» (solo administradores): el mail que el cliente dejó queda guardado en su pedido (no en la factura, que se abre sin login). Si no salió, aparece con el error y el botón «Reenviar».',
+      'Facturación: si el correo de Hostinger corta la conexión, el servicio reintenta solo durante 6 horas, cada vez más espaciado (2, 4, 6… hasta 30 min). Antes cerraba el pedido como error al primer corte.',
+      'Las ventas recién pagadas figuran «En proceso» 3 minutos (antes 15), porque ahora se facturan apenas se pagan.',
+    ] },
   { fecha: '15/12/2026', version: '3.20.1', partes: ['Cobro QR', 'Facturación', 'Panel'], respaldo: '20261215-0821-antes-de-facturar-apenas-se-paga-y-mail-en-espera', titulo: 'Confirmación del QR, factura apenas se paga y mail mientras se genera',
     cambios: [
       'Cobro QR (cuenta personal, 03 y 07): Mercado Pago avisaba el pago pero la función lo rechazaba por la firma (armaba el texto firmado con el ID de la orden en mayúsculas; Mercado Pago lo firma en minúsculas). Corregido y publicado solo webhookOrdenSol; los pagos se confirman en segundos.',

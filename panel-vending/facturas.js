@@ -20,7 +20,7 @@ export function linkFactura(origen, f, prueba) {
 export function motivoSinFactura(v, ahora) {
   if (num(v.devuelto) > 0) return 'Devuelta: no se factura';
   if (v.estado_entrega === 'falla') return 'La entrega falló: no se factura hasta revisarla';
-  if (ahora - num(v.fecha_ms) < 15 * MIN) return 'En proceso';
+  if (ahora - num(v.fecha_ms) < 3 * MIN) return 'En proceso';   // desde 15/12 se factura apenas se paga
   return 'Pendiente: el servicio todavía no la emitió';
 }
 
@@ -82,4 +82,19 @@ export function filasExportFacturas(lista, nombreMaq) {
   return [['Fecha', 'Tipo', 'Punto de venta', 'Número', 'Comprobante', 'Máquina', 'Detalle', 'Total', 'CAE', 'Vencimiento CAE', 'Emisor', 'CUIT emisor', 'Receptor', 'CUIT receptor', 'Nombre receptor', 'Comprobante asociado', 'Orden', 'Estado', 'Mails enviados'],
     ...lista.map(f => [fechaFactura(f.fecha), tipoTxt(f), f.pto_vta ?? '', f.nro ?? '', f.numero || '', nombreMaq(f.maquina_id), f.items?.[0]?.descripcion || '', num(f.total) == null ? '' : esNC(f) ? -num(f.total) : num(f.total),
       f.cae || '', fechaFactura(f.cae_vto), f.emisor?.razon_social || '', f.emisor?.cuit || '', f.receptor?.condicion_iva || '', f.receptor?.cuit || '', f.receptor?.nombre || '', f.asociado?.numero || '', f.order_id || f.id, ESTADOS[f.estado] || f.estado || '', f.envios || 0])];
+}
+
+// Mails de factura que el cliente pidió y no salieron (3.20.2). Los pedidos están en vending_facturas_pedidos (solo admin):
+// el mail queda guardado ahí, no en la factura (que se lee sin login). Se mira el último pedido de cada orden.
+export const ESTADOS_MAIL = { error: 'No salió', sin_factura: 'No había factura', tope_factura: 'Llegó al tope de envíos', pendiente: 'Reintentando' };
+export function mailsSinEnviar(pedidos, facturas, ahora) {
+  const ultimo = new Map();
+  for (const p of pedidos) { const u = ultimo.get(p.orden); if (!u || num(p.ms) > num(u.ms)) ultimo.set(p.orden, p); }
+  const porOrden = new Map(facturas.map(f => [f.order_id || f.id, f]));
+  return [...ultimo.values()]
+    .filter(p => p.estado !== 'enviado' && p.estado !== 'email_invalido' && ESTADOS_MAIL[p.estado] && !(p.estado === 'pendiente' && ahora - num(p.ms) < 2 * MIN))
+    .map(p => { const f = porOrden.get(p.orden); const r = f?.reemplazo ? porOrden.get(f.reemplazo) : null;
+      return { orden: p.orden, email: p.email, ms: num(p.ms), estado: p.estado, error: p.error || '', numero: (r || f)?.numero || '', maquina_id: (r || f)?.maquina_id || '',
+        reenviable: !!(r || f) && (r || f).estado === 'emitida' && p.estado !== 'pendiente' && p.estado !== 'tope_factura' }; })
+    .sort((a, b) => b.ms - a.ms);
 }

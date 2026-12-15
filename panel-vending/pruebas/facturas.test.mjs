@@ -89,3 +89,15 @@ test('la solapa Facturas no está en la vista simple y existe en el panel', () =
   const app = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   assert.match(app, /facturas: simple \|\| !S\.verDinero/);
 });
+
+test('mails que no salieron: último pedido de cada orden', () => {
+  const fs_ = [factura('A', T0), factura('B', T0, { numero: '00002-00000002' }), factura('C', T0, { numero: '00002-00000003' })];
+  const ped = [
+    { orden: 'A', email: 'a@x.com', ms: T0, estado: 'error', error: 'Connection closed unexpectedly' },
+    { orden: 'B', email: 'b@x.com', ms: T0, estado: 'error' }, { orden: 'B', email: 'b@x.com', ms: T0 + MIN, estado: 'enviado' },
+    { orden: 'C', email: 'c@x.com', ms: T0 + 10 * MIN, estado: 'pendiente' },
+  ];
+  const l = Fa.mailsSinEnviar(ped, fs_, T0 + 13 * MIN);
+  assert.deepEqual(l.map(m => [m.orden, m.estado, m.reenviable]), [['C', 'pendiente', false], ['A', 'error', true]]);
+  assert.equal(Fa.mailsSinEnviar(ped, fs_, T0 + 10.5 * MIN).length, 1);   // un pendiente recién creado no se muestra
+});
