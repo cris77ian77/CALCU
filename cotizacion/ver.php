@@ -5,13 +5,17 @@
 // y no se puede adivinar; acá solo se valida el formato.
 $c = $_GET['c'] ?? '';
 $f = $_GET['f'] ?? '';
+// r = conversación firmada por el bot: sirve para avisar en Chatwoot quién abrió la cotización.
+$r = $_GET['r'] ?? '';
+if (!preg_match('/^\d{1,9}\.[a-f0-9]{8}$/', $r)) $r = '';
 if (!preg_match('/^[a-f0-9]{20}$/', $c) || !preg_match('/^[A-Za-z0-9._-]{1,80}\.pdf$/', $f)) {
   http_response_code(404);
   exit('No encontrado');
 }
-$origen = 'https://178-104-6-115.nip.io/cotizacion/' . $c . '/' . rawurlencode($f);
+$origen = 'https://178-104-6-115.nip.io/cotizacion/' . $c . '/' . rawurlencode($f) . ($r !== '' ? '?r=' . $r : '');
 $ch = curl_init($origen);
 curl_setopt_array($ch, [
+  CURLOPT_HTTPHEADER => ['X-Visitante-UA: ' . substr(preg_replace('/[\r\n]/', ' ', $_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 300)],
   CURLOPT_RETURNTRANSFER => true,
   CURLOPT_CONNECTTIMEOUT => 10,
   CURLOPT_TIMEOUT => 40,
@@ -28,6 +32,6 @@ if ($pdf === false || $code !== 200 || stripos($tipo, 'pdf') === false) {
 header('Content-Type: application/pdf');
 header('Content-Disposition: inline; filename="' . $f . '"');
 header('Content-Length: ' . strlen($pdf));
-header('Cache-Control: public, max-age=600');
+header('Cache-Control: private, max-age=600');
 header('X-Robots-Tag: noindex');
 echo $pdf;
