@@ -9,8 +9,8 @@ import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
 
-export const VERSION_PANEL = '3.19.0';
-export const FECHA_PANEL = '14/12/2026';
+export const VERSION_PANEL = '3.20.0';
+export const FECHA_PANEL = '15/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
@@ -559,7 +559,7 @@ function aplicarTabs() {
   const ocultar = {
     estado: simple || !conHielo, eventos: simple || !conHielo, stock: simple || !conHielo,
     costos: simple || !conHielo || !S.verDinero, cierres: simple, maquinas: simple, notificaciones: simple,
-    accesos: simple || S.rol !== 'admin', actualizaciones: simple || S.rol !== 'admin', avisos: !simple, facturas: simple || !S.verDinero,
+    accesos: simple || S.rol !== 'admin', actualizaciones: simple || S.rol !== 'admin', simulador: simple || !esFabricante(), avisos: !simple, facturas: simple || !S.verDinero,
   };
   for (const [k, hidden] of Object.entries(ocultar)) {
     const b = document.querySelector(`.tabs [data-tab="${k}"]`);
@@ -569,6 +569,7 @@ function aplicarTabs() {
   else if (['estado', 'eventos', 'stock'].includes(S.tab) && !conHielo) S.tab = 'inicio';
   else if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
   else if (S.tab === 'facturas' && !S.verDinero) S.tab = 'inicio';
+  else if (S.tab === 'simulador' && !esFabricante()) S.tab = 'inicio';
 }
 function render() {
   if (!S.rol) return;
@@ -592,8 +593,53 @@ function render() {
   const vistas = esSimple()
     ? { inicio: vInicioSimple, ventas: vVentasSimple, horarios: vHorarios, avisos: vAvisos }
     : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, facturas: vFacturas, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos, actualizaciones: vActualizaciones };
-  $('#contenido').innerHTML = (vistas[S.tab] || (esSimple() ? vInicioSimple : vInicio))();
+  const enSim = S.tab === 'simulador' && esFabricante();
+  $('.filtros').hidden = enSim; $('#simulador').hidden = !enSim;
+  $('#contenido').innerHTML = enSim ? vSimulador() : (vistas[S.tab] || (esSimple() ? vInicioSimple : vInicio))();
+  if (enSim) abrirSimulador(false);
   restaurarUi($('#contenido'));
+}
+
+// ---------- simulador de la pantalla del ESP32 (solo el fabricante, 15/12/2026) ----------
+// El simulador corre en el servidor (Hetzner) detrás de una puerta que verifica la sesión de Google del panel y el email.
+// El iframe vive fuera de #contenido para que el redibujo del panel (cada 30 s o con cada dato) no lo recargue.
+const SIM_URL = 'https://simulador-178-104-6-115.nip.io';
+function esFabricante() { return S.rol === 'admin' && String(S.email || '').toLowerCase() === V.EMAIL_DUENO; }
+let simEstado = '';                                   // '' | 'abriendo' | 'abierto' | 'error: …'
+function vSimulador() {
+  const est = simEstado.startsWith('error') ? `<p style="color:var(--critico)">${esc(simEstado.slice(7))}</p>` : simEstado === 'abriendo' ? '<p class="muted">Abriendo el simulador…</p>' : '';
+  return tarjeta('Simulador de la pantalla · ICE-450-03 (fire-001)', `
+    <p>Reproduce la pantalla del ESP32 de la 03 sin la máquina conectada. <b>Simulado</b>: QR de prueba y factura de muestra NO FISCAL, no cobra nada.
+    <b>Real</b>: crea un cobro real de Mercado Pago en la caja de la 03 y la factura real; la máquina no recibe pulsos ni entrega hielo.</p>
+    ${est}
+    <div class="acc-maq"><button class="btn" data-sim-recargar>Volver a abrir</button> <button class="btn" data-sim-ventana>Abrir en otra ventana</button></div>`,
+    { ancha: true, ayuda: 'Solo lo ve el fabricante. El simulador corre en el servidor de Polair y pide tu sesión del panel cada vez que se abre (la entrada dura 8 horas). Si el navegador bloquea la entrada dentro del panel, usá «Abrir en otra ventana».' });
+}
+async function ticketSimulador() {
+  const u = fb?.auth?.currentUser;
+  if (!u) throw new Error('Tu sesión del panel venció: volvé a entrar.');
+  const r = await fetch(SIM_URL + '/puerta/ticket', { method: 'POST', headers: { Authorization: 'Bearer ' + await u.getIdToken() } });
+  if (r.status === 403) throw new Error('Tu usuario no tiene permiso para el simulador.');
+  if (!r.ok) throw new Error('El simulador no responde (código ' + r.status + ').');
+  return (await r.json()).ticket;
+}
+async function abrirSimulador(forzar) {
+  const caja = $('#simulador');
+  if (DEMO) { caja.innerHTML = '<div class="card"><p class="muted">En la demo no está el simulador: se abre en el panel real, con el usuario del fabricante.</p></div>'; return; }
+  if (!forzar && (simEstado === 'abriendo' || simEstado === 'abierto')) return;
+  simEstado = 'abriendo';
+  try {
+    const t = await ticketSimulador();
+    caja.innerHTML = `<iframe id="sim-iframe" title="Simulador de la pantalla" src="${SIM_URL}/puerta/entrar?t=${encodeURIComponent(t)}" style="width:100%;height:860px;border:1px solid var(--borde);border-radius:12px;background:#fff" allow="clipboard-write"></iframe>`;
+    simEstado = 'abierto';
+  } catch (e) { simEstado = 'error: ' + (e.message || 'No se pudo abrir'); caja.innerHTML = ''; }
+  if (S.tab === 'simulador') $('#contenido').innerHTML = vSimulador();
+}
+async function simuladorEnVentana() {
+  const w = window.open('', '_blank');           // se abre ya (si no, el navegador lo bloquea por venir después de esperar)
+  if (w) w.opener = null;
+  try { const t = await ticketSimulador(); if (w) w.location = SIM_URL + '/puerta/entrar?t=' + encodeURIComponent(t); }
+  catch (e) { if (w) w.close(); avisar(e.message || 'No se pudo abrir el simulador'); }
 }
 
 function renderConexion() {
@@ -2602,6 +2648,8 @@ function alHacerClick(e) {
   if (b.dataset.set) return accionSet(b.dataset.set);
   if (b.dataset.stock) return formStock(b.dataset.stock);
   if (b.dataset.notasMaq) return formNotasMaq(b.dataset.notasMaq);
+  if (b.dataset.simRecargar !== undefined) return abrirSimulador(true);
+  if (b.dataset.simVentana !== undefined) return simuladorEnVentana();
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);
   if (b.dataset.quitarAcceso) { if (confirm('¿Quitar el acceso de ' + b.dataset.quitarAcceso + '? Deja de ver el panel.')) borrarAcceso(b.dataset.quitarAcceso).then(() => { $('#modal').close(); avisar('Acceso quitado'); }).catch(er => avisar(er.message)); return; }
   if (b.dataset.actualizar) return enviarComando(b.dataset.actualizar, { accion: 'actualizar' }).catch(errComando);

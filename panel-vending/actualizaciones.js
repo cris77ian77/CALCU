@@ -5,6 +5,12 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR'
 
 export const ACTUALIZACIONES = [
+  { fecha: '15/12/2026', version: '3.20.0', partes: ['Panel', 'Simulador'], respaldo: '20261215-0144-antes-de-320-simulador', titulo: 'Solapa Simulador (solo el fabricante)',
+    cambios: [
+      'Nueva solapa «Simulador»: la pantalla del ESP32 de la ICE-450-03 (fire-001) funcionando dentro del panel, sin la máquina conectada.',
+      'Modo Simulado: QR de prueba y factura de muestra NO FISCAL, sin cobrar. Modo Real: cobro real de Mercado Pago y factura real, sin pulsos ni hielo; se habilita cuando el servidor tenga la identidad de Google del simulador.',
+      'Solo la ve el usuario del fabricante. El simulador corre en el servidor de Polair detrás de una puerta que verifica la sesión del panel y el email; la entrada dura 8 horas.',
+    ] },
   { fecha: '14/12/2026', version: '3.19.0', partes: ['Panel'], titulo: 'Chip, WiFi y cobro con Mercado Pago de cada máquina',
     respaldo: '20261214-2352-antes-de-319-chip-wifi-y-cobro-mp',
     cambios: [
