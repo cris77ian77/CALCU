@@ -5,6 +5,12 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR'
 
 export const ACTUALIZACIONES = [
+  { fecha: '15/12/2026', version: '3.20.1', partes: ['Cobro QR', 'Facturación', 'Panel'], respaldo: '20261215-0821-antes-de-facturar-apenas-se-paga-y-mail-en-espera', titulo: 'Confirmación del QR, factura apenas se paga y mail mientras se genera',
+    cambios: [
+      'Cobro QR (cuenta personal, 03 y 07): Mercado Pago avisaba el pago pero la función lo rechazaba por la firma (armaba el texto firmado con el ID de la orden en mayúsculas; Mercado Pago lo firma en minúsculas). Corregido y publicado solo webhookOrdenSol; los pagos se confirman en segundos.',
+      'Facturación: la factura se hace apenas el pago está aprobado, sin esperar a que la máquina confirme la entrega (antes esperaba hasta 10 minutos). Si ya se sabe que la entrega falló, no se factura.',
+      'Página de la factura: mientras dice «Estamos generando tu factura» se puede dejar el mail; apenas sale la factura se manda sola a ese mail.',
+    ] },
   { fecha: '15/12/2026', version: '3.20.0', partes: ['Panel', 'Simulador'], respaldo: '20261215-0144-antes-de-320-simulador', titulo: 'Solapa Simulador (solo el fabricante)',
     cambios: [
       'Nueva solapa «Simulador»: la pantalla del ESP32 de la ICE-450-03 (fire-001) funcionando dentro del panel, sin la máquina conectada.',

@@ -20,6 +20,9 @@ const fecha = f => f ? f.slice(6, 8) + '/' + f.slice(4, 6) + '/' + f.slice(0, 4)
 const estado = html => { $('#estado').hidden = false; $('#estado').innerHTML = html; };
 const esperando = t => estado(`<div class="espera"><div class="rueda"></div><div>${t}</div></div>`);
 if (PRUEBA) $('#banda-prueba').hidden = false;
+const MAIL_RE = /^[^@\s<>"']+@[^@\s<>"']+\.[a-z]{2,}$/i;
+// Mail escrito mientras se generaba la factura: se pide solo apenas la factura está emitida (la regla exige que exista).
+let mailPendiente = '';
 
 const cuitTxt = c => { const s = String(c); return s.length === 11 ? s.slice(0, 2) + '-' + s.slice(2, 10) + '-' + s.slice(10) : s; };
 function cuitValido(c) {
@@ -74,10 +77,11 @@ async function buscar() {
     }
     const f = d.exists() ? d.data() : null;
     if (f?.estado === 'anulada' && f.reemplazo) return mostrarReemplazo(f);
-    if (f?.estado === 'emitida') { original = f; return mostrar(f); }
-    if (f?.estado === 'error') return estado('<b>No pudimos generar la factura automáticamente.</b><p class="muted">Ya quedó registrado y la revisamos. Si la necesitás, volvé a escanear el código más tarde.</p>');
-    if (Date.now() - inicio > 3 * 60000) return estado('<b>La factura todavía no está lista.</b><p class="muted">Suele tardar unos segundos después del pago. Volvé a escanear el código en unos minutos.</p>');
+    if (f?.estado === 'emitida') { original = f; mostrar(f); return mandarPendiente(); }
+    if (f?.estado === 'error') { finEspera(); return estado('<b>No pudimos generar la factura automáticamente.</b><p class="muted">Ya quedó registrado y la revisamos. Si la necesitás, volvé a escanear el código más tarde.</p>'); }
+    if (Date.now() - inicio > (mailPendiente ? 15 : 3) * 60000) { finEspera(); return estado('<b>La factura todavía no está lista.</b><p class="muted">Suele tardar unos segundos después del pago. Volvé a escanear el código en unos minutos.</p>'); }
     esperando('Estamos generando tu factura. Tarda unos segundos…');
+    $('#mail-espera').hidden = false;
     await new Promise(r => setTimeout(r, 3000));
   }
 }
@@ -88,7 +92,7 @@ async function mostrarReemplazo(f) {
   try {
     const d = await getDoc(doc(db, COL, f.reemplazo));
     if (d.exists() && d.data().estado === 'emitida') {
-      mostrar(d.data());
+      mostrar(d.data()); mandarPendiente();
       $('#msg-cuit').className = 'ok'; $('#msg-cuit').textContent = '';
       $('#nota-reemplazo')?.remove();
       $('#factura').insertAdjacentHTML('afterbegin', `<p id="nota-reemplazo" class="muted no-imprimir" style="margin:0 0 10px">Esta factura reemplaza a la de consumidor final ${esc(f.numero)}, anulada con una nota de crédito.</p>`);
@@ -141,10 +145,34 @@ const DEMO = q.get('demo') === '1' && {
 };
 
 $('#btn-imprimir').addEventListener('click', () => window.print());
-$('#form-mail').addEventListener('submit', async e => {
+$('#form-mail').addEventListener('submit', e => {
   e.preventDefault();
-  const email = $('#mail').value.trim().toLowerCase(), msg = $('#msg-mail'), btn = $('#btn-mail');
-  if (!/^[^@\s<>"']+@[^@\s<>"']+\.[a-z]{2,}$/i.test(email)) { msg.className = 'mal'; msg.textContent = 'Revisá el mail: parece que está mal escrito.'; return; }
+  const email = $('#mail').value.trim().toLowerCase(), msg = $('#msg-mail');
+  if (!MAIL_RE.test(email)) { msg.className = 'mal'; msg.textContent = 'Revisá el mail: parece que está mal escrito.'; return; }
+  pedirMail(email);
+});
+// Mientras se genera: se guarda el mail y se pide cuando la factura aparece.
+$('#form-mail-espera').addEventListener('submit', e => {
+  e.preventDefault();
+  const email = $('#mail-espera-in').value.trim().toLowerCase(), msg = $('#msg-mail-espera');
+  if (!MAIL_RE.test(email)) { msg.className = 'mal'; msg.textContent = 'Revisá el mail: parece que está mal escrito.'; return; }
+  mailPendiente = email;
+  $('#form-mail-espera').hidden = true;
+  msg.className = 'ok'; msg.textContent = 'Listo. Apenas esté la factura te la mandamos a ' + email + '. Dejá esta pantalla abierta unos segundos.';
+});
+function finEspera() {
+  $('#mail-espera').hidden = true;
+  if (mailPendiente) { $('#msg-mail-espera').textContent = ''; mailPendiente = ''; }
+}
+function mandarPendiente() {
+  $('#mail-espera').hidden = true;
+  if (!mailPendiente) return;
+  const email = mailPendiente; mailPendiente = '';
+  $('#mail').value = email;
+  pedirMail(email);
+}
+async function pedirMail(email) {
+  const msg = $('#msg-mail'), btn = $('#btn-mail');
   btn.disabled = true; msg.className = ''; msg.textContent = 'Enviando…';
   if (DEMO) { msg.className = 'ok'; msg.textContent = 'Muestra: acá se pediría el mail a ' + email + '.'; return; }
   try {
@@ -154,11 +182,14 @@ $('#form-mail').addEventListener('submit', async e => {
     msg.className = 'mal'; msg.textContent = 'No se pudo pedir el mail. Revisá la hora de tu celular o probá de nuevo en un rato.';
     btn.disabled = false;
   }
-});
+}
 if (DEMO) {
   $('#banda-prueba').hidden = false; $('#banda-prueba').textContent = 'Factura de muestra: datos inventados.';
   // ?demo=1&cuit=1: cómo queda la factura ya hecha a un CUIT
   if (q.get('cuit') === '1') { DEMO.receptor = { cuit: '30712345671', doc_label: 'CUIT', doc_nro: '30712345671', nombre: 'HIELERÍA DE MUESTRA SA', condicion_iva: 'IVA Responsable Inscripto', domicilio: 'San Martín 100, Rosario, Santa Fe' }; DEMO.numero = '00002-00000017'; }
   DEMO.venta_ms = Date.now() - 60000; original = DEMO;
-  mostrar(DEMO);
+  if (q.get('espera') === '1') {
+    esperando('Estamos generando tu factura. Tarda unos segundos…'); $('#mail-espera').hidden = false;
+    setTimeout(() => { mostrar(DEMO); mandarPendiente(); }, 8000);
+  } else mostrar(DEMO);
 } else buscar();

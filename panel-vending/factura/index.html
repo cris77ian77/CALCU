@@ -33,11 +33,13 @@ main { max-width: 560px; margin: 0 auto; padding: 16px; }
 .btn { display: block; width: 100%; border: 0; border-radius: 10px; padding: 12px; font: inherit; font-weight: 600; cursor: pointer; background: var(--marca); color: #fff; }
 .btn.sec { background: var(--sup); color: var(--marca); border: 1px solid var(--borde); margin-top: 10px; }
 .btn:disabled { opacity: .6; cursor: default; }
+[hidden] { display: none !important; }
 form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 input[type=email], input[type=text], select { border: 1px solid var(--borde); border-radius: 10px; padding: 11px 12px; font: inherit; background: #fff; color: var(--tinta); width: 100%; }
 label.campo { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--tinta2); }
 .enlace { background: none; border: 0; padding: 0; font: inherit; color: var(--marca2); text-decoration: underline; cursor: pointer; }
 #msg-cuit { min-height: 1.3em; font-size: .88rem; margin: 6px 0 0; } #msg-cuit.ok { color: var(--ok); } #msg-cuit.mal { color: var(--mal); }
+#msg-mail-espera { min-height: 1.3em; font-size: .88rem; margin: 6px 0 0; } #msg-mail-espera.ok { color: var(--ok); } #msg-mail-espera.mal { color: var(--mal); }
 #msg-mail { min-height: 1.3em; font-size: .88rem; margin: 6px 0 0; } #msg-mail.ok { color: var(--ok); } #msg-mail.mal { color: var(--mal); }
 @media print {
   header, #acciones, #cuit, .no-imprimir { display: none !important; }
@@ -50,6 +52,11 @@ label.campo { display: flex; flex-direction: column; gap: 4px; font-size: .85rem
 <main>
   <div id="banda-prueba" class="prueba" hidden>Comprobante de prueba (homologación ARCA): sin validez fiscal.</div>
   <section id="estado" class="caja"><div class="espera"><div class="rueda"></div><div>Buscando tu factura…</div></div></section>
+  <section id="mail-espera" class="caja" hidden>
+    <p class="muted" style="margin:0">¿Querés recibirla por mail? Escribilo mientras la generamos y te llega apenas esté lista.</p>
+    <form id="form-mail-espera"><input id="mail-espera-in" type="email" required autocomplete="email" inputmode="email" placeholder="tu@email.com" maxlength="254"><button class="btn sec" id="btn-mail-espera">Mandármela por mail</button></form>
+    <p id="msg-mail-espera" role="status"></p>
+  </section>
   <section id="factura" class="caja" hidden></section>
   <section id="acciones" class="caja" hidden>
     <button class="btn" id="btn-imprimir" type="button">Descargar o imprimir</button>
@@ -74,6 +81,6 @@ label.campo { display: flex; flex-direction: column; gap: 4px; font-size: .85rem
   </section>
   <p class="muted no-imprimir" style="text-align:center">Vending Ice Cube Polair · Refrigeración Polair</p>
 </main>
-<script type="module" src="./factura.js?v=1.1.0"></script>
+<script type="module" src="./factura.js?v=1.2.0"></script>
 </body>
 </html>
