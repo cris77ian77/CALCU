@@ -10,8 +10,9 @@ import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
 import * as Fw from './firmware.js';
 import * as Hb from './historia-bolsas.js';
+import * as Kf from './clave-fabricante.js';
 
-export const VERSION_PANEL = '3.22.0';
+export const VERSION_PANEL = '3.23.0';
 export const FECHA_PANEL = '17/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -220,7 +221,7 @@ function arrancarDatos() {
   if (ids && ids.length === 1) S.elegida = ids[0];
   else if (pedida != null && (pedida === '' || !ids || ids.includes(pedida))) S.elegida = pedida;
   suscribirMaquinas();
-  if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); suscribirNotasMaq(); suscribirFirmware(); }
+  if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); suscribirNotasMaq(); suscribirFirmware(); if (esFabricante()) suscribirClaveFabricante(); }
   suscribirPeriodo();
   suscribirFacturas();
   mostrarPanel();
@@ -478,6 +479,84 @@ async function enviarComando(maquina_id, datos) {
   avisar(datos.accion === 'actualizar' ? 'Pedido enviado: los datos se actualizan en unos segundos.'
     : datos.accion === 'ajustes' ? 'Ajustes enviados. En unos segundos el resultado aparece en «Últimos comandos» y los ajustes se vuelven a leer.'
     : 'Comando enviado. El resultado aparece en «Últimos comandos».');
+}
+
+// ---------- clave de fabricante (17/12/2026) ----------
+// Bloquear y desbloquear piden la clave. La clave no sale del navegador: se calcula su huella con la sal que publica
+// el servidor y se firma esta orden puntual. El servidor polair-hielo compara con la huella guardada en el servidor.
+async function leerDatosClave() {
+  if (DEMO) return { v: 1, sal: '00112233445566778899aabbccddeeff', iter: Kf.ITER, cambiado_ms: ahora() - 2 * C.DIA, cambiado_por: V.EMAIL_DUENO };
+  const { doc, getDoc } = fb.fs;
+  const d = await getDoc(doc(fb.db, Kf.COL.publica, Kf.DOC_PUBLICO));
+  if (!d.exists() || !Kf.esHex(d.data().sal, 32)) throw new Error('La clave de fabricante todavía no está configurada en el servidor.');
+  return d.data();
+}
+function pedirClaveOrden(maq, c) {
+  abrirModal(`<h2>${esc(c.txt)}</h2><p>${esc(nombreMaq(maq))}</p>
+    <p class="muted">${c.dato === '4' ? 'La máquina deja de vender en el momento, aunque haya alguien comprando.' : 'La máquina vuelve a vender.'} Esta orden pide la clave de fabricante.</p>
+    <form id="form-clave-orden" class="form" data-maq="${esc(maq)}" data-dato="${esc(c.dato)}" autocomplete="off">
+      <label>Clave de fabricante<input name="clave" type="password" required autocomplete="off" autofocus></label>
+      <p class="form-msg"></p>
+      <div class="acc"><button type="submit" class="btn ${c.rojo ? 'peligro' : 'primario'}">${esc(c.txt)}</button></div>
+    </form>`);
+}
+async function enviarOrdenConClave(maq, dato, clave) {
+  if (!clave) throw new Error('Escribí la clave de fabricante.');
+  const dc = await leerDatosClave();
+  const datos = { accion: 'control', dato, clave_v: dc.v };
+  const h = await Kf.huella(clave, dc.sal, dc.iter);
+  if (DEMO) return avisar('En la demo no se envían comandos a ninguna máquina (la clave no se verifica).');
+  const ms = ahora();
+  datos.firma = await Kf.firmarOrden(h, { maquina_id: maq, ...datos, uid: S.uid, ms });
+  exigirNoSimple('comando');
+  const { collection, addDoc } = fb.fs;
+  const ref = await addDoc(collection(fb.db, 'vending_comandos'), { maquina_id: maq, ...datos, quien: S.email, uid: S.uid, ms, estado: 'pendiente' });
+  if (S.rol === 'admin') auditar('comando_hielo', { maquina_id: maq, accion: 'control', dato }).catch(() => {});
+  seguirResultado(ref, CONTROLES_HIELO.find(x => x.dato === dato)?.txt || 'La orden');
+  avisar('Orden enviada con la clave. En unos segundos te aviso si el servidor la aceptó.');
+}
+// Mira la orden hasta que el servidor anota el resultado y lo avisa (sobre todo «clave incorrecta»).
+function seguirResultado(ref, que) {
+  const { onSnapshot } = fb.fs;
+  let listo = false;
+  const fin = onSnapshot(ref, d => {
+    const c = d.data(); if (!c || listo || ['pendiente', 'enviando', 'procesando'].includes(c.estado)) return;
+    listo = true; setTimeout(() => fin(), 0);
+    avisar(c.estado === 'ok' ? `${que}: ${c.detalle || 'listo'}.` : `${que}: ${ESTADO_COMANDO[c.estado] || c.estado}${c.detalle ? ' · ' + c.detalle : ''}`);
+  }, () => {});
+  setTimeout(() => { if (!listo) { listo = true; fin(); } }, 5 * 60000);
+}
+async function cambiarClaveFabricante(actual, nueva, repetida) {
+  if (!esFabricante() && !DEMO) throw new Error('Solo el fabricante cambia la clave.');
+  if (!actual) throw new Error('Escribí la clave actual.');
+  const e = Kf.validarNueva(nueva, repetida); if (e) throw new Error(e);
+  const dc = await leerDatosClave();
+  const c = { uid: S.uid, ms: ahora(), nueva_sal: Kf.nuevaSal() };
+  const [hv, hn] = await Promise.all([Kf.huella(actual, dc.sal, dc.iter), Kf.huella(nueva, c.nueva_sal, Kf.ITER)]);
+  const { firma, nueva: cifrada } = await Kf.armarCambio(hv, hn, c);
+  if (DEMO) return avisar('En la demo la clave no se cambia.');
+  const { collection, addDoc } = fb.fs;
+  const ref = await addDoc(collection(fb.db, Kf.COL.cambios), { ...c, clave_v: dc.v, firma, nueva: cifrada, quien: S.email, estado: 'pendiente' });
+  seguirResultado(ref, 'Cambio de clave');
+  avisar('Pedido enviado. En unos segundos te aviso si la clave quedó cambiada.');
+}
+function suscribirClaveFabricante() {
+  const { doc, onSnapshot } = fb.fs;
+  S.desuscribir.push(onSnapshot(doc(fb.db, Kf.COL.publica, Kf.DOC_PUBLICO), d => { S.claveFab = d.exists() ? d.data() : null; pedirRender(); }, e => console.warn('clave de fabricante', e.code)));
+}
+function vDatosFabricante() {
+  const k = DEMO ? { v: 1, cambiado_ms: ahora() - 2 * C.DIA, cambiado_por: V.EMAIL_DUENO } : S.claveFab;
+  const estado = k ? `Configurada · versión ${k.v}${k.cambiado_ms ? ' · cambiada el ' + C.fechaHoraTxt(k.cambiado_ms) : ''}` : 'No configurada: bloquear y desbloquear quedan rechazados';
+  return tarjeta('Datos del fabricante', `<p class="ayuda">La clave de fabricante la piden «Bloquear la máquina» y «Desbloquear la máquina», con cualquier usuario (admin o técnico). La valida el servidor, no esta página: sin la clave correcta la orden no llega a la máquina. Se guarda solo su huella cifrada, nunca el texto. Cada intento equivocado queda en la auditoría y después de ${Kf.MAX_FALLOS} seguidos las órdenes con clave de ese usuario se frenan 15 minutos.</p>
+    <div class="app-filas"><div class="app-fila ${k ? 'verde' : 'rojo'}"><span class="et">Clave de fabricante</span><span class="val">${esc(estado)}</span></div></div>
+    <h3>Cambiar la clave</h3>
+    <form id="form-clave-cambio" class="form" autocomplete="off">
+      <label>Clave actual<input name="actual" type="password" required autocomplete="off"></label>
+      <label>Clave nueva (${Kf.LARGO_MIN} o más caracteres)<input name="nueva" type="password" required minlength="${Kf.LARGO_MIN}" autocomplete="new-password"></label>
+      <label>Repetí la clave nueva<input name="repetida" type="password" required minlength="${Kf.LARGO_MIN}" autocomplete="new-password"></label>
+      <p class="form-msg"></p>
+      <div class="acc"><button type="submit" class="btn primario">Cambiar la clave</button></div>
+    </form>`, { ancha: true, ayuda: 'Solo lo ve el fabricante. La clave nueva viaja cifrada con la actual: nadie que lea la orden puede sacarla.' });
 }
 
 // ======================= estado derivado =======================
@@ -804,8 +883,8 @@ const CONFIG_HIELO = { p1: 'Fecha del sistema', p2: 'Hora del sistema', p3: 'Enc
 // Mismo orden que la pantalla "Remote Control" de la app de la máquina (rojo = apagar y bloquear).
 const CONTROLES_HIELO = [
   { dato: '1', txt: 'Encender' }, { dato: '2', txt: 'Apagar', pregunta: true, rojo: true },
-  { dato: '3', txt: 'Reiniciar el sistema de venta', pregunta: true }, { dato: '4', txt: 'Bloquear la máquina', pregunta: true, rojo: true },
-  { dato: '5', txt: 'Desbloquear la máquina' }, { dato: '6', txt: 'Reiniciar la fabricación de hielo', pregunta: true },
+  { dato: '3', txt: 'Reiniciar el sistema de venta', pregunta: true }, { dato: '4', txt: 'Bloquear la máquina', pregunta: true, rojo: true, clave: true },
+  { dato: '5', txt: 'Desbloquear la máquina', clave: true }, { dato: '6', txt: 'Reiniciar la fabricación de hielo', pregunta: true },
   { dato: '7', txt: 'Abrir la puerta de carga de hielo', pregunta: true },
 ];
 // Mismo orden que la pantalla "Device Status" de la app. Cada dígito: [texto si 1, clase si 1, texto si 0, clase si 0].
@@ -1277,10 +1356,10 @@ function vEstado() {
     // 2) Control remoto (como "Remote Control")
     let ctrl;
     if (puedeControlar()) {
-      const filaCmd = c => `<div class="app-fila verde"><span class="et">${esc(c.txt)}</span><button class="val btn-app${c.rojo ? ' rojo' : ''}" data-comando="${c.dato}" data-maq="${esc(m.id)}">${c.rojo ? '■' : '▶'}</button></div>`;
+      const filaCmd = c => `<div class="app-fila verde"><span class="et">${esc(c.txt)}${c.clave ? ' <span class="muted">· con clave</span>' : ''}</span><button class="val btn-app${c.rojo ? ' rojo' : ''}" data-comando="${c.dato}" data-maq="${esc(m.id)}">${c.rojo ? '■' : '▶'}</button></div>`;
       const remoto = S.rol === 'admin' || S.rol === 'demo' ? htmlRemoto(m) : '';
       ctrl = `<div class="app-filas">${CONTROLES_HIELO.filter(c => c.dato !== '7').map(filaCmd).join('')}${remoto}${filaCmd(CONTROLES_HIELO.find(c => c.dato === '7'))}</div>
-        <p class="ayuda">Cada orden la envía el servidor a la máquina y queda registrada con tu usuario. Las que pueden cortar la venta piden confirmación.</p>`;
+        <p class="ayuda">Cada orden la envía el servidor a la máquina y queda registrada con tu usuario. Las que pueden cortar la venta piden confirmación. Bloquear y desbloquear piden además la clave de fabricante: la valida el servidor y sin ella la orden no sale.</p>`;
     } else ctrl = '<p class="ayuda">Los comandos a la máquina los envía Polair o el técnico. Podés pedir que se actualicen los datos con «Actualizar ahora».</p>';
     const cmds = [...S.comandos.values()].filter(c => c.maquina_id === m.id && !esPuesta(c.ms, m.id)).sort((a, b) => b.ms - a.ms).slice(0, 8);
     // la tabla de comandos va aparte, abajo y a todo el ancho (en la columna del control quedaba apretada)
@@ -2234,7 +2313,7 @@ function leerFormNotif(f) {
 // ---------- historial de actualizaciones (solo admin) ----------
 function vActualizaciones() {
   if (S.rol !== 'admin' && !verFirmware()) return vInicio();
-  return vPantallasFirmware() + vCatalogoFirmware() + vHistorialActualizaciones();
+  return vPantallasFirmware() + vCatalogoFirmware() + (esFabricante() || (DEMO && !DEMO_DUENO) ? vDatosFabricante() : '') + vHistorialActualizaciones();
 }
 // ---------- OTA de las pantallas ESP32 (17/12/2026) ----------
 const fechaHora = ms => ms ? new Date(ms).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
@@ -2607,9 +2686,20 @@ document.addEventListener('input', e => { const fq = e.target.closest?.('#form-p
 document.addEventListener('input', e => { const fn =e.target.name === 'whatsapp' && e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn)); });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr', 'form-notas-maq', 'form-fw-orden'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr', 'form-notas-maq', 'form-fw-orden', 'form-clave-orden', 'form-clave-cambio'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
+  if (f.id === 'form-clave-orden' || f.id === 'form-clave-cambio') {
+    const btn = f.querySelector('button[type=submit]');
+    try {
+      btn.disabled = true; msg.textContent = 'Verificando…';
+      if (f.id === 'form-clave-orden') await enviarOrdenConClave(f.dataset.maq, f.dataset.dato, fd.get('clave'));
+      else await cambiarClaveFabricante(fd.get('actual'), fd.get('nueva'), fd.get('repetida'));
+      $('#modal').close();
+    } catch (er) { msg.textContent = er.code === 'permission-denied' ? 'Tu acceso no permite enviar esa orden.' : (er.message || String(er)); }
+    finally { btn.disabled = false; }
+    return;
+  }
   if (f.id === 'form-fw-orden') {
     try {
       if (!verFirmware()) throw new Error('Solo los administradores envían actualizaciones.');
@@ -2877,6 +2967,7 @@ function alHacerClick(e) {
   if (b.dataset.actualizar) return enviarComando(b.dataset.actualizar, { accion: 'actualizar' }).catch(errComando);
   if (b.dataset.comando) {
     const c = CONTROLES_HIELO.find(x => x.dato === b.dataset.comando);
+    if (c?.clave) return pedirClaveOrden(b.dataset.maq, c);
     if (!c || !confirm(`${c.txt}: ${nombreMaq(b.dataset.maq)}.${c.pregunta ? '\nLa máquina lo hace en el momento, aunque haya alguien comprando.' : ''}\n¿Enviar la orden?`)) return;
     return enviarComando(b.dataset.maq, { accion: 'control', dato: c.dato }).catch(errComando);
   }

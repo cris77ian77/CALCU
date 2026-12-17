@@ -5,6 +5,14 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '17/12/2026', version: '3.23.0', partes: ['Panel', 'Servidor de hielo', 'Reglas de acceso'], respaldo: '20261217-1410-antes-de-3230-clave-de-fabricante', titulo: 'Clave de fabricante para bloquear y desbloquear las máquinas de hielo',
+    cambios: [
+      'Control de la máquina: «Bloquear» y «Desbloquear» piden la clave de fabricante (dice «· con clave»). Apagar sigue libre. A los pocos segundos el panel avisa si la orden salió o si la clave estaba mal.',
+      'La clave no viaja ni se guarda en texto: el panel firma solo esa orden (máquina, usuario y momento) y el servidor de hielo la valida con una huella cifrada guardada solo en el servidor. Sin firma válida la orden no llega a la máquina.',
+      'Intentos equivocados: quedan en la auditoría y en «Últimos comandos» como rechazados; con 5 seguidos el usuario queda frenado 15 minutos para las órdenes con clave.',
+      'Actualizaciones › «Datos del fabricante» (solo el fabricante): estado de la clave y formulario para cambiarla (actual, nueva y repetida); la nueva viaja cifrada con la actual.',
+      'Reglas: un bloqueo o desbloqueo sin firma no se puede crear; solo un administrador pide el cambio de clave y nadie escribe la sal desde el panel.',
+    ] },
   { fecha: '17/12/2026', version: '3.22.0', partes: ['Panel', 'Servidor de hielo', 'Servidor de pantallas', 'Reglas de acceso'], respaldo: '20261217-0756-antes-de-3220-historia-de-bolsas-y-versiones-guardadas', titulo: 'Historia de bolsas con los cortes y versiones guardadas de las pantallas',
     cambios: [
       'Stock › «Bolsas en la máquina durante el período»: gráfico del contador de bolsas de la placa (desde el 02/12) con las franjas de los cortes de conexión y las recargas. Debajo, una tabla por corte: bolsas antes y después, cuántas faltan, cuántas se vendieron en el corte (la placa las entrega al volver) y cuántas quedan sin explicar.',
