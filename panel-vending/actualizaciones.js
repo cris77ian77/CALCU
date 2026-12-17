@@ -5,6 +5,13 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '17/12/2026', version: '3.24.0', partes: ['Panel', 'Reglas de acceso'], titulo: 'Conexión real de la pantalla del ESP32 para todos, y el programa solo para el fabricante',
+    cambios: [
+      'Máquinas, Inicio, el selector y la vista simple muestran si la pantalla del ESP32 está en línea con el aviso que manda cada 5 minutos. En línea si el último aviso llegó hace 12 minutos o menos; si no, «Sin conexión hace …», con la fecha de esa última conexión. Sirve para la 03 (fire-001), la 07 (fire-002) y cualquier otra pantalla vinculada.',
+      'Si la pantalla todavía no informó, sigue valiendo la última actividad de cobros o pulsos. Cuando sí informó, esa actividad queda como dato secundario.',
+      '«Programa de la máquina» y la versión del programa se ven solo en el panel del fabricante (administrador). La versión es la que confirmó la placa; si todavía no confirmó, queda la cargada a mano. Dueños, técnicos y la vista simple no la ven.',
+      'Reglas (pendiente de publicar en Firebase): quien tiene acceso a la máquina puede leer la ficha de su pantalla (vending_firmware_equipos). Hasta que se publique, si Firestore lo niega el panel sigue con la última actividad y no muestra un error.',
+    ] },
   { fecha: '17/12/2026', version: '3.23.0', partes: ['Panel', 'Servidor de hielo', 'Reglas de acceso'], respaldo: '20261217-1410-antes-de-3230-clave-de-fabricante', titulo: 'Clave de fabricante para bloquear y desbloquear las máquinas de hielo',
     cambios: [
       'Control de la máquina: «Bloquear» y «Desbloquear» piden la clave de fabricante (dice «· con clave»). Apagar sigue libre. A los pocos segundos el panel avisa si la orden salió o si la clave estaba mal.',

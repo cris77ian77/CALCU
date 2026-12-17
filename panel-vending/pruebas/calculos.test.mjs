@@ -308,6 +308,48 @@ test('dos sistemas: cobro (ESP32 o Point) y máquina (placa PukuiCloud) por sepa
   assert.equal(C.cobroQrHielo({ id: 'VENDING-1', cobro: { equipo: 'x' } }), null);
 });
 
+test('conexión real del ESP32 por ultima_conexion_ms, con la actividad como respaldo', () => {
+  const ahora = 1_700_000_000_000;
+  assert.equal(C.msDe(null), null);
+  assert.equal(C.msDe(''), null);
+  assert.equal(C.msDe(Number.NaN), null);
+  assert.equal(C.msDe(ahora - 1000), ahora - 1000);
+  assert.equal(C.msDe({ toMillis: () => ahora - 4 * 60000 }), ahora - 4 * 60000);
+  assert.equal(C.msDe({ toMillis() { throw new Error('roto'); } }), null);
+  assert.equal(C.msDe({ seconds: 1700000000, nanoseconds: 500000000 }), 1700000000 * 1000 + 500);
+  assert.equal(C.msDe({ _seconds: 1700000000, _nanoseconds: 0 }), 1700000000 * 1000);
+  assert.equal(C.ESP32_LATIDO_MS, 5 * 60000);
+  assert.equal(C.ESP32_EN_LINEA_MS, 12 * 60000);
+
+  const enLinea = C.estadoConexionEsp32(ahora - 4 * 60000, ahora);
+  assert.equal(enLinea.clave, 'en_linea');
+  assert.equal(enLinea.txt, 'En línea');
+  assert.equal(C.estadoConexionEsp32({ toMillis: () => ahora - 12 * 60000 }, ahora).clave, 'en_linea');
+  const fuera = C.estadoConexionEsp32(ahora - 13 * 60000, ahora);
+  assert.equal(fuera.clave, 'fuera');
+  assert.equal(fuera.txt, 'Sin conexión hace 13 min');
+  assert.equal(C.estadoConexionEsp32(ahora - 3 * 3600000, ahora).txt, 'Sin conexión hace 3 h');
+  assert.equal(C.estadoConexionEsp32(null, ahora), null);
+  assert.equal(C.estadoConexionEsp32(undefined, ahora), null);
+
+  const tec = { ultima_actividad_ms: ahora - 45 * 60000, ultima_actividad_que: 'confirmo_pulsos' };
+  const conLatido = C.textoConexionCobro(ahora - 4 * 60000, tec, ahora);
+  assert.equal(conLatido.origen, 'esp32');
+  assert.equal(conLatido.txt, 'En línea');
+  assert.equal(C.ultimaActividadDe(tec, ahora).txt, 'Última actividad hace 45 min');
+  const viejo = C.textoConexionCobro({ seconds: Math.floor((ahora - 3 * 3600000) / 1000), nanoseconds: 0 }, tec, ahora);
+  assert.equal(viejo.origen, 'esp32');
+  assert.equal(viejo.txt, 'Sin conexión hace 3 h');
+  const respaldo = C.textoConexionCobro(null, tec, ahora);
+  assert.equal(respaldo.origen, 'actividad');
+  assert.equal(respaldo.txt, 'Última actividad hace 45 min');
+  assert.equal(respaldo.que, 'la máquina confirmó los pulsos');
+  const point = { ultimo_contacto_ms: ahora - 10000, en_linea: true, umbral_s: 60, servidor_visto_ms: ahora - 5000 };
+  assert.equal(C.textoConexionCobro(null, point, ahora).origen, 'tec');
+  assert.equal(C.textoConexionCobro(null, point, ahora).clave, 'en_linea');
+  assert.equal(C.textoConexionCobro(null, {}, ahora).txt, 'Sin datos de conexión');
+});
+
 test('notificaciones: avisos según la máquina y WhatsApp en formato internacional', () => {
   const ev = m => C.eventosNotif(m).map(e => e.k);
   assert.deepEqual(ev({ id: 'VENDING-1' }), ['venta', 'resumen_dia', 'cobro_conexion', 'pago_sin_entrega']);

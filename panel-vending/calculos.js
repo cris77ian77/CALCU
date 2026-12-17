@@ -1156,6 +1156,26 @@ export function duracionTxt(ms) {
   return Math.floor(h / 24) + ' días ' + (h % 24) + ' h';
 }
 
+// Número de milisegundos, Timestamp de Firestore (toMillis, o seconds/nanoseconds) o null.
+export function msDe(x) {
+  if (x == null || x === '') return null;
+  if (typeof x === 'number') return Number.isFinite(x) ? x : null;
+  if (typeof x === 'object') {
+    if (typeof x.toMillis === 'function') {
+      try {
+        const n = x.toMillis();
+        return typeof n === 'number' && Number.isFinite(n) ? n : null;
+      } catch { return null; }
+    }
+    const sec = typeof x.seconds === 'number' ? x.seconds : (typeof x._seconds === 'number' ? x._seconds : null);
+    if (sec != null && Number.isFinite(sec)) {
+      const nano = typeof x.nanoseconds === 'number' ? x.nanoseconds : (typeof x._nanoseconds === 'number' ? x._nanoseconds : 0);
+      return sec * 1000 + Math.floor((Number.isFinite(nano) ? nano : 0) / 1e6);
+    }
+  }
+  return null;
+}
+
 // ---------- reconexiones de la placa (aviso "online" a la nube de Pukui, guardado en vending_estados) ----------
 export const esReconexion = e => !!e && e.origen === 'reconexion';
 /** Reconexiones de una máquina, la más nueva primero, con cuántas hubo en 24 h y en 7 días.
@@ -1213,6 +1233,26 @@ export function ultimaActividadDe(t, ahora) {
   if (!t || t.ultimo_contacto_ms != null || !t.ultima_actividad_ms) return null;
   const hace = Math.max(0, ahora - t.ultima_actividad_ms);
   return { ms: t.ultima_actividad_ms, hace, txt: 'Última actividad hace ' + duracionTxt(hace), que: ACTIVIDAD_QUE[t.ultima_actividad_que] || '' };
+}
+// La pantalla del ESP32 avisa cada 5 min (ultima_conexion_ms en vending_firmware_equipos).
+// En línea si el último aviso llegó hace como mucho dos intervalos (12 min). Si no hay aviso,
+// el llamador usa la última actividad de cobros o pulsos.
+export const ESP32_LATIDO_MS = 5 * 60000;
+export const ESP32_EN_LINEA_MS = 12 * 60000;
+export function estadoConexionEsp32(ultima, ahora) {
+  const ms = msDe(ultima);
+  if (ms == null) return null;
+  const hace = Math.max(0, ahora - ms);
+  if (hace <= ESP32_EN_LINEA_MS) return { clave: 'en_linea', txt: 'En línea', ms, hace };
+  return { clave: 'fuera', txt: 'Sin conexión hace ' + duracionTxt(hace), ms, hace, desde: ms };
+}
+// Prioridad del cobro: el latido de la pantalla, si no la última actividad, si no lo que informe "tec".
+export function textoConexionCobro(ultimaConexion, tec, ahora) {
+  const esp = estadoConexionEsp32(ultimaConexion, ahora);
+  if (esp) return { origen: 'esp32', ...esp };
+  const act = ultimaActividadDe(tec, ahora);
+  if (act) return { origen: 'actividad', clave: 'sin_datos', txt: act.txt, ms: act.ms, hace: act.hace, que: act.que };
+  return { origen: 'tec', ...estadoConexionDe(tec, ahora) };
 }
 // Tramos sin conexión que se superponen con [a, b), recortados. Un tramo abierto llega hasta "ahora".
 export function tramosEn(tramos, a, b, ahora) {
