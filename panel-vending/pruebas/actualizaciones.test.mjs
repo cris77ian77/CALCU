@@ -19,5 +19,7 @@ test('historial: la versión del panel en uso tiene su entrada arriba de todo', 
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const v = app.match(/VERSION_PANEL = '([\d.]+)'/)[1];
   assert.equal(ACTUALIZACIONES.find(a => a.version)?.version, v, 'agregá en actualizaciones.js qué cambió en la versión ' + v);
-  assert.match(app, /actualizaciones: simple \|\| S\.rol !== 'admin'/);      // solo administradores
+  // solo administradores; en la demo (no la del dueño) se ve con datos de muestra para probar el catálogo de programas
+  assert.match(app, /actualizaciones: simple \|\| \(S\.rol !== 'admin' && !verFirmware\(\)\)/);
+  assert.match(app, /const verFirmware = \(\) => !esSimple\(\) && \(S\.rol === 'admin' \|\| \(DEMO && !DEMO_DUENO\)\)/);
 });

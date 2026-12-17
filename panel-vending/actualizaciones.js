@@ -2,9 +2,17 @@
 // Cada vez que se publica algo (panel, servicios en el servidor, reglas, facturación) se agrega una entrada ARRIBA de todo,
 // con la fecha de publicación y qué cambió dicho en simple. Antes de publicar se corre el respaldo (65- RESPALDO VENDING).
 //   fecha: 'DD/MM/AAAA', hora?: 'HH:MM', version?: del panel, partes: dónde se cambió, cambios: lista corta, respaldo?: carpeta del respaldo previo
-// Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR'
+// Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '17/12/2026', version: '3.21.0', partes: ['Panel', 'Servidor de pantallas', 'Reglas de acceso'], respaldo: '20261217-0120-antes-de-3210-ota-pantallas', titulo: 'Programas de las pantallas del QR (OTA) desde el panel',
+    cambios: [
+      'Actualizaciones › «Pantallas y programas»: una ficha por pantalla del QR (fire-001 de la 03 y fire-002 de la 07) con la placa, el programa que la placa confirmó, el que se pidió, la fecha del último cambio, la última conexión y el historial. Si la placa todavía no informó, dice «Versión sin confirmar».',
+      'Actualizaciones › «Catálogo de programas»: programa, versión y compilación por separado (una versión puede tener una compilación por pantalla, porque la firma incluye la máquina). Botones para dar de alta o retirar.',
+      'Nuevo servicio polair_ota en el servidor: revisa firma, tamaño, hash y manifiesto de cada programa antes de ofrecerlo, vuelve a validar cada orden y pasa una orden a «Instalada» solo cuando la placa confirma esa orden.',
+      'Reglas: solo un administrador pide una actualización, solo de un programa dado de alta, verificado y firmado para esa pantalla; la hora la pone el servidor; se cancela solo antes de que la placa empiece a instalar.',
+      'La «OTA y QR de factura» 1.3.0-beta.7 quedó disponible para la fire-001. Se instala desde «Buscar actualización» en el menú de la pantalla: el envío desde el panel se habilita con la versión puente del firmware.',
+    ] },
   { fecha: '15/12/2026', version: '3.20.2', partes: ['Panel', 'Facturación'], respaldo: '20261215-0925-antes-de-3202-mails-que-no-salieron', titulo: 'Mails de factura que no salieron, con Reenviar',
     cambios: [
       'Facturas › «Mails de factura que no salieron» (solo administradores): el mail que el cliente dejó queda guardado en su pedido (no en la factura, que se abre sin login). Si no salió, aparece con el error y el botón «Reenviar».',

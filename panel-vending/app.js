@@ -8,9 +8,10 @@ import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTo
 import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
+import * as Fw from './firmware.js';
 
-export const VERSION_PANEL = '3.20.2';
-export const FECHA_PANEL = '15/12/2026';
+export const VERSION_PANEL = '3.21.0';
+export const FECHA_PANEL = '17/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
@@ -37,6 +38,7 @@ const S = {
   ultimaAct: null, sinConexion: false, desuscribir: [], detalles: new Map(),
   notif: new Map(), notifUsuario: '',   // preferencias de avisos por email (vending_notif); el admin elige de quién
   notifBorr: new Map(),                 // cambios sin guardar de la solapa Notificaciones (el panel se redibuja con cada dato nuevo)
+  fw: { catalogo: new Map(), equipos: new Map(), ordenes: new Map(), altas: new Map() },   // OTA de las pantallas ESP32 (solo admin)
   facturas: new Map(), pedidosMail: new Map(), facturasPrueba: false,   // solapa Facturas: Factura C de las ventas por QR (vista completa); prueba = homologación (solo admin)
 };
 let fb = null;  // módulos de Firebase (solo fuera de la demo)
@@ -52,6 +54,8 @@ function exigirNoSimple(accion) {
 }
 const puedeCargarCierre = () => !esSimple() && (S.rol === 'admin' || S.rol === 'demo' || ROLES_CIERRE.includes(S.rol));
 // Comandos a las máquinas de hielo: admin y técnico, y nunca en la vista simple. Pedir "actualizar ahora" lo puede cualquiera que vea la máquina en la vista completa.
+// Catálogo de programas y OTA de las pantallas: admin (y la demo, salvo la del dueño).
+const verFirmware = () => !esSimple() && (S.rol === 'admin' || (DEMO && !DEMO_DUENO));
 const puedeControlar = () => !esSimple() && (S.rol === 'admin' || S.rol === 'demo' || S.rol === 'tecnico');
 
 // ======================= arranque =======================
@@ -74,6 +78,7 @@ async function iniciarDemo() {
   (d.estados || []).forEach(v => S.estados.set(v.id, v));
   (d.comandos || []).forEach(v => S.comandos.set(v.id, v));
   Fa.facturasDemo(d.ventas, ahora()).forEach(f => S.facturas.set(f.id, f));
+  { const w = Fw.demoFirmware(ahora()); w.catalogo.forEach(x => S.fw.catalogo.set(x.id, x)); w.equipos.forEach(x => S.fw.equipos.set(x.id, x)); w.ordenes.forEach(x => S.fw.ordenes.set(x.id, x)); }
   { const f = [...S.facturas.values()].at(-1); if (f) S.pedidosMail.set('demo-mail', { id: 'demo-mail', orden: f.order_id || f.id, email: 'cliente@ejemplo.com', ms: ahora() - 40 * 60000, estado: 'error', error: 'Connection closed unexpectedly' }); }
   S.ultimaAct = ahora();
   $('#demo-banda').hidden = false;
@@ -208,7 +213,7 @@ function arrancarDatos() {
   if (ids && ids.length === 1) S.elegida = ids[0];
   else if (pedida != null && (pedida === '' || !ids || ids.includes(pedida))) S.elegida = pedida;
   suscribirMaquinas();
-  if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); suscribirNotasMaq(); }
+  if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); suscribirNotasMaq(); suscribirFirmware(); }
   suscribirPeriodo();
   suscribirFacturas();
   mostrarPanel();
@@ -282,6 +287,24 @@ function suscribirComandosQr() {
     snap.docChanges().forEach(ch => { if (ch.type === 'removed') S.comandosQr.delete(ch.doc.id); else S.comandosQr.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
     pedirRender();
   }, e => console.warn('comandos QR', e.code)));
+}
+// OTA de las pantallas (17/12/2026): catálogo, fichas y órdenes los escribe el servidor polair_firmware;
+// el admin solo crea o cancela órdenes y pide altas o retiros. La hora de cada orden la pone Firestore (request.time).
+const msDe = x => x == null ? null : typeof x === 'number' ? x : x.toMillis ? x.toMillis() : null;
+function suscribirFirmware() {
+  const { collection, query, where, onSnapshot } = fb.fs;
+  const mapa = (col, destino, q) => S.desuscribir.push(onSnapshot(q || collection(fb.db, col), snap => {
+    snap.docChanges().forEach(ch => {
+      if (ch.type === 'removed') return destino.delete(ch.doc.id);
+      const d = ch.doc.data();
+      destino.set(ch.doc.id, { id: ch.doc.id, ...d, creado_ms: msDe(d.creado), cancelada_ms: msDe(d.cancelada) });
+    });
+    pedirRender();
+  }, e => console.warn(col, e.code)));
+  mapa(Fw.COL.catalogo, S.fw.catalogo);
+  mapa(Fw.COL.equipos, S.fw.equipos);
+  mapa(Fw.COL.ordenes, S.fw.ordenes, query(collection(fb.db, Fw.COL.ordenes), where('creado', '>=', new Date(ahora() - 90 * C.DIA))));
+  mapa(Fw.COL.altas, S.fw.altas, query(collection(fb.db, Fw.COL.altas), where('creado', '>=', new Date(ahora() - 30 * C.DIA))));
 }
 let subsPeriodo = [];
 function rangoCarga() {
@@ -567,7 +590,7 @@ function aplicarTabs() {
   const ocultar = {
     estado: simple || !conHielo, eventos: simple || !conHielo, stock: simple || !conHielo,
     costos: simple || !conHielo || !S.verDinero, cierres: simple, maquinas: simple, notificaciones: simple,
-    accesos: simple || S.rol !== 'admin', actualizaciones: simple || S.rol !== 'admin', simulador: simple || !esFabricante(), avisos: !simple, facturas: simple || !S.verDinero,
+    accesos: simple || S.rol !== 'admin', actualizaciones: simple || (S.rol !== 'admin' && !verFirmware()), simulador: simple || !esFabricante(), avisos: !simple, facturas: simple || !S.verDinero,
   };
   for (const [k, hidden] of Object.entries(ocultar)) {
     const b = document.querySelector(`.tabs [data-tab="${k}"]`);
@@ -2167,7 +2190,117 @@ function leerFormNotif(f) {
 // ---------- ACCESOS (admin) ----------
 // ---------- historial de actualizaciones (solo admin) ----------
 function vActualizaciones() {
-  if (S.rol !== 'admin') return vInicio();
+  if (S.rol !== 'admin' && !verFirmware()) return vInicio();
+  return vPantallasFirmware() + vCatalogoFirmware() + vHistorialActualizaciones();
+}
+// ---------- OTA de las pantallas ESP32 (17/12/2026) ----------
+const fechaHora = ms => ms ? new Date(ms).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+const nombrePantalla = f => S.maquinas[f.maquina_id]?.nombre || f.modelo || f.equipo;
+const chipFw = e => `<span class="chip ${e.cls}">${esc(e.txt)}</span>`;
+const nombrePaquete = c => c ? `${c.nombre} ${c.version} · rev. ${c.compilacion?.release ?? '?'}` : 'programa que ya no está en el catálogo';
+function fichasFirmware() {
+  const cat = [...S.fw.catalogo.values()], ords = [...S.fw.ordenes.values()];
+  const porEquipo = new Map(Fw.PANTALLAS.map(p => [p.equipo, { ...p, id: p.equipo }]));
+  for (const e of S.fw.equipos.values()) porEquipo.set(e.id, { ...(porEquipo.get(e.id) || {}), ...e, equipo: e.equipo || e.id });
+  return [...porEquipo.values()].map(f => Fw.fichaPantalla(f, ords, cat));
+}
+function vPantallasFirmware() {
+  const filas = fichasFirmware().map(f => {
+    const o = f.orden, eo = o ? Fw.ESTADOS_ORDEN[o.estado] || { txt: o.estado, cls: 'h-sin' } : null;
+    const hist = (f.historial || []).slice().sort((a, b) => b.ms - a.ms).map(h => `<li>${fechaHora(h.ms)} · ${esc(h.programa || '')} ${esc(h.version || '')} rev. ${esc(h.release ?? '?')}${h.orden ? ' · orden ' + esc(h.orden) : ''}</li>`).join('');
+    const ords = f.ordenes.slice(0, 8).map(x => { const e = Fw.ESTADOS_ORDEN[x.estado] || { txt: x.estado, cls: 'h-sin' };
+      const p = S.fw.catalogo.get(x.paquete);
+      return `<li>${fechaHora(x.creado_ms)} · ${esc(nombrePaquete(p))} · ${chipFw(e)} · pidió ${esc(x.operador || '')}${x.motivo ? ' · ' + esc(x.motivo) : ''}</li>`; }).join('');
+    return `<div class="fw-ficha">
+      <div class="fw-cab"><b>${esc(nombrePantalla(f))}</b> <span class="muted">${esc(f.modelo || '')} · pantalla ${esc(f.equipo)} · ID de firmware ${esc(f.firmware_id || '—')}</span></div>
+      <dl class="dl">
+        <dt>Placa</dt><dd>${esc(f.placa_txt || f.placa || '—')}</dd>
+        <dt>Programa confirmado</dt><dd>${f.sinConfirmar ? '<span class="chip h-aviso">Versión sin confirmar</span> <span class="muted">la placa todavía no informó qué programa arrancó</span>' : esc(f.confirmadoTxt)}</dd>
+        <dt>Último cambio</dt><dd>${f.cambio_ms ? fechaHora(f.cambio_ms) : '—'}</dd>
+        <dt>Última conexión</dt><dd>${f.ultima_conexion_ms ? fechaHora(f.ultima_conexion_ms) : 'sin informe todavía'}</dd>
+        <dt>Versión pedida</dt><dd>${o ? `${esc(nombrePaquete(f.pedida))} ${chipFw(eo)} <span class="muted">pedida el ${fechaHora(o.creado_ms)} por ${esc(o.operador || '')}</span>` : '—'}</dd>
+      </dl>
+      <div class="acc-maq">${o ? (Fw.puedeCancelar(o) ? `<button class="btn" data-fw-cancelar="${esc(o.id)}">Cancelar la orden</button>` : '<span class="muted">La placa ya empezó a instalar: no se puede cancelar.</span>')
+        : `<button class="btn primario" data-fw-enviar="${esc(f.equipo)}">Enviar actualización</button>`}</div>
+      ${ords || hist ? `<details><summary>Historial</summary>${ords ? `<p class="ayuda">Órdenes</p><ul class="fw-hist">${ords}</ul>` : ''}${hist ? `<p class="ayuda">Programas que confirmó la placa</p><ul class="fw-hist">${hist}</ul>` : ''}</details>` : ''}
+    </div>`;
+  }).join('');
+  return `<div class="grid">${tarjeta('Pantallas y programas', filas, { ancha: true,
+    ayuda: 'Qué programa tiene cada pantalla del QR. «Programa confirmado» es lo que la placa informó al arrancar; la versión pedida es la orden en curso. Una orden queda pendiente mientras la pantalla esté desconectada o vendiendo, y se puede cancelar hasta que empiece a instalar. Pasa a «Instalada» solo cuando la placa confirma que arrancó bien con ese programa.' })}</div>`;
+}
+function vCatalogoFirmware() {
+  const grupos = Fw.agruparCatalogo([...S.fw.catalogo.values()]);
+  const altasAbiertas = new Set([...S.fw.altas.values()].filter(a => a.estado === 'pendiente').map(a => a.paquete));
+  const cuerpo = grupos.length ? grupos.map(g => `<h3>${esc(g.aplicacion)}</h3>` + g.versiones.map(v => `
+    <div class="fw-version"><div class="fw-cab"><b>${esc(v.nombre)}</b> <span class="chip">v${esc(v.version)}</span> <span class="muted">publicada ${fechaHora(v.publicada_ms)}</span></div>
+      <p class="ayuda">Funciones: ${esc((v.funciones || []).join(', ') || '—')}</p>
+      <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Compilación</th><th>Placa</th><th>Revisión</th><th>Tamaño</th><th>Pantallas compatibles</th><th>Instalación</th><th>Estado</th><th></th></tr></thead><tbody>
+      ${v.compilaciones.map(c => { const b = c.compilacion || {}, a = Fw.ASIGNACION[b.asignacion] || Fw.ASIGNACION['legacy-manual'], ea = Fw.estadoAlta(c);
+        const accion = altasAbiertas.has(c.id) ? '<span class="muted">el servidor lo está verificando…</span>'
+          : c.disponible && !c.retirada ? `<button class="btn" data-fw-retirar="${esc(c.id)}">Retirar</button>`
+          : c.verificacion?.ok === false ? `<span class="muted">${esc(c.verificacion.motivo || '')}</span>`
+          : `<button class="btn primario" data-fw-alta="${esc(c.id)}">Dar de alta</button>`;
+        return `<tr><td>${esc(b.id || '')}</td><td>${esc(b.placa || '')}</td><td>${esc(b.release ?? '')}</td><td>${b.tamano ? (b.tamano / 1048576).toFixed(2) + ' MB' : ''}</td>
+          <td>${(b.equipos || []).map(e => esc(e)).join(', ')}</td><td title="${esc(a.ayuda)}">${esc(a.txt)}</td><td>${chipFw(ea)}</td><td>${accion}</td></tr>`; }).join('')}
+      </tbody></table></div></div>`).join('')).join('')
+    : '<p class="muted">Todavía no hay programas en el catálogo. El servidor los toma de la carpeta de programas firmados de Hetzner.</p>';
+  return `<div class="grid">${tarjeta('Catálogo de programas', cuerpo, { ancha: true,
+    ayuda: 'Programas firmados para las pantallas del QR, guardados en el servidor de Hetzner. Cada versión puede tener varias compilaciones (una por placa o por pantalla, porque la firma incluye la máquina). Antes de dar de alta, el servidor revisa firma, tamaño, hash y manifiesto; si algo no coincide, no la ofrece. Retirar deja de ofrecerla para órdenes nuevas.' })}</div>`;
+}
+function formOrdenFirmware(equipo) {
+  const f = fichasFirmware().find(x => x.equipo === equipo);
+  if (!f) return avisar('No encuentro esa pantalla.');
+  const ops = Fw.compilacionesPara([...S.fw.catalogo.values()], equipo, f);
+  const lista = ops.length ? ops.map((x, i) => `<label class="fw-op${x.motivo ? ' fw-off' : ''}"><input type="radio" name="paquete" value="${esc(x.paquete.id)}" ${x.motivo ? 'disabled' : ''} ${!x.motivo && !ops.slice(0, i).some(y => !y.motivo) ? 'checked' : ''}>
+      <span><b>${esc(x.paquete.nombre)}</b> v${esc(x.paquete.version)} · compilación ${esc(x.paquete.compilacion?.id)} · revisión ${esc(x.paquete.compilacion?.release)}
+      ${x.motivo ? `<br><span class="muted">${esc(x.motivo)}</span>` : ''}</span></label>`).join('')
+    : '<p class="muted">No hay programas disponibles para esta pantalla.</p>';
+  abrirModal(`<form id="form-fw-orden" data-equipo="${esc(equipo)}"><h2>Enviar actualización · ${esc(nombrePantalla(f))} (${esc(equipo)})</h2>
+    <p class="ayuda">Tiene: ${esc(f.confirmadoTxt)}. Elegí el programa. La pantalla lo instala cuando esté conectada y sin una venta en curso, y avisa cuando arrancó bien.</p>
+    <div class="fw-ops">${lista}</div>
+    <p class="form-msg"></p>
+    <div class="acc-maq"><button type="submit" class="btn primario" ${ops.some(x => !x.motivo) ? '' : 'disabled'}>Enviar actualización</button> <button type="button" class="btn" data-cerrar>Cancelar</button></div></form>`);
+}
+async function crearOrdenFirmware(equipo, paqueteId) {
+  const f = fichasFirmware().find(x => x.equipo === equipo), paquete = S.fw.catalogo.get(paqueteId);
+  const motivo = Fw.validarNuevaOrden({ equipo, paquete, ficha: f, ordenes: [...S.fw.ordenes.values()] });
+  if (motivo) throw new Error(motivo);
+  if (!confirm(`Instalar ${nombrePaquete(paquete)} en ${nombrePantalla(f)} (${equipo}).\n\nLa pantalla deja de vender mientras se reinicia. ¿Enviar la orden?`)) return false;
+  if (DEMO) { avisar('En la demo no se envían órdenes a ninguna pantalla.'); return true; }
+  const { collection, addDoc, serverTimestamp } = fb.fs;
+  await addDoc(collection(fb.db, Fw.COL.ordenes), { equipo, maquina_id: f.maquina_id || null, paquete: paqueteId, estado: 'pendiente',
+    operador: String(S.email || '').toLowerCase(), uid: S.uid, creado: serverTimestamp() });
+  auditar('firmware_orden', { equipo, paquete: paqueteId }).catch(() => {});
+  avisar('Orden registrada. El estado se ve en «Pantallas y programas».');
+  return true;
+}
+async function cancelarOrdenFirmware(id) {
+  const o = S.fw.ordenes.get(id);
+  if (!Fw.puedeCancelar(o)) return avisar('Esa orden ya no se puede cancelar.');
+  if (!confirm('¿Cancelar la orden de actualización de ' + o.equipo + '?')) return;
+  if (DEMO) return avisar('En la demo no se cancela nada.');
+  try {
+    const { doc, updateDoc, serverTimestamp } = fb.fs;
+    await updateDoc(doc(fb.db, Fw.COL.ordenes, id), { estado: 'cancelada', cancelada_por: String(S.email || '').toLowerCase(), cancelada: serverTimestamp() });
+    auditar('firmware_orden_cancelada', { id, equipo: o.equipo }).catch(() => {});
+    avisar('Orden cancelada.');
+  } catch (e) { avisar(e.code === 'permission-denied' ? 'La placa ya empezó a instalar: no se puede cancelar.' : 'No se pudo cancelar (' + (e.code || e.message) + ').'); }
+}
+async function pedirAltaFirmware(paquete, accion) {
+  const c = S.fw.catalogo.get(paquete);
+  if (!c) return;
+  const txt = accion === 'alta' ? `¿Dar de alta ${nombrePaquete(c)}? El servidor revisa firma, tamaño y hash antes de ofrecerla.` : `¿Retirar ${nombrePaquete(c)} del catálogo? Deja de ofrecerse en órdenes nuevas.`;
+  if (!confirm(txt)) return;
+  if (DEMO) return avisar('En la demo no se cambia el catálogo.');
+  try {
+    const { collection, addDoc, serverTimestamp } = fb.fs;
+    await addDoc(collection(fb.db, Fw.COL.altas), { paquete, accion, estado: 'pendiente', por: String(S.email || '').toLowerCase(), creado: serverTimestamp() });
+    auditar('firmware_' + accion, { paquete }).catch(() => {});
+    avisar(accion === 'alta' ? 'Pedido de alta enviado: en unos segundos el servidor la verifica.' : 'Pedido de retiro enviado.');
+  } catch (e) { avisar('No se pudo pedir (' + (e.code || e.message) + ').'); }
+}
+function vHistorialActualizaciones() {
+  if (S.rol !== 'admin' && !DEMO) return '';
   const items = ACTUALIZACIONES.map(a => `<li class="act-item">
       <div class="act-cab"><b>${esc(a.fecha)}${a.hora ? ' ' + esc(a.hora) : ''}</b>${a.version ? ` <span class="chip h-ok">v${esc(a.version)}</span>` : ''}
         ${(a.partes || []).map(p => `<span class="chip">${esc(p)}</span>`).join(' ')}</div>
@@ -2424,9 +2557,18 @@ document.addEventListener('input', e => { const fq = e.target.closest?.('#form-p
 document.addEventListener('input', e => { const fn =e.target.name === 'whatsapp' && e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn)); });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr', 'form-notas-maq'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr', 'form-notas-maq', 'form-fw-orden'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
+  if (f.id === 'form-fw-orden') {
+    try {
+      if (!verFirmware()) throw new Error('Solo los administradores envían actualizaciones.');
+      const paquete = fd.get('paquete');
+      if (!paquete) throw new Error('Elegí un programa.');
+      if (await crearOrdenFirmware(f.dataset.equipo, paquete)) $('#modal').close();
+    } catch (er) { msg.textContent = er.code === 'permission-denied' ? 'El servidor no aceptó la orden: revisá que el programa sea compatible con esa pantalla.' : (er.message || String(er)); }
+    return;
+  }
   if (f.id === 'form-precios-qr') {
     try {
       const id = f.dataset.id, pq = S.maquinas[id]?.precios_qr || {}, vp = Number(f.dataset.vp), precios = leerPreciosQr(f);
@@ -2674,6 +2816,10 @@ function alHacerClick(e) {
   if (b.dataset.set) return accionSet(b.dataset.set);
   if (b.dataset.stock) return formStock(b.dataset.stock);
   if (b.dataset.notasMaq) return formNotasMaq(b.dataset.notasMaq);
+  if (b.dataset.fwEnviar) return verFirmware() && formOrdenFirmware(b.dataset.fwEnviar);
+  if (b.dataset.fwCancelar) return verFirmware() && cancelarOrdenFirmware(b.dataset.fwCancelar);
+  if (b.dataset.fwAlta) return verFirmware() && pedirAltaFirmware(b.dataset.fwAlta, 'alta');
+  if (b.dataset.fwRetirar) return verFirmware() && pedirAltaFirmware(b.dataset.fwRetirar, 'retirar');
   if (b.dataset.simRecargar !== undefined) return abrirSimulador(true);
   if (b.dataset.simVentana !== undefined) return simuladorEnVentana();
   if (b.dataset.editarAcceso !== undefined) return formAcceso(b.dataset.editarAcceso);
