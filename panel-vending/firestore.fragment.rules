@@ -1,3 +1,33 @@
+// PENDIENTE DE PUBLICAR (panel 3.24.0). Este fragmento NO está aplicado en Firebase.
+// Hasta publicarlo, un dueño, un técnico o la vista simple que lean vending_firmware_equipos
+// reciben permission-denied. El panel lo ignora y sigue mostrando la última actividad de cobros.
+//
+// Qué hay que pegar en las reglas YA PUBLICADAS de calcula-tu-maquina (no reemplazar el ruleset
+// con este archivo). La ficha de cada pantalla la escribe solo el servidor; desde el panel se lee.
+// El admin sigue leyendo la colección entera. Quien tiene la máquina en su acceso lee solo la ficha
+// de esa máquina: el panel consulta where maquina_id == id y, además, el documento de la pantalla
+// conocida (fire-001 de la 03, fire-002 de la 07).
+//
+// El documento tiene que traer maquina_id (VENDING-1, HIELO-ABF7F4CAC80596A2, …). Si veMaquina(id)
+// ya existe en las reglas publicadas, usala. Si no, pegá la función junto a esAdmin() y emailAuth().
+// maquinas en vending_accesos es una lista de ids, la misma que usa el panel.
+//
+// function veMaquina(id) {
+//   return esAdmin()
+//     || (request.auth != null
+//         && request.auth.token.email != null
+//         && id is string
+//         && exists(/databases/$(database)/documents/vending_accesos/$(emailAuth()))
+//         && id in get(/databases/$(database)/documents/vending_accesos/$(emailAuth())).data.get('maquinas', []));
+// }
+// match /vending_firmware_equipos/{equipo} {
+//   allow read: if veMaquina(resource.data.maquina_id);
+//   allow write: if false;
+// }
+// El catálogo, las órdenes, las altas y las versiones anteriores siguen solo para el admin.
+// Publicar con firebase deploy --only firestore:rules --project calcula-tu-maquina
+// desde el proyecto que tenga el ruleset completo, no este fragmento.
+//
 // APLICADO el 06/12/2026 (ruleset 356f8070): vistaSimple() bloquea cierres, comandos (incluido actualizar),
 // sets de ajustes y preferencias de avisos de un acceso con vista simple. La fuente completa de las reglas y sus
 // casos de prueba están fuera de este repo (52- PANEL VENDING/firestore: reglas_propuestas.rules y verificar_reglas.cjs).

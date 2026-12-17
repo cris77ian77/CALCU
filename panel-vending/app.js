@@ -12,7 +12,7 @@ import * as Fw from './firmware.js';
 import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 
-export const VERSION_PANEL = '3.23.0';
+export const VERSION_PANEL = '3.24.0';
 export const FECHA_PANEL = '17/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -41,13 +41,12 @@ const S = {
   ultimaAct: null, sinConexion: false, desuscribir: [], detalles: new Map(),
   notif: new Map(), notifUsuario: '',   // preferencias de avisos por email (vending_notif); el admin elige de quién
   notifBorr: new Map(),                 // cambios sin guardar de la solapa Notificaciones (el panel se redibuja con cada dato nuevo)
-  fw: { catalogo: new Map(), equipos: new Map(), ordenes: new Map(), altas: new Map(), anteriores: new Map() },   // OTA de las pantallas ESP32 (solo admin)
+  fw: { catalogo: new Map(), equipos: new Map(), ordenes: new Map(), altas: new Map(), anteriores: new Map() },   // OTA: el catálogo lo ve el admin; la ficha (conexión y versión confirmada) la leen todos los roles
   facturas: new Map(), pedidosMail: new Map(), facturasPrueba: false,   // solapa Facturas: Factura C de las ventas por QR (vista completa); prueba = homologación (solo admin)
 };
 let fb = null;  // módulos de Firebase (solo fuera de la demo)
 const pesos = n => S.verDinero ? pesosFmt.format(Math.round(n || 0)) : '—';
 const ahora = () => Date.now();
-const verTxt = v => !v ? '' : (/^\d/.test(String(v)) ? 'v' : '') + v;
 function esSimple() { return V.esVistaSimple({ rol: S.rol, acceso: S.acceso, demoSimple: DEMO_SIMPLE }); }
 function exigirNoSimple(accion) {
   if (V.puedeEscribir(accion, esSimple())) return;
@@ -59,6 +58,9 @@ const puedeCargarCierre = () => !esSimple() && (S.rol === 'admin' || S.rol === '
 // Comandos a las máquinas de hielo: admin y técnico, y nunca en la vista simple. Pedir "actualizar ahora" lo puede cualquiera que vea la máquina en la vista completa.
 // Catálogo de programas y OTA de las pantallas: admin (y la demo, salvo la del dueño).
 const verFirmware = () => !esSimple() && (S.rol === 'admin' || (DEMO && !DEMO_DUENO));
+// Programa y versión de la máquina: solo el fabricante (rol admin). esFabricante() es más estrecho
+// (el email del dueño) y solo habilita la clave de fabricante y el simulador.
+const vePrograma = () => Fw.veProgramaMaquina({ rol: S.rol, simple: esSimple(), demo: DEMO, demoDueno: DEMO_DUENO });
 const puedeControlar = () => !esSimple() && (S.rol === 'admin' || S.rol === 'demo' || S.rol === 'tecnico');
 
 // ======================= arranque =======================
@@ -212,7 +214,8 @@ async function entrar(u) {
 function sinAcceso(t) { $('#sin-acceso').hidden = false; $('#sin-acceso-txt').textContent = t; $('#panel').hidden = true; }
 
 // ======================= datos en vivo =======================
-function pararSuscripciones() { S.desuscribir.forEach(f => { try { f(); } catch {} }); S.desuscribir = []; subsPeriodo.forEach(f => f()); subsPeriodo = []; subsFacturas.forEach(f => f()); subsFacturas = []; S.facturas.clear(); }
+const equiposEscuchados = new Set();
+function pararSuscripciones() { S.desuscribir.forEach(f => { try { f(); } catch {} }); S.desuscribir = []; equiposEscuchados.clear(); subsPeriodo.forEach(f => f()); subsPeriodo = []; subsFacturas.forEach(f => f()); subsFacturas = []; S.facturas.clear(); }
 function misMaquinas() { return S.rol === 'admin' || S.rol === 'demo' ? null : (S.acceso?.maquinas || []); }
 
 function arrancarDatos() {
@@ -222,6 +225,7 @@ function arrancarDatos() {
   else if (pedida != null && (pedida === '' || !ids || ids.includes(pedida))) S.elegida = pedida;
   suscribirMaquinas();
   if (S.rol === 'admin') { suscribirAccesos(); suscribirComandosQr(); suscribirNotasMaq(); suscribirFirmware(); if (esFabricante()) suscribirClaveFabricante(); }
+  else suscribirEquiposPantalla();
   suscribirPeriodo();
   suscribirFacturas();
   mostrarPanel();
@@ -264,13 +268,13 @@ function suscribirMaquinas() {
   if (!ids) {
     S.desuscribir.push(onSnapshot(collection(fb.db, 'vending_maquinas'), { includeMetadataChanges: true }, snap => {
       // una HIELO-<MCN> cuya MCN el admin cargó en otra máquina queda oculta (movida_a)
-      S.maquinas = {}; snap.forEach(d => { if (!d.data().movida_a) S.maquinas[d.id] = { id: d.id, ...d.data() }; }); asegurarRango(); marcarSnapshot(snap); cargarTemperaturas();
+      S.maquinas = {}; snap.forEach(d => { if (!d.data().movida_a) S.maquinas[d.id] = { id: d.id, ...d.data() }; }); engancharEquiposVisibles(); asegurarRango(); marcarSnapshot(snap); cargarTemperaturas();
     }, alError));
   } else for (const id of ids) {
     S.desuscribir.push(onSnapshot(doc(fb.db, 'vending_maquinas', id), { includeMetadataChanges: true }, d => {
       if (d.exists() && d.data().movida_a) delete S.maquinas[id];
       else S.maquinas[id] = d.exists() ? { id, ...d.data() } : { id, nombre: id };
-      asegurarRango(); marcarSnapshot(d); cargarTemperaturas();
+      engancharEquipoDe(S.maquinas[id]); asegurarRango(); marcarSnapshot(d); cargarTemperaturas();
     }, alError));
   }
 }
@@ -298,7 +302,52 @@ function suscribirComandosQr() {
 }
 // OTA de las pantallas (17/12/2026): catálogo, fichas y órdenes los escribe el servidor polair_firmware;
 // el admin solo crea o cancela órdenes y pide altas o retiros. La hora de cada orden la pone Firestore (request.time).
-const msDe = x => x == null ? null : typeof x === 'number' ? x : x.toMillis ? x.toMillis() : null;
+// La ficha (vending_firmware_equipos: última conexión y programa confirmado) la leen todos los roles.
+// Si las reglas todavía la dejan solo para el admin, el error se ignora y el panel sigue con la última actividad.
+const msDe = C.msDe;
+function errorEquipos(e) { if (e && e.code === 'permission-denied') return; console.warn(Fw.COL.equipos, e && e.code); }
+function guardarEquipo(id, d) {
+  const c = d.confirmado;
+  S.fw.equipos.set(id, {
+    id, ...d, equipo: d.equipo || id,
+    ultima_conexion_ms: msDe(d.ultima_conexion_ms),
+    creado_ms: msDe(d.creado),
+    cancelada_ms: msDe(d.cancelada),
+    confirmado: c && typeof c === 'object' ? { ...c, ms: c.ms != null ? msDe(c.ms) : null } : (c ?? null),
+  });
+}
+function escucharDocEquipo(equipo) {
+  if (!equipo || equiposEscuchados.has(equipo) || !fb) return;
+  equiposEscuchados.add(equipo);
+  const { doc, onSnapshot } = fb.fs;
+  S.desuscribir.push(onSnapshot(doc(fb.db, Fw.COL.equipos, equipo), d => {
+    if (!d.exists()) S.fw.equipos.delete(equipo);
+    else guardarEquipo(d.id, d.data());
+    pedirRender();
+  }, errorEquipos));
+}
+// Dueño, técnico y vista simple: una consulta por máquina (así puede permitirlo la regla) y el documento
+// de la pantalla conocida. El admin escucha la colección entera.
+function suscribirEquiposPantalla() {
+  if (!fb) return;
+  const { collection, query, where, onSnapshot } = fb.fs;
+  const tomar = snap => {
+    snap.docChanges().forEach(ch => { if (ch.type === 'removed') S.fw.equipos.delete(ch.doc.id); else guardarEquipo(ch.doc.id, ch.doc.data()); });
+    pedirRender();
+  };
+  const ids = misMaquinas();
+  if (!ids) { S.desuscribir.push(onSnapshot(collection(fb.db, Fw.COL.equipos), tomar, errorEquipos)); return; }
+  for (const id of ids) {
+    S.desuscribir.push(onSnapshot(query(collection(fb.db, Fw.COL.equipos), where('maquina_id', '==', id)), tomar, errorEquipos));
+    for (const p of Fw.PANTALLAS) if (p.maquina_id === id) escucharDocEquipo(p.equipo);
+  }
+}
+function engancharEquipoDe(m) {
+  if (!m || S.rol === 'admin' || S.rol === 'demo' || !fb) return;
+  const eq = (m.cobro && m.cobro.equipo) || Fw.PANTALLAS.find(p => p.maquina_id === m.id)?.equipo;
+  if (eq) escucharDocEquipo(eq);
+}
+function engancharEquiposVisibles() { for (const m of Object.values(S.maquinas)) engancharEquipoDe(m); }
 function suscribirFirmware() {
   const { collection, query, where, onSnapshot } = fb.fs;
   const mapa = (col, destino, q) => S.desuscribir.push(onSnapshot(q || collection(fb.db, col), snap => {
@@ -310,7 +359,7 @@ function suscribirFirmware() {
     pedirRender();
   }, e => console.warn(col, e.code)));
   mapa(Fw.COL.catalogo, S.fw.catalogo);
-  mapa(Fw.COL.equipos, S.fw.equipos);
+  suscribirEquiposPantalla();
   mapa(Fw.COL.anteriores, S.fw.anteriores);
   mapa(Fw.COL.ordenes, S.fw.ordenes, query(collection(fb.db, Fw.COL.ordenes), where('creado', '>=', new Date(ahora() - 90 * C.DIA))));
   mapa(Fw.COL.altas, S.fw.altas, query(collection(fb.db, Fw.COL.altas), where('creado', '>=', new Date(ahora() - 30 * C.DIA))));
@@ -799,22 +848,58 @@ function kpi(titulo, valor, actual, anterior, k, nota) {
     ${nota ? `<span class="kpi-x muted">${nota}</span>` : ''}</button>`;
 }
 function chipPago(v) { const p = C.pagoSimple(v); return `<span class="chip pg-${p.clave}">${p.txt}</span>`; }
+// Ficha de la pantalla ESP32 de esta máquina (PANTALLAS + cobro.equipo + lo que informó la placa).
+function fichaEsp32(m) {
+  const f = Fw.pantallaDeMaquina(m, Fw.PANTALLAS, S.fw.equipos);
+  if (!f) return null;
+  const c = f.confirmado;
+  return {
+    ...f,
+    ultima_conexion_ms: msDe(f.ultima_conexion_ms),
+    confirmado: c && typeof c === 'object' ? { ...c, ms: c.ms != null ? msDe(c.ms) : null } : null,
+  };
+}
+function conexionCobro(m, tec) {
+  const f = fichaEsp32(m);
+  return C.textoConexionCobro(f && f.ultima_conexion_ms, tec || null, ahora());
+}
 function chipConexion(m) {
-  const c = C.estadoConexion(m, ahora());
-  const act = c.clave === 'sin_datos' ? C.ultimaActividad(m, ahora()) : null;
-  if (act) return chipActividad(act);
-  return chipEstadoCx(c);
+  const r = conexionCobro(m, m.tec);
+  if (r.origen === 'actividad') return chipActividad(r);
+  return chipEstadoCx(r);
 }
 const chipActividad = act => act ? `<span class="chip c-sin_datos" title="Este sistema no informa su conexión. Última vez que ${esc(act.que)}: ${esc(C.fechaHoraTxt(act.ms, true))}">– ${esc(act.txt)}</span>`
   : '<span class="chip c-sin_datos">– Sin actividad registrada</span>';
 const chipEstadoCx = c => `<span class="chip c-${c.clave}">${c.clave === 'en_linea' ? '●' : c.clave === 'fuera' ? '○' : '–'} ${esc(c.txt)}</span>`;
+function chipCobroQr(m, qr) {
+  const r = conexionCobro(m, qr);
+  if (r.origen === 'esp32') return chipEstadoCx(r);
+  if (r.origen === 'actividad') return chipActividad(r);
+  return chipActividad(null);
+}
+function etiquetaCobro(m, qr) {
+  if (qr) return qr.sistema || ('QR ' + qr.equipo);
+  if (C.tieneCobroAparte(m)) return C.sistemaCobro(m);
+  const f = fichaEsp32(m);
+  return f && f.equipo ? 'QR ' + f.equipo : 'QR del ESP32';
+}
+function notaActividad(act) {
+  if (!act || act.ms == null) return '';
+  return `<br><span class="muted">Última actividad: ${C.fechaHoraTxt(act.ms, true)}${act.que ? ` (${esc(act.que)})` : ''}</span>`;
+}
+// Con el latido de la pantalla: fecha de la última conexión y el estado. La actividad de cobros queda como dato secundario.
+function filaConexionEsp32(etiqueta, r, act) {
+  const estado = r.clave === 'en_linea' ? 'En línea' : r.txt;
+  return `<dt>${etiqueta}</dt><dd>${C.fechaHoraTxt(r.ms, true)} <span class="muted">· ${esc(estado)}</span>${notaActividad(act)}</dd>`;
+}
 // Una línea por sistema, con su nombre, para que se vea qué está conectado y qué no:
 //  Cobro (QR del ESP32 / Point Smart) y Máquina (placa PukuiCloud: conexión y estado).
 function lineasSistemas(m) {
   let h = '';
   if (C.tieneCobroAparte(m)) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(C.sistemaCobro(m))})</span></span>${chipConexion(m)}</span>`;
   const qr = C.cobroQrHielo(m);
-  if (qr) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(qr.sistema || 'QR ' + qr.equipo)})</span></span>${chipActividad(C.ultimaActividadDe(qr, ahora()))}</span>`;
+  const espSuelto = !qr && !C.tieneCobroAparte(m) && conexionCobro(m, null).origen === 'esp32';
+  if (qr || espSuelto) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(etiquetaCobro(m, qr))})</span></span>${chipCobroQr(m, qr)}</span>`;
   if (C.esHielo(m)) h += `<span class="sis"><span class="sis-n">Máquina <span class="muted">(placa PukuiCloud)</span></span>${chipEstadoCx(C.estadoConexionMaquina(m, ahora()))}${chipHielo(m)}</span>`;
   return h;
 }
@@ -822,16 +907,45 @@ function filaContactoMaquina(m) {
   const t = C.datosConexionMaquina(m) || {};
   return `<dt>Último contacto de la máquina</dt><dd>${t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : t.servidor_visto_ms ? 'Todavía no respondió al servidor' : 'Sin datos de conexión'}</dd>`;
 }
-// fila "Último contacto" o, si la máquina no informa conexión, "Última actividad"
+function filaActividadCobro(etiqueta, act, aviso) {
+  return `<dt>${etiqueta}</dt><dd>${act && act.ms != null ? C.fechaHoraTxt(act.ms, true) + (act.que ? ` <span class="muted">(${esc(act.que)})</span>` : '') : 'Sin actividad registrada'}<br><span class="muted">${aviso}</span></dd>`;
+}
+// fila "Última conexión" si la pantalla avisa, o "Última actividad" si todavía no informa su conexión
 function filaContacto(m) {
   if (!C.tieneCobroAparte(m)) {
-    const qr = C.cobroQrHielo(m), act = qr && C.ultimaActividadDe(qr, ahora());
-    return (qr ? `<dt>Última actividad del cobro (${esc(qr.sistema || 'QR ' + qr.equipo)})</dt><dd>${act ? C.fechaHoraTxt(act.ms, true) + (act.que ? ` <span class="muted">(${esc(act.que)})</span>` : '') : 'Sin actividad registrada'}<br><span class="muted">La pantalla QR no informa su conexión: es la última vez que hizo algo.</span></dd>` : '') + filaContactoMaquina(m);
+    const qr = C.cobroQrHielo(m);
+    const r = conexionCobro(m, qr);
+    const filaQr = r.origen === 'esp32'
+      ? filaConexionEsp32(`Última conexión del cobro (${esc(etiquetaCobro(m, qr))})`, r, qr && C.ultimaActividadDe(qr, ahora()))
+      : (qr ? filaActividadCobro(`Última actividad del cobro (${esc(etiquetaCobro(m, qr))})`, r.origen === 'actividad' ? r : null, 'La pantalla QR no informa su conexión: es la última vez que hizo algo.') : '');
+    return filaQr + filaContactoMaquina(m);
   }
-  const t = m.tec || {}, act = C.ultimaActividad(m, ahora()), q = C.esHielo(m) ? ' del cobro' : '';
-  const fila = act ? `<dt>Última actividad${q}</dt><dd>${C.fechaHoraTxt(act.ms, true)}${act.que ? ` <span class="muted">(${esc(act.que)})</span>` : ''}<br><span class="muted">El sistema de cobro no informa su conexión: es la última vez que hizo algo.</span></dd>`
+  const t = m.tec || {}, r = conexionCobro(m, t), q = C.esHielo(m) ? ' del cobro' : '';
+  if (r.origen === 'esp32') return filaConexionEsp32('Última conexión' + q, r, C.ultimaActividad(m, ahora())) + (C.esHielo(m) ? filaContactoMaquina(m) : '');
+  const fila = r.origen === 'actividad'
+    ? filaActividadCobro('Última actividad' + q, r, 'El sistema de cobro no informa su conexión: es la última vez que hizo algo.')
     : `<dt>Último contacto${q}</dt><dd>${t.ultimo_contacto_ms ? C.fechaHoraTxt(t.ultimo_contacto_ms, true) : 'Sin datos de conexión'}</dd>`;
   return fila + (C.esHielo(m) ? filaContactoMaquina(m) : '');
+}
+// Programa de la máquina: solo el fabricante. La versión es la que confirmó la placa; si no hay, la cargada a mano.
+function programaVisible(m) {
+  if (!vePrograma()) return null;
+  return Fw.textoProgramaVisible(m, fichaEsp32(m), ms => C.fechaTxt(msDe(ms)));
+}
+function htmlProgramaSelector(m) {
+  const p = programaVisible(m);
+  if (!p || !p.visible) return '';
+  return `<span class="muted">${esc(p.programa)} ${esc(p.ver || (C.esHielo(m) ? '' : 's/d'))}</span>`;
+}
+function htmlProgramaInicio(m) {
+  const p = programaVisible(m);
+  if (!p) return '';
+  return `<dt>Programa</dt><dd>${esc(p.programa || 'Sin dato')} ${esc(p.ver)}${p.nota ? ' · ' + esc(p.nota) : ''}</dd>`;
+}
+function htmlProgramaFicha(m) {
+  const p = programaVisible(m);
+  if (!p) return '';
+  return `<dt>Programa de la máquina</dt><dd><b>${esc(p.programa || 'Sin dato')}</b>${p.ver ? ' ' + esc(p.ver) : ''}${p.nota ? ` <span class="muted">(${esc(p.nota)})</span>` : ''}</dd>`;
 }
 // "Canal N" no es un producto: se cambia por el nombre (kg y tipo guardados, o la config actual).
 function textoDetalle(v) {
@@ -1046,7 +1160,7 @@ function vSelector() {
       <span>Ubicación: <b>${esc(m.sede || 'Sin cargar')}</b></span><span>Cliente: <b>${esc(m.cliente || 'Sin cargar')}</b></span>
       ${lineasSistemas(m)}
       <span>Hoy: <b>${pesos(tot.bruto)}</b> en ${tot.ventas} ventas</span>
-      ${m.programa ? `<span class="muted">${esc(m.programa)} ${esc(verTxt(m.version) || (C.esHielo(m) ? '' : 's/d'))}</span>` : ''}</button>
+      ${htmlProgramaSelector(m)}</button>
       ${S.rol === 'admin' ? `<button class="btn btn-renombrar" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button>` : ''}</div>`;
   };
   return `<h2>Elegí la máquina</h2>
@@ -1082,24 +1196,20 @@ function textoEstadoSimple(m) {
     if (r.clave === 'ok' && m.hielo?.valores?.S5 === 1) return { clave: 'aviso', txt: 'Depósito lleno' };
     return r;
   }
-  const c = C.estadoConexion(m, ahora());
-  if (c.clave === 'fuera') return { clave: 'falla', txt: 'Sin conexión' };
-  if (c.clave === 'en_linea') return { clave: 'ok', txt: 'Funcionando' };
-  const act = C.ultimaActividad(m, ahora());
-  return { clave: 'sin', txt: act ? act.txt : 'Sin dato de conexión' };
+  const r = conexionCobro(m, m.tec);
+  if (r.clave === 'fuera') return { clave: 'falla', txt: 'Sin conexión' };
+  if (r.clave === 'en_linea') return { clave: 'ok', txt: 'Funcionando' };
+  if (r.origen === 'actividad') return { clave: 'sin', txt: r.txt };
+  return { clave: 'sin', txt: 'Sin dato de conexión' };
 }
 function lineasConexionSimple(m) {
   const lineas = [];
-  if (C.tieneCobroAparte(m)) {
-    const c = C.estadoConexion(m, ahora());
-    const act = c.clave === 'sin_datos' ? C.ultimaActividad(m, ahora()) : null;
-    lineas.push(['Cobro', act ? act.txt : c.txt]);
-  }
+  if (C.tieneCobroAparte(m)) lineas.push(['Cobro', conexionCobro(m, m.tec).txt]);
   const qr = C.cobroQrHielo(m);
   if (qr) {
-    const act = C.ultimaActividadDe(qr, ahora());
-    lineas.push(['Cobro', act ? act.txt : 'Sin actividad reciente']);
-  }
+    const r = conexionCobro(m, qr);
+    lineas.push(['Cobro', r.origen === 'esp32' || r.origen === 'actividad' ? r.txt : 'Sin actividad reciente']);
+  } else if (!C.tieneCobroAparte(m) && conexionCobro(m, null).origen === 'esp32') lineas.push(['Cobro', conexionCobro(m, null).txt]);
   if (C.esHielo(m)) lineas.push(['Máquina', C.estadoConexionMaquina(m, ahora()).txt]);
   if (!lineas.length) lineas.push(['Conexión', 'Sin dato']);
   return lineas;
@@ -1120,7 +1230,7 @@ function armarAvisos(m) {
 function lineasConexionFuera(m) {
   const xs = [];
   if (C.esHielo(m)) xs.push(C.estadoConexionMaquina(m, ahora()));
-  if (C.tieneCobroAparte(m)) xs.push(C.estadoConexion(m, ahora()));
+  if (C.tieneCobroAparte(m)) xs.push(conexionCobro(m, m.tec));
   return xs.find(c => c.clave === 'fuera') || null;
 }
 function numerosDe(nombre) {
@@ -1261,7 +1371,7 @@ function vInicio() {
     const tot = C.totales(todasVentas().filter(v => v.maquina_id === m.id), [], r.desde, r.hasta, t0);
     return `<button class="maq-f" data-elegir="${esc(m.id)}"><b>${esc(m.nombre || m.id)}</b>${lineasSistemas(m)}<span>${pesos(tot.bruto)} en ${tot.ventas} ventas</span><span class="muted">Última venta: ${ult ? C.fechaHoraTxt(ult.fecha_ms) : 'sin ventas recientes'}</span></button>`;
   }).join('')}</div>` : '<div class="vacio">Todavía no hay máquinas cargadas</div>');
-  else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `<div class="sis-lista">${lineasSistemas(m)}</div><dl class="dl">${C.esHielo(m) ? `<dt>Estado de la máquina</dt><dd>${chipHielo(m)} <button class="btn-link" data-tab="estado">Ver estado y control</button></dd>` : ''}${m.modelo ? `<dt>Cobro</dt><dd>${esc(m.modelo)}</dd>` : ''}<dt>Programa</dt><dd>${esc(m.programa || 'Sin dato')} ${esc(verTxt(m.version))}${m.version_fecha ? ' · ' + esc(m.version_fecha) : ''}</dd>${filaContacto(m)}</dl>`); }
+  else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `<div class="sis-lista">${lineasSistemas(m)}</div><dl class="dl">${C.esHielo(m) ? `<dt>Estado de la máquina</dt><dd>${chipHielo(m)} <button class="btn-link" data-tab="estado">Ver estado y control</button></dd>` : ''}${m.modelo ? `<dt>Cobro</dt><dd>${esc(m.modelo)}</dd>` : ''}${htmlProgramaInicio(m)}${filaContacto(m)}</dl>`); }
   h += '</div>';
   const enPeriodo = vs.filter(v => !v.prueba && C.enRango(v.fecha_ms, r.desde, r.hasta));
   h += tarjeta('Ventas en vivo', tablaVentas(enPeriodo, { max: 30 }), { ancha: true, ayuda: soloHielo
@@ -2151,7 +2261,7 @@ function vMaquinas() {
     h += tarjeta(m.nombre || m.id, `<div class="sis-lista">${lineasSistemas(m)}</div>
       <dl class="dl ficha">
         ${fila('Cobro', esc(m.modelo || 'Sin dato'))}
-        ${fila('Programa de la máquina', `<b>${esc(m.programa || 'Sin dato')}</b>${m.version ? ' ' + esc(verTxt(m.version)) : ''}${m.version_fecha ? ' <span class="muted">(' + esc(m.version_fecha) + ')</span>' : ''}`)}
+        ${htmlProgramaFicha(m)}
         ${m.valor_pulso ? fila('Valor por pulso', pesos(m.valor_pulso)) : ''}
         ${fila('Cliente', esc(m.cliente || 'Sin dato'))}${fila('Ubicación', esc([m.sede, m.direccion, m.ciudad].filter(Boolean).join(' · ') || 'Sin dato'))}
         ${fila('Identificador', esc(m.id))}${hielo ? fila('Número de máquina (MCN)', esc(m.mcn || tm.equipo || 'Sin dato')) : ''}${C.tieneCobroAparte(m) && !(t.terminal_id || m.terminal_id) ? fila('ESP32', esc((t.equipo !== m.mcn && t.equipo) || m.equipo || 'Sin dato')) : ''}${t.terminal_id || m.terminal_id ? fila('Terminal Point', esc(t.terminal_id || m.terminal_id)) : ''}

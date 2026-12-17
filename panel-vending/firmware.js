@@ -116,6 +116,62 @@ export function compilacionesPara(docs, equipo, ficha) {
     .sort((a, b) => (b.paquete.compilacion?.release || 0) - (a.paquete.compilacion?.release || 0));
 }
 
+// Ficha viva de vending_firmware_equipos: Map (el panel) o lista.
+function listaEquipos(equipos) {
+  if (!equipos) return [];
+  if (typeof equipos.values === 'function') return [...equipos.values()];
+  return [];
+}
+// Pantalla ESP32 vinculada a una máquina. Primero el equipo que la máquina dice que cobra
+// (m.cobro.equipo: la 07 / fire-002 y cualquier otra), si no la lista fija por maquina_id
+// (la 03 / VENDING-1 / fire-001 y la 07), si no una ficha viva con ese maquina_id.
+// Se completa con lo que la placa informó (conexión y programa confirmado).
+export function pantallaDeMaquina(m, pantallas, equipos) {
+  if (!m || !m.id) return null;
+  const lista = Array.isArray(pantallas) ? pantallas : [];
+  const vivas = listaEquipos(equipos);
+  const porMaquina = lista.find(p => p && p.maquina_id === m.id) || null;
+  const vivaPorMaquina = vivas.find(e => e && e.maquina_id === m.id) || null;
+  const equipoCobro = m.cobro && m.cobro.equipo ? String(m.cobro.equipo).trim() : '';
+  const equipo = equipoCobro || porMaquina?.equipo || vivaPorMaquina?.equipo || vivaPorMaquina?.id || '';
+  if (!equipo) return null;
+  const estatica = lista.find(p => p && p.equipo === equipo) || porMaquina || {};
+  const viva = vivas.find(e => e && (e.id === equipo || e.equipo === equipo)) || (!equipoCobro ? vivaPorMaquina : null) || {};
+  return {
+    ...estatica,
+    ...viva,
+    equipo,
+    id: viva.id || equipo,
+    maquina_id: viva.maquina_id || estatica.maquina_id || m.id,
+  };
+}
+// Lo que se muestra como programa: lo que confirmó la placa, o los campos cargados a mano si no hay confirmado.
+export function programaDeMaquina(m, ficha) {
+  const c = ficha && ficha.confirmado;
+  if (c && (c.programa || c.version)) {
+    return { origen: 'confirmado', programa: c.programa || '', version: c.version || '', release: c.release ?? null, ms: c.ms ?? null, fecha: '' };
+  }
+  return { origen: 'manual', programa: (m && m.programa) || '', version: (m && m.version) || '', release: null, ms: null, fecha: (m && m.version_fecha) || '' };
+}
+// Texto ya armado. fechaDeMs convierte confirmado.ms (número o Timestamp) a la fecha del panel; si no se pasa, no hay fecha.
+export function textoProgramaVisible(m, ficha, fechaDeMs) {
+  const p = programaDeMaquina(m, ficha);
+  const ver = !p.version ? '' : (/^\d/.test(String(p.version)) ? 'v' : '') + p.version;
+  let nota = '';
+  if (p.origen === 'confirmado') {
+    const ms = p.ms;
+    const fecha = ms != null && typeof fechaDeMs === 'function' ? (fechaDeMs(ms) || '') : '';
+    nota = [p.release != null ? 'revisión ' + p.release : '', fecha].filter(Boolean).join(' · ');
+  } else nota = p.fecha || '';
+  return { ...p, ver, nota, visible: !!(p.programa || p.version || nota) };
+}
+// El fabricante es el rol admin. La demo del panel también lo muestra, salvo la vista del dueño y la vista simple.
+export function veProgramaMaquina({ rol, simple, demo, demoDueno } = {}) {
+  if (simple) return false;
+  if (rol === 'admin') return true;
+  return rol === 'demo' && !!demo && !demoDueno;
+}
+
 // Ficha de una pantalla: versión confirmada por la placa, la pedida y su orden en curso.
 export function fichaPantalla(ficha, ordenes, catalogo) {
   const mias = (ordenes || []).filter(o => o.equipo === ficha.equipo).sort((a, b) => (b.creado_ms || 0) - (a.creado_ms || 0));
