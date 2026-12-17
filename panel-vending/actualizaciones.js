@@ -5,6 +5,13 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '17/12/2026', version: '3.22.0', partes: ['Panel', 'Servidor de hielo', 'Servidor de pantallas', 'Reglas de acceso'], respaldo: '20261217-0756-antes-de-3220-historia-de-bolsas-y-versiones-guardadas', titulo: 'Historia de bolsas con los cortes y versiones guardadas de las pantallas',
+    cambios: [
+      'Stock › «Bolsas en la máquina durante el período»: gráfico del contador de bolsas de la placa (desde el 02/12) con las franjas de los cortes de conexión y las recargas. Debajo, una tabla por corte: bolsas antes y después, cuántas faltan, cuántas se vendieron en el corte (la placa las entrega al volver) y cuántas quedan sin explicar.',
+      'Nuevo servicio polair_bolsas en el servidor: lee en solo lectura la base del servidor de hielo cada 5 minutos y publica un registro por máquina y por día (vending_bolsas). No toca el servicio que habla con las máquinas.',
+      'Actualizaciones › Catálogo: «Versiones anteriores guardadas» con las 8 copias del servidor (vending-qr 1.0 estable a 1.3.0-beta.6 y Point Smart protocolo 2), qué es cada una, sus archivos y si el hash coincide. No se instalan por OTA: se cargan por USB en el banco.',
+      'Reglas: la historia de bolsas la lee quien ve la máquina; las versiones guardadas, solo administradores; nadie las escribe desde el panel.',
+    ] },
   { fecha: '17/12/2026', version: '3.21.0', partes: ['Panel', 'Servidor de pantallas', 'Reglas de acceso'], respaldo: '20261217-0120-antes-de-3210-ota-pantallas', titulo: 'Programas de las pantallas del QR (OTA) desde el panel',
     cambios: [
       'Actualizaciones › «Pantallas y programas»: una ficha por pantalla del QR (fire-001 de la 03 y fire-002 de la 07) con la placa, el programa que la placa confirmó, el que se pidió, la fecha del último cambio, la última conexión y el historial. Si la placa todavía no informó, dice «Versión sin confirmar».',

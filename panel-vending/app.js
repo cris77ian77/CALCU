@@ -9,8 +9,9 @@ import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
 import * as Fw from './firmware.js';
+import * as Hb from './historia-bolsas.js';
 
-export const VERSION_PANEL = '3.21.0';
+export const VERSION_PANEL = '3.22.0';
 export const FECHA_PANEL = '17/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -30,6 +31,7 @@ const S = {
   maquinas: {}, ventas: new Map(), devoluciones: new Map(), tramos: new Map(), cierres: new Map(), accesos: [], temps: {}, tempHora: {}, tempHoraDemo: null,
   eventos: new Map(), comandos: new Map(),   // máquinas de hielo: historial de la máquina y comandos enviados desde el panel
   estados: new Map(),                        // máquinas de hielo: cambios de estado que guarda el servidor (vending_estados)
+  bolsas: new Map(),                         // máquinas de hielo: historia del contador de bolsas, un doc por día (vending_bolsas)
   comandosQr: new Map(),                     // cambios de precios del QR de la Vending 1 (solo admin)
   notasMaq: {},                              // notas y contactos internos por máquina (vending_maquinas_notas, solo admin)
   periodo: 'hoy', desdeTxt: '', hastaTxt: '', f: { sede: '', maquina: '', producto: '', medio: '' },
@@ -38,7 +40,7 @@ const S = {
   ultimaAct: null, sinConexion: false, desuscribir: [], detalles: new Map(),
   notif: new Map(), notifUsuario: '',   // preferencias de avisos por email (vending_notif); el admin elige de quién
   notifBorr: new Map(),                 // cambios sin guardar de la solapa Notificaciones (el panel se redibuja con cada dato nuevo)
-  fw: { catalogo: new Map(), equipos: new Map(), ordenes: new Map(), altas: new Map() },   // OTA de las pantallas ESP32 (solo admin)
+  fw: { catalogo: new Map(), equipos: new Map(), ordenes: new Map(), altas: new Map(), anteriores: new Map() },   // OTA de las pantallas ESP32 (solo admin)
   facturas: new Map(), pedidosMail: new Map(), facturasPrueba: false,   // solapa Facturas: Factura C de las ventas por QR (vista completa); prueba = homologación (solo admin)
 };
 let fb = null;  // módulos de Firebase (solo fuera de la demo)
@@ -73,12 +75,17 @@ async function iniciarDemo() {
   d.ventas.forEach(v => S.ventas.set(v.id, v));
   d.devoluciones.forEach(v => S.devoluciones.set(v.id, v));
   d.tramos.forEach(v => S.tramos.set(v.id, v));
+  for (const m of Object.values(d.maquinas).filter(C.esHielo)) {
+    const corte = { id: m.id + '_demo_corte_bolsas', maquina_id: m.id, sistema: 'maquina', desde_ms: ahora() - 3.6 * C.DIA, hasta_ms: ahora() - 2.3 * C.DIA };
+    S.tramos.set(corte.id, corte);
+    Hb.demoBolsas(d.ventas, m.id, ahora() - 75 * C.DIA, ahora(), corte).forEach(x => S.bolsas.set(x.id, x));
+  }
   d.cierres.forEach(v => S.cierres.set(v.id, v));
   (d.eventos || []).forEach(v => S.eventos.set(v.id, v));
   (d.estados || []).forEach(v => S.estados.set(v.id, v));
   (d.comandos || []).forEach(v => S.comandos.set(v.id, v));
   Fa.facturasDemo(d.ventas, ahora()).forEach(f => S.facturas.set(f.id, f));
-  { const w = Fw.demoFirmware(ahora()); w.catalogo.forEach(x => S.fw.catalogo.set(x.id, x)); w.equipos.forEach(x => S.fw.equipos.set(x.id, x)); w.ordenes.forEach(x => S.fw.ordenes.set(x.id, x)); }
+  { const w = Fw.demoFirmware(ahora()); w.catalogo.forEach(x => S.fw.catalogo.set(x.id, x)); w.equipos.forEach(x => S.fw.equipos.set(x.id, x)); w.ordenes.forEach(x => S.fw.ordenes.set(x.id, x)); w.anteriores.forEach(x => S.fw.anteriores.set(x.id, x)); }
   { const f = [...S.facturas.values()].at(-1); if (f) S.pedidosMail.set('demo-mail', { id: 'demo-mail', orden: f.order_id || f.id, email: 'cliente@ejemplo.com', ms: ahora() - 40 * 60000, estado: 'error', error: 'Connection closed unexpectedly' }); }
   S.ultimaAct = ahora();
   $('#demo-banda').hidden = false;
@@ -303,6 +310,7 @@ function suscribirFirmware() {
   }, e => console.warn(col, e.code)));
   mapa(Fw.COL.catalogo, S.fw.catalogo);
   mapa(Fw.COL.equipos, S.fw.equipos);
+  mapa(Fw.COL.anteriores, S.fw.anteriores);
   mapa(Fw.COL.ordenes, S.fw.ordenes, query(collection(fb.db, Fw.COL.ordenes), where('creado', '>=', new Date(ahora() - 90 * C.DIA))));
   mapa(Fw.COL.altas, S.fw.altas, query(collection(fb.db, Fw.COL.altas), where('creado', '>=', new Date(ahora() - 30 * C.DIA))));
 }
@@ -332,7 +340,7 @@ function suscribirPeriodo() {
   const { collection, query, where, onSnapshot } = fb.fs;
   const { desde, hasta } = rangoCarga();
   desdeSuscrito = desde;
-  S.ventas.clear(); S.devoluciones.clear(); S.tramos.clear(); S.cierres.clear(); S.eventos.clear(); S.estados.clear(); S.comandos.clear();
+  S.ventas.clear(); S.devoluciones.clear(); S.tramos.clear(); S.cierres.clear(); S.eventos.clear(); S.estados.clear(); S.comandos.clear(); S.bolsas.clear();
   const ids = misMaquinas();
   const grupos = ids ? ids.map(id => [where('maquina_id', '==', id)]) : [[]];
   // eventos y comandos solo existen en las máquinas de hielo (HIELO-<MCN> o una máquina a la que se le cargó la MCN);
@@ -349,7 +357,8 @@ function suscribirPeriodo() {
   escuchar('vending_conexion', 'desde_ms', desde - 30 * C.DIA, null, S.tramos);
   escuchar('vending_cierres', 'ms', desde - 120 * C.DIA, null, S.cierres);   // incluye el cierre anterior para el formulario
   escuchar('vending_eventos', 'ms', desde, null, S.eventos, { soloHielo: true });
-  escuchar('vending_estados', 'ms', desde, null, S.estados, { soloHielo: true });   // cambios de estado (fabricando, lleno, falta hielo)
+  escuchar('vending_estados', 'ms', desde, null, S.estados, { soloHielo: true });
+  escuchar('vending_bolsas', 'ms', desde - 2 * C.DIA, null, S.bolsas, { soloHielo: true });   // con el día anterior, para saber con cuántas arrancó   // cambios de estado (fabricando, lleno, falta hielo)
   escuchar('vending_comandos', 'ms', ahora() - 7 * C.DIA, null, S.comandos, { soloHielo: true });
 }
 
@@ -1335,6 +1344,39 @@ function htmlTablaProduccion(tablaP, temp, t0) {
   return `${resumenTanda}<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Temperatura</th><th class="num">Cada 24 h</th><th class="num">Por hora</th>${td ? '<th class="num">Tanda</th>' : ''}<th class="num">Horas fabricando</th><th>De dónde sale</th></tr></thead><tbody>${filas}</tbody></table></div>
     <p class="ayuda">${td ? `La máquina fabrica por tandas: cada una usa la misma agua, así que hace siempre los mismos kilos; con calor lo que cambia es cuánto tarda. La duración sale de cada vez que pasó de «Fabricando» a «Depósito lleno» (si tardó el doble, fueron dos tandas seguidas), y los kilos de cada tanda y lo que se derrite por grado salen de los balances entre avisos. Por hora = kilos de la tanda × 60 ÷ minutos de la tanda. ` : ''}${esc(partes.join(''))}. Cada intervalo entre dos avisos («Depósito lleno» o «Falta hielo») es un balance cerrado: se sabe el hielo al empezar y al terminar, lo vendido (pesado por la máquina) y las horas que fabricó a cada temperatura. ${td ? 'Con todos juntos se calculan los kilos por tanda y lo que se derrite por grado.' : 'Con todos juntos se calculan a la vez los kg/h de cada tramo y lo que se derrite por grado.'} Un relleno corto pesa poco; un día entero vendiendo y fabricando pesa mucho. ${td ? 'Un tramo sin tandas medidas sigue la recta de las demás.' : 'Un tramo con pocas horas sigue a los de al lado y a la curva de referencia (1,2 % menos por cada grado más de calor, desde la producción cargada a 20 °C).'} No entran los intervalos con la máquina apagada o sin conexión más de 15 minutos en el medio. Se recalcula en el navegador.</p>`;
 }
+// Historia de bolsas (17/12/2026): el contador de la placa a lo largo del período, con los cortes de conexión
+// y, en cada corte, cuántas bolsas faltaron al volver contra las ventas que la placa entregó después.
+function tarjetaHistoriaBolsas(m, vs, r, t0, titulo) {
+  const puntos = Hb.puntosBolsas([...S.bolsas.values()], m.id);
+  const fin = Math.min(r.hasta, t0), desde = r.desde;
+  const serie = Hb.serieBolsas(puntos, desde, fin);
+  const ayuda = 'El número de bolsas que informa la placa, guardado en el servidor cada vez que cambia. Las franjas grises son cortes de conexión: al volver, la placa entrega las ventas de ese tiempo y la tabla compara cuántas bolsas faltan con cuántas se vendieron. Si faltan más de las vendidas, puede ser una bolsa fallada, una prueba o una venta que no se registró.';
+  if (!serie.length) return tarjeta('Bolsas en la máquina durante el período' + titulo, '<div class="vacio">Todavía no hay historia de bolsas para este período (se guarda desde el 02/12/2026).</div>', { ancha: true, ayuda });
+  const tramos = [...S.tramos.values()].filter(t => t.maquina_id === m.id && t.sistema === 'maquina');
+  const cortes = Hb.cortesBolsas(puntos, tramos, vs, desde, fin, t0);
+  const recargas = Hb.recargasBolsas(puntos, desde, fin);
+  const max = Math.max(10, ...serie.map(p => p.kg));
+  const span = fin - desde, ticks = [];
+  if (span <= 2 * C.DIA) { for (let x = C.inicioDia(desde); x <= fin; x += 3 * H_) if (x >= desde) ticks.push({ ms: x, et: C.horaTxt(x).slice(0, 2) + ' h' }); }
+  else { const paso = Math.ceil(span / C.DIA / 10); for (let x = C.inicioDia(desde) + C.DIA; x < fin; x += paso * C.DIA) ticks.push({ ms: x, et: C.fechaTxt(x).slice(0, 5) }); }
+  const N = 96, muestras = [];
+  for (let i = 0; i < N; i++) {
+    const a1 = desde + span * i / N, b1 = desde + span * (i + 1) / N, medio = (a1 + b1) / 2;
+    const c = cortes.find(x => medio >= x.desde && medio <= x.hasta), v = Hb.bolsasEn(puntos, medio);
+    muestras.push({ desde: a1, hasta: b1, tip: C.fechaHoraTxt(medio) + (c ? ' · sin conexión: no se sabe en el momento' + (v != null ? ` (tenía ${v} al cortarse)` : '') : v != null ? ` · ${v} bolsas` : ' · sin dato') });
+  }
+  const bandas = cortes.map(c => ({ desde: c.desde, hasta: c.hasta, clase: 'sin_conexion' }));
+  const marcas = recargas.map(x => ({ ms: x.ms, kg: x.a, clase: 'lleno', tip: `Recarga · ${C.fechaHoraTxt(x.ms)} · de ${x.de} a ${x.a} (+${x.cargadas})` }));
+  const graf = linea({ serie, desde, hasta: fin, max, fmtY: v => numFmt.format(v), ticks, muestras, marcas, bandas, vacio: 'Sin historia de bolsas', tope: false });
+  const ley = '<div class="prod-ley"><span><i class="lleno"></i>Bolsas en la máquina · recarga</span><span><i class="sin_conexion"></i>Sin conexión (más de 15 min)</span></div>';
+  const lectura = c => c.abierto ? 'Sigue sin conexión' : c.faltan == null ? 'Sin lectura de antes o después' : c.recargaEnElCorte ? 'Cargaron bolsas durante el corte'
+    : c.sinExplicar === 0 ? 'Coincide' : c.sinExplicar > 0 ? `${c.sinExplicar} sin explicar` : `${-c.sinExplicar} vendidas de más (la placa contó distinto)`;
+  const tabla = cortes.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Se cortó</th><th>Volvió</th><th class="num">Duración</th><th class="num">Bolsas antes</th><th class="num">Después</th><th class="num">Faltan</th><th class="num">Vendidas en el corte</th><th>Lectura</th></tr></thead><tbody>
+    ${cortes.map(c => `<tr><td>${C.fechaHoraTxt(c.desde)}</td><td>${c.abierto ? '—' : C.fechaHoraTxt(c.hasta)}</td><td class="num">${horasTxt((c.hasta - c.desde) / H_)}</td><td class="num">${c.antes ?? '—'}</td><td class="num">${c.despues ?? '—'}</td><td class="num"><b>${c.faltan ?? '—'}</b></td><td class="num">${c.vendidas}${c.ventas !== c.vendidas ? ` <span class="muted">(${c.ventas} ventas)</span>` : ''}</td><td>${esc(lectura(c))}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="ayuda">Sin cortes de conexión de más de 15 minutos en el período.</p>';
+  const rec = recargas.length ? `<p class="ayuda">Recargas: ${recargas.map(x => `${C.fechaHoraTxt(x.ms)} (+${x.cargadas})`).join(' · ')}</p>` : '';
+  return tarjeta('Bolsas en la máquina durante el período' + titulo, ley + graf + tabla + rec, { ancha: true, ayuda });
+}
 function vStock() {
   const r = periodoActual(), t0 = ahora();
   const maqs = maquinasVisibles().filter(C.esHielo);
@@ -1437,6 +1479,7 @@ function vStock() {
         <p class="ayuda">Si al llegar a «lleno» siempre estima de menos, la producción real es mayor; si estima de más, al revés. El primer aviso después de un tramo sin dato no se cuenta: ahí no había estimación.</p></details>` : '';
       h += tarjeta('Hielo en el depósito durante el período' + titulo, ley + graf + tablaC, { ancha: true, ayuda: 'Pasá el dedo o el mouse por el gráfico para ver los kilos estimados. Los puntos son los avisos de la máquina: ahí el cálculo se corrige al valor real. Donde no hay línea, la máquina estuvo apagada o sin conexión más de 15 minutos y todavía no había vuelto a avisar.' });
     }
+    h += tarjetaHistoriaBolsas(m, vs, r, t0, titulo);
     // 3) tabla de producción aprendida (no se guarda) y variables del modelo
     h += tarjeta('Producción según la temperatura' + titulo, htmlTablaProduccion(tablaP, temp, t0),
       { ancha: true, ayuda: 'Cada tramo es la producción de la máquina a esa temperatura ambiente. El stock usa el tramo de la temperatura de cada hora.' });
@@ -2244,7 +2287,14 @@ function vCatalogoFirmware() {
           <td>${(b.equipos || []).map(e => esc(e)).join(', ')}</td><td title="${esc(a.ayuda)}">${esc(a.txt)}</td><td>${chipFw(ea)}</td><td>${accion}</td></tr>`; }).join('')}
       </tbody></table></div></div>`).join('')).join('')
     : '<p class="muted">Todavía no hay programas en el catálogo. El servidor los toma de la carpeta de programas firmados de Hetzner.</p>';
-  return `<div class="grid">${tarjeta('Catálogo de programas', cuerpo, { ancha: true,
+  const ants = Fw.ordenarAnteriores([...S.fw.anteriores.values()]);
+  const anteriores = ants.length ? `<h3>Versiones anteriores guardadas</h3>
+    <p class="ayuda">Copias de los programas que tuvieron las pantallas, guardadas en el servidor para recuperar una placa o como historial. No se instalan por OTA: se cargan por USB en el banco (o, si hiciera falta, se vuelven a firmar con una revisión nueva).</p>
+    <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Programa</th><th>Versión</th><th>Qué es</th><th>Archivos</th><th>Hash</th><th>OTA</th></tr></thead><tbody>
+    ${ants.map(a => `<tr><td>${esc(a.programa)}</td><td><b>${esc(a.version)}</b></td><td>${esc(Fw.CLASE_ANTERIOR[a.clase] || a.clase || '')}${a.notas ? `<br><span class="muted">${esc(a.notas)}</span>` : ''}</td>
+      <td>${(a.archivos || []).map(f => esc(f.nombre)).join(', ')}</td><td>${chipFw(a.verificado ? { txt: 'Verificado', cls: 'h-ok' } : { txt: 'No coincide', cls: 'h-falla' })}</td><td>${a.seleccionable_ota ? 'Sí' : 'No'}</td></tr>`).join('')}
+    </tbody></table></div>` : '';
+  return `<div class="grid">${tarjeta('Catálogo de programas', cuerpo + anteriores, { ancha: true,
     ayuda: 'Programas firmados para las pantallas del QR, guardados en el servidor de Hetzner. Cada versión puede tener varias compilaciones (una por placa o por pantalla, porque la firma incluye la máquina). Antes de dar de alta, el servidor revisa firma, tamaño, hash y manifiesto; si algo no coincide, no la ofrece. Retirar deja de ofrecerla para órdenes nuevas.' })}</div>`;
 }
 function formOrdenFirmware(equipo) {

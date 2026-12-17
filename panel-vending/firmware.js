@@ -11,6 +11,7 @@ export const COL = {
   altas: 'vending_firmware_altas',         // pedidos del admin: dar de alta o retirar una compilación
   equipos: 'vending_firmware_equipos',     // ficha de cada pantalla: lo que la placa confirmó (lo escribe el servidor)
   ordenes: 'vending_firmware_ordenes',     // una orden por pantalla; el admin la crea o la cancela, el resto lo mueve el servidor
+  anteriores: 'vending_firmware_anteriores', // versiones viejas guardadas en el servidor (recuperación por USB o historial): no se instalan por OTA
 };
 
 // Estados de la orden. 'cancelada' y 'rechazada' no son de la placa: las pone el admin o el servidor.
@@ -39,6 +40,23 @@ export const ASIGNACION = {
     ayuda: 'Se instala desde «Buscar actualización» en el menú de la pantalla. El envío desde el panel se habilita con la versión puente.' },
   remota: { txt: 'Desde el panel', remota: true, ayuda: 'La pantalla toma la orden sola cuando se conecta.' },
 };
+
+// Versiones anteriores guardadas (índice de Codex en /opt/polair-firmware/respaldos/programas-anteriores).
+export const CLASE_ANTERIOR = {
+  'recuperacion-usb': 'Recuperación por USB (programa completo con arranque)',
+  'imagen-aplicacion': 'Imagen de la aplicación (historial)',
+  'base-ota-piloto': 'Base firmada del piloto OTA (banco y recuperación)',
+};
+// Ordena de la más nueva a la más vieja por número de versión (1.3.0-beta.6 > 1.3.0-beta.1 > 1.2.0 > 1.1 > 1.0 estable).
+export function ordenarAnteriores(xs) {
+  const clave = v => String(v || '').match(/\d+/g)?.map(Number) || [];
+  return [...(xs || [])].sort((a, b) => {
+    if (a.programa !== b.programa) return String(a.programa).localeCompare(String(b.programa));
+    const x = clave(a.version), y = clave(b.version);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? -1) !== (y[i] ?? -1)) return (y[i] ?? -1) - (x[i] ?? -1);
+    return 0;
+  });
+}
 
 // Estado de alta de una compilación en el catálogo.
 export function estadoAlta(c) {
@@ -152,5 +170,10 @@ export function demoFirmware(ahora) {
     { id: 'demo-orden-1', equipo: 'fire-001', maquina_id: 'VENDING-1', paquete: catalogo[1].id, estado: 'esperando_conexion', operador: 'admin@polair', creado_ms: ahora - 20 * 60000,
       pasos: [{ estado: 'pendiente', ms: ahora - 20 * 60000 }, { estado: 'esperando_conexion', ms: ahora - 19 * 60000 }] },
   ];
-  return { catalogo, equipos, ordenes };
+  const anteriores = [
+    { id: 'vending-qr__1.3.0-beta.6__base-ota-piloto', programa: 'vending-qr', version: '1.3.0-beta.6', placa: 'ESP32-S3 Waveshare Touch LCD 4.3B', clase: 'base-ota-piloto', notas: 'Base firmada del piloto fire-001.', seleccionable_ota: false, verificado: true, archivos: [{ nombre: 'app-6.bin', ok: true }, { nombre: 'manifest.json', ok: true }] },
+    { id: 'vending-qr__1.2.0__imagen-aplicacion', programa: 'vending-qr', version: '1.2.0', placa: 'ESP32-S3 Waveshare Touch LCD 4.3B', clase: 'imagen-aplicacion', notas: 'Copia de la aplicación previa al QR de factura.', seleccionable_ota: false, verificado: true, archivos: [{ nombre: 'firmware-1.2.0-before-factura.bin', ok: true }] },
+    { id: 'vending-qr__1.0-estable__recuperacion-usb', programa: 'vending-qr', version: '1.0 estable', placa: 'ESP32-S3 Waveshare Touch LCD 4.3B', clase: 'recuperacion-usb', notas: 'Aplicación y tres archivos de arranque.', seleccionable_ota: false, verificado: true, archivos: [{ nombre: 'firmware.bin', ok: true }, { nombre: 'bootloader.bin', ok: true }] },
+  ];
+  return { catalogo, equipos, ordenes, anteriores };
 }
