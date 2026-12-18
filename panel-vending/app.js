@@ -12,7 +12,7 @@ import * as Fw from './firmware.js';
 import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 
-export const VERSION_PANEL = '3.24.0';
+export const VERSION_PANEL = '3.25.0';
 export const FECHA_PANEL = '17/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -859,6 +859,8 @@ function fichaEsp32(m) {
     confirmado: c && typeof c === 'object' ? { ...c, ms: c.ms != null ? msDe(c.ms) : null } : null,
   };
 }
+// Cómo cobra, sumando el QR de Mercado Pago si la máquina tiene pantalla QR y el texto cargado no lo dice.
+const cobroTxt = m => C.textoCobro(m, !!fichaEsp32(m));
 function conexionCobro(m, tec) {
   const f = fichaEsp32(m);
   return C.textoConexionCobro(f && f.ultima_conexion_ms, tec || null, ahora());
@@ -1156,7 +1158,7 @@ function vSelector() {
     const tot = C.totales(vs, [], hoy.desde, hoy.hasta, t0);
     return `<div class="sel-item"><button class="sel-maq" data-elegir="${esc(m.id)}">
       <span class="sel-n">Panel ${esc(m.nombre || m.id)}</span>
-      <span class="muted">${esc(m.modelo || '')}</span>
+      <span class="muted">${esc(cobroTxt(m))}</span>
       <span>Ubicación: <b>${esc(m.sede || 'Sin cargar')}</b></span><span>Cliente: <b>${esc(m.cliente || 'Sin cargar')}</b></span>
       ${lineasSistemas(m)}
       <span>Hoy: <b>${pesos(tot.bruto)}</b> en ${tot.ventas} ventas</span>
@@ -1371,7 +1373,7 @@ function vInicio() {
     const tot = C.totales(todasVentas().filter(v => v.maquina_id === m.id), [], r.desde, r.hasta, t0);
     return `<button class="maq-f" data-elegir="${esc(m.id)}"><b>${esc(m.nombre || m.id)}</b>${lineasSistemas(m)}<span>${pesos(tot.bruto)} en ${tot.ventas} ventas</span><span class="muted">Última venta: ${ult ? C.fechaHoraTxt(ult.fecha_ms) : 'sin ventas recientes'}</span></button>`;
   }).join('')}</div>` : '<div class="vacio">Todavía no hay máquinas cargadas</div>');
-  else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `<div class="sis-lista">${lineasSistemas(m)}</div><dl class="dl">${C.esHielo(m) ? `<dt>Estado de la máquina</dt><dd>${chipHielo(m)} <button class="btn-link" data-tab="estado">Ver estado y control</button></dd>` : ''}${m.modelo ? `<dt>Cobro</dt><dd>${esc(m.modelo)}</dd>` : ''}${htmlProgramaInicio(m)}${filaContacto(m)}</dl>`); }
+  else { const m = maqs[0]; if (m) h += tarjeta(m.nombre || m.id, `<div class="sis-lista">${lineasSistemas(m)}</div><dl class="dl">${C.esHielo(m) ? `<dt>Estado de la máquina</dt><dd>${chipHielo(m)} <button class="btn-link" data-tab="estado">Ver estado y control</button></dd>` : ''}${cobroTxt(m) ? `<dt>Cobro</dt><dd>${esc(cobroTxt(m))}</dd>` : ''}${htmlProgramaInicio(m)}${filaContacto(m)}</dl>`); }
   h += '</div>';
   const enPeriodo = vs.filter(v => !v.prueba && C.enRango(v.fecha_ms, r.desde, r.hasta));
   h += tarjeta('Ventas en vivo', tablaVentas(enPeriodo, { max: 30 }), { ancha: true, ayuda: soloHielo
@@ -1923,7 +1925,8 @@ async function accionSet(que) {
 // ---------- EVENTOS (máquinas de hielo): marcha y parada de la producción + historial ----------
 function vEventos() {
   const r = periodoActual(), t0 = ahora();
-  const maqs = maquinasVisibles().filter(C.esHielo);
+  const conQr = maquinasVisibles().filter(m => fichaEsp32(m));
+  const maqs = maquinasVisibles().filter(m => C.esHielo(m) || fichaEsp32(m));
   let h = '<div class="grid">';
   const hs = ms => {                                     // 3 h 25 min
     const m = Math.round(ms / 60000);
@@ -1937,7 +1940,7 @@ function vEventos() {
     const pausa = c.reduce((s, x) => s + x.pausa, 0) / c.length;
     return `Promedio de ${c.length} llenados${pausa >= 60000 ? ' · incluye ' + hs(pausa) + ' de paradas en promedio' : ''}${rep}`;
   };
-  for (const m of maqs) {
+  for (const m of maqs.filter(C.esHielo)) {
     const evsM = eventosDe(m.id);
     const desdeEv = C.desdeOperacion(r.desde, corteDe(m.id));
     const p = C.produccion(evsM, desdeEv, r.hasta, t0, extraHielo(m));
@@ -1980,15 +1983,42 @@ function vEventos() {
     h += tarjeta(titulo, ahoraTxt + kpis + ley + escala + `<div class="prod-dias">${filas}</div>` + tablaLl + tabla, { ancha: true,
       ayuda: 'Armado con el historial de la máquina: arranca cuando anota «Fabricando hielo» y para cuando anota «Depósito de hielo lleno» o una falla o protección (alta o baja presión, agua, fabricación). Pasá el dedo o el mouse por la barra para ver cada tramo. El llenado desde vacío cuenta desde que arranca a fabricar después de «Falta hielo» hasta «Depósito lleno», con las paradas del medio incluidas; si vuelve a fabricar después de vender algunas bolsas, es una reposición.' });
   }
-  // historial
+  // pantalla QR (ESP32): conexión y cobros del período
+  const enPeriodo = (ms, id) => !esPuesta(ms, id) && C.enRango(ms, C.desdeOperacion(r.desde, corteDe(id)), r.hasta);
+  const evsQr = [];
+  for (const m of conQr) {
+    const f = fichaEsp32(m);
+    const vsM = todasVentas().filter(v => v.maquina_id === m.id && enPeriodo(v.creado_ms || v.fecha_ms, m.id));
+    const q = C.resumenQr(vsM);
+    evsQr.push(...C.eventosQr(vsM, S.verDinero ? pesos : null).filter(e => enPeriodo(e.ms, m.id)));
+    if (esFabricante()) evsQr.push(...C.eventosProgramaQr(f.historial, m.id).filter(e => enPeriodo(e.ms, m.id)));
+    const cx = conexionCobro(m, m.tec);
+    const titulo = 'Pantalla QR' + (conQr.length > 1 || maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '');
+    const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
+    h += tarjeta(titulo, `<dl class="dl">
+        ${fila('Conexión', chipConexion(m) + (cx.origen === 'esp32' ? ' <span class="muted">· avisa cada 5 min · último aviso ' + C.fechaHoraTxt(cx.ms) + '</span>' : cx.que ? ' <span class="muted">· ' + esc(cx.que) + '</span>' : ''))}
+        ${fila('Pantalla', esc(f.equipo || '—') + (esFabricante() && f.confirmado && f.confirmado.version ? ' <span class="muted">· versión ' + esc(f.confirmado.version) + '</span>' : ''))}
+        ${fila('QR pedidos', numFmt.format(q.pedidos))}
+        ${fila('Cobrados', numFmt.format(q.cobrados) + (S.verDinero ? ' · ' + pesos(q.monto) : ''))}
+        ${fila('Sin pagar', numFmt.format(q.sinPagar) + ' <span class="muted">cancelados, vencidos o rechazados</span>' + (q.esperando ? ' · ' + q.esperando + ' esperando pago' : ''))}
+        ${fila('Pulsos', q.cobrados ? (q.incompletas || q.sinConfirmar ? `<span class="chip h-falla">${q.incompletas + q.sinConfirmar} con problema</span> ` : '<span class="chip h-ok">Todos confirmados</span> ')
+          + (q.pulsosMed != null ? `<span class="muted">la máquina los confirma en ${C.duracionTxt(q.pulsosMed)} (mediana)</span>` : '') : '—')}
+        ${q.cobroMed != null ? fila('Del QR al pago', C.duracionTxt(q.cobroMed) + ' <span class="muted">mediana</span>') : ''}
+        ${q.devoluciones ? fila('Devoluciones', numFmt.format(q.devoluciones)) : ''}
+      </dl>`, { ayuda: 'La pantalla del QR avisa al servidor cada 5 minutos: así se sabe si está en línea. Los cobros salen de Mercado Pago; «Pulsos» es la confirmación de que la máquina recibió la orden de entregar el hielo. Cada cobro también aparece en el historial de abajo.' });
+  }
+  // historial: lo que anotó la máquina + los cobros de la pantalla QR
   const ids = new Set(maqs.map(m => m.id));
-  const evs = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && !esPuesta(e.ms, e.maquina_id) && C.enRango(e.ms, C.desdeOperacion(r.desde, corteDe(e.maquina_id)), r.hasta)).sort((a, b) => b.ms - a.ms);
+  const evsMaq = [...S.eventos.values()].filter(e => ids.has(e.maquina_id) && enPeriodo(e.ms, e.maquina_id));
+  const evs = [...evsMaq, ...evsQr].sort((a, b) => b.ms - a.ms);
   const cuenta = k => evs.filter(e => e.nivel === k).length;
-  h += tarjeta('Historial de la máquina', evs.length ? `<p class="sub">${cuenta('falla')} fallas · ${cuenta('aviso')} avisos · ${cuenta('info')} registros informativos en el período</p>
-    <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th>${maqs.length > 1 ? '<th>Máquina</th>' : ''}<th>Qué pasó</th><th>Tipo</th></tr></thead><tbody>${evs.slice(0, 200).map(e =>
-      `<tr><td>${C.fechaHoraTxt(e.ms)}</td>${maqs.length > 1 ? `<td>${esc(nombreMaq(e.maquina_id))}</td>` : ''}<td>${esc(e.txt)}</td><td><span class="chip h-${e.nivel === 'falla' ? 'falla' : e.nivel === 'aviso' ? 'aviso' : 'info'}">${esc(C.NIVEL_EVENTO[e.nivel] || e.nivel)}</span></td></tr>`).join('')}</tbody></table></div>
+  const colOrigen = evsQr.length > 0;
+  h += tarjeta('Historial de la máquina', evs.length ? `<p class="sub">${cuenta('falla')} fallas · ${cuenta('aviso')} avisos · ${cuenta('info')} registros informativos en el período${colOrigen ? ` · ${evsQr.length} de la pantalla QR` : ''}</p>
+    <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th>${maqs.length > 1 ? '<th>Máquina</th>' : ''}${colOrigen ? '<th>Origen</th>' : ''}<th>Qué pasó</th><th>Tipo</th></tr></thead><tbody>${evs.slice(0, 200).map(e =>
+      `<tr><td>${C.fechaHoraTxt(e.ms)}</td>${maqs.length > 1 ? `<td>${esc(nombreMaq(e.maquina_id))}</td>` : ''}${colOrigen ? `<td>${e.origen === 'qr' ? 'Pantalla QR' : 'Máquina'}</td>` : ''}<td>${esc(e.txt)}</td><td><span class="chip h-${e.nivel === 'falla' ? 'falla' : e.nivel === 'aviso' ? 'aviso' : 'info'}">${esc(C.NIVEL_EVENTO[e.nivel] || e.nivel)}</span></td></tr>`).join('')}</tbody></table></div>
     ${evs.length > 200 ? `<div class="muted pie">Mostrando 200 de ${evs.length}.</div>` : ''}` : '<div class="vacio">Sin registros de la máquina en el período</div>',
-    { ancha: true, ayuda: 'Lo que la máquina anotó en su historial (encendido, falta de hielo o de bolsas, fallas). El servidor lo trae cada 5 minutos.' });
+    { ancha: true, ayuda: 'Lo que la máquina anotó en su historial (encendido, falta de hielo o de bolsas, fallas). El servidor lo trae cada 5 minutos.'
+      + (conQr.length ? ' Con origen «Pantalla QR»: cada cobro por QR (cobrado, sin pagar, pulsos incompletos y devoluciones)' + (esFabricante() ? ' y los cambios de programa de la pantalla.' : '.') : '') });
   return h + '</div>';
 }
 
@@ -2260,7 +2290,7 @@ function vMaquinas() {
     const fila = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
     h += tarjeta(m.nombre || m.id, `<div class="sis-lista">${lineasSistemas(m)}</div>
       <dl class="dl ficha">
-        ${fila('Cobro', esc(m.modelo || 'Sin dato'))}
+        ${fila('Cobro', esc(cobroTxt(m) || 'Sin dato'))}
         ${htmlProgramaFicha(m)}
         ${m.valor_pulso ? fila('Valor por pulso', pesos(m.valor_pulso)) : ''}
         ${fila('Cliente', esc(m.cliente || 'Sin dato'))}${fila('Ubicación', esc([m.sede, m.direccion, m.ciudad].filter(Boolean).join(' · ') || 'Sin dato'))}

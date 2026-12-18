@@ -5,6 +5,12 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '18/12/2026', version: '3.25.0', partes: ['Panel'], respaldo: '20261218-1021-antes-de-3250-pantalla-qr-en-eventos', titulo: 'La pantalla QR en Eventos y el QR en la forma de cobro',
+    cambios: [
+      'Eventos › tarjeta «Pantalla QR» en las máquinas con pantalla (03 y 07): conexión, QR pedidos, cobrados, sin pagar, si la máquina confirmó los pulsos y cuánto tarda, y cuánto tarda la gente en pagar.',
+      'Historial de la máquina: columna «Origen» (Máquina o Pantalla QR). Cada cobro por QR entra como registro: cobrado con sus pulsos, sin pagar, tanda incompleta (como falla) y devoluciones. El fabricante ve además los cambios de programa de la pantalla.',
+      '«Cobro» (Inicio, selector y Máquinas): si la máquina tiene pantalla QR y el texto cargado no lo dice, suma «QR de Mercado Pago». No cambia el dato guardado.',
+    ] },
   { fecha: '17/12/2026', version: '3.24.0', partes: ['Panel', 'Reglas de acceso'], titulo: 'Conexión real de la pantalla del ESP32 para todos, y el programa solo para el fabricante',
     cambios: [
       'Máquinas, Inicio, el selector y la vista simple muestran si la pantalla del ESP32 está en línea con el aviso que manda cada 5 minutos. En línea si el último aviso llegó hace 12 minutos o menos; si no, «Sin conexión hace …», con la fecha de esa última conexión. Sirve para la 03 (fire-001), la 07 (fire-002) y cualquier otra pantalla vinculada.',

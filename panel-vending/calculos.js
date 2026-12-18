@@ -1145,6 +1145,63 @@ export function tiempos(vs) {
   return { cobroMed: percentil(cobro, 0.5), cobroP90: percentil(cobro, 0.9), nCobro: cobro.length,
     pulsosMed: percentil(pulsos, 0.5), pulsosP90: percentil(pulsos, 0.9), nPulsos: pulsos.length };
 }
+// ---------- Pantalla QR (ESP32) en Eventos y en «Cobro» ----------
+// Cómo cobra la máquina (campo «Cómo cobra»). Si tiene pantalla QR y el texto no lo dice, se suma el QR de Mercado Pago:
+// «Hielo en bolsa · monedas, billetes y tarjeta» → «Hielo en bolsa · monedas, billetes, tarjeta y QR de Mercado Pago».
+export function textoCobro(m, conQr) {
+  const t = String((m && m.modelo) || '').trim();
+  if (!conQr || /\bqr\b/i.test(t)) return t;
+  if (!t) return 'QR de Mercado Pago';
+  const y = t.match(/^(.*\S)\s+y\s+([^,·]+)$/);
+  return y ? `${y[1]}, ${y[2].trim()} y QR de Mercado Pago` : t + ' y QR de Mercado Pago';
+}
+// Cobros hechos con la pantalla QR (no los que anota la placa de hielo ni los de prueba).
+export const esCobroQr = v => !!v && !v.prueba && v.origen !== 'pukuicloud';
+const SIN_PAGAR = { rechazado: 'rechazado', cancelado: 'cancelado', vencido: 'venció sin pagarse', error: 'no se inició' };
+// Cada cobro por QR pasa a registros del historial de Eventos: cobrado (con los pulsos), sin pagar, esperando pago y devoluciones.
+// fmt: formato del monto; null para no mostrar montos (quien no ve dinero).
+export function eventosQr(vs, fmt = null) {
+  const out = [];
+  for (const v of vs || []) {
+    if (!esCobroQr(v)) continue;
+    const de = x => fmt ? ' de ' + fmt(x) : '';
+    const que = v.kg ? ' · ' + String(v.kg).replace('.', ',') + ' kg' : '';
+    const base = { maquina_id: v.maquina_id, origen: 'qr', venta_id: v.venta_id || v.id || null };
+    const p = pagoSimple(v);
+    if (p.clave === 'pagado') {
+      const ms = v.pagado_ms || v.fecha_ms;
+      let txt = 'Cobro por QR' + de(v.monto) + que, nivel = 'info';
+      const dt = v.resultado_ms && v.pagado_ms && v.resultado_ms >= v.pagado_ms ? v.resultado_ms - v.pagado_ms : null;
+      if (v.estado_entrega === 'pulsos_confirmados') txt += ' · la máquina confirmó los pulsos' + (dt != null ? ' en ' + duracionTxt(dt) : '');
+      else if (v.estado_entrega === 'falla') { nivel = 'falla'; txt += ' · tanda de pulsos incompleta' + (v.pulsos_enviados != null && v.pulsos_previstos ? ` (${v.pulsos_enviados} de ${v.pulsos_previstos})` : ''); }
+      else if (v.estado_entrega === 'pendiente') { nivel = 'aviso'; txt += ' · la máquina no confirmó los pulsos'; }
+      else if (v.estado_entrega === 'en_curso') txt += ' · enviando pulsos';
+      out.push({ ...base, ms, txt, nivel });
+    } else if (p.clave === 'no') {
+      out.push({ ...base, ms: v.creado_ms || v.fecha_ms, txt: 'QR' + de(v.monto) + que + ' sin pagar · ' + (SIN_PAGAR[v.estado_pago] || 'no se pagó'),
+        nivel: v.estado_pago === 'rechazado' || v.estado_pago === 'error' ? 'aviso' : 'info' });
+    } else out.push({ ...base, ms: v.creado_ms || v.fecha_ms, txt: 'QR' + de(v.monto) + que + ' · esperando pago', nivel: 'info' });
+    for (const d of v.devoluciones || []) if (d && d.ms) out.push({ ...base, ms: d.ms, txt: 'Devolución' + de(d.monto) + ' de un cobro por QR', nivel: 'aviso' });
+  }
+  return out.filter(e => e.ms).sort((a, b) => b.ms - a.ms);
+}
+// Resumen del período para la tarjeta «Pantalla QR».
+export function resumenQr(vs) {
+  const qr = (vs || []).filter(esCobroQr), pag = qr.filter(v => pagoSimple(v).clave === 'pagado');
+  const t = tiempos(pag);
+  return {
+    pedidos: qr.length, cobrados: pag.length, monto: pag.reduce((s, v) => s + (v.monto || 0), 0),
+    sinPagar: qr.filter(v => pagoSimple(v).clave === 'no').length, esperando: qr.filter(v => pagoSimple(v).clave === 'espera').length,
+    incompletas: pag.filter(v => v.estado_entrega === 'falla').length, sinConfirmar: pag.filter(v => v.estado_entrega === 'pendiente').length,
+    devoluciones: qr.reduce((s, v) => s + (v.devoluciones || []).length, 0),
+    cobroMed: t.cobroMed, pulsosMed: t.pulsosMed, nPulsos: t.nPulsos,
+  };
+}
+// Cambios de programa de la pantalla (historial de vending_firmware_equipos), como registros del historial.
+export function eventosProgramaQr(historial, maquinaId) {
+  return (historial || []).filter(x => x && msDe(x.ms)).map(x => ({ maquina_id: maquinaId, origen: 'qr', nivel: 'info', ms: msDe(x.ms),
+    txt: 'La pantalla quedó con ' + (x.version ? 'la versión ' + x.version : 'otro programa') + (x.release != null ? ' (revisión ' + x.release + ')' : '') + (x.orden ? ' · enviada desde el panel' : '') }));
+}
 export function duracionTxt(ms) {
   if (ms == null) return 'Sin dato';
   const s = Math.round(ms / 1000);
