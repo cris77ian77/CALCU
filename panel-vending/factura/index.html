@@ -32,6 +32,8 @@ main { max-width: 560px; margin: 0 auto; padding: 16px; }
 /* acciones */
 .btn { display: block; width: 100%; border: 0; border-radius: 10px; padding: 12px; font: inherit; font-weight: 600; cursor: pointer; background: var(--marca); color: #fff; }
 .btn.sec { background: var(--sup); color: var(--marca); border: 1px solid var(--borde); margin-top: 10px; }
+a.btn { text-align: center; text-decoration: none; box-sizing: border-box; }
+.info { text-align: center; } .info p { margin: 0 0 10px; }
 .btn:disabled { opacity: .6; cursor: default; }
 [hidden] { display: none !important; }
 form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
@@ -79,8 +81,12 @@ label.campo { display: flex; flex-direction: column; gap: 4px; font-size: .85rem
     </div>
     <p id="msg-cuit" role="status"></p>
   </section>
+  <section id="mas-info" class="caja info no-imprimir">
+    <p class="muted">¿Te interesa tener una máquina como esta en tu negocio?</p>
+    <a class="btn" id="btn-info" href="https://calculadora.polair.com.ar/vending.html?utm_source=factura_vending&amp;utm_medium=qr&amp;utm_campaign=factura_vending">Quiero más información sobre las máquinas</a>
+  </section>
   <p class="muted no-imprimir" style="text-align:center">Vending Ice Cube Polair · Refrigeración Polair</p>
 </main>
-<script type="module" src="./factura.js?v=1.2.0"></script>
+<script type="module" src="./factura.js?v=1.3.0"></script>
 </body>
 </html>

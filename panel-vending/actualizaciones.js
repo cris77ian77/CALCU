@@ -5,6 +5,13 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '18/12/2026', version: '3.26.0', partes: ['Panel', 'Facturación', 'Reglas de acceso'], respaldo: '20261218-1508-antes-de-3260-visitas-factura-y-boton-vending', titulo: 'Visitas a la página de la factura y botón a las máquinas vending',
+    cambios: [
+      'Página de la factura (la del QR que ve el cliente): botón «Quiero más información sobre las máquinas» abajo de todo, que lleva a la página de las máquinas vending (calculadora.polair.com.ar/vending.html, con utm_source=factura_vending para verlo también en Analytics).',
+      'La página guarda cada vez que alguien la abre (una por pestaña: recargar no suma) y cada clic en ese botón, en vending_facturas_visitas. No se cuentan la demo, las facturas de prueba ni el «Ver» del panel.',
+      'Facturas (solo administradores): indicador «Clientes que abrieron la factura» (X de Y ventas del período, y clics en «más información») y columna «Visitas» por factura. Cuenta desde el 18/12/2026; antes no se registraba.',
+      'Reglas: cualquiera puede crear una visita con orden, evento (visita o info) y hora actual, y nada más; solo los administradores las leen; nadie las cambia ni las borra.',
+    ] },
   { fecha: '18/12/2026', version: '3.25.0', partes: ['Panel'], respaldo: '20261218-1021-antes-de-3250-pantalla-qr-en-eventos', titulo: 'La pantalla QR en Eventos y el QR en la forma de cobro',
     cambios: [
       'Eventos › tarjeta «Pantalla QR» en las máquinas con pantalla (03 y 07): conexión, QR pedidos, cobrados, sin pagar, si la máquina confirmó los pulsos y cuánto tarda, y cuánto tarda la gente en pagar.',

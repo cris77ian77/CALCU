@@ -98,3 +98,48 @@ export function mailsSinEnviar(pedidos, facturas, ahora) {
         reenviable: !!(r || f) && (r || f).estado === 'emitida' && p.estado !== 'pendiente' && p.estado !== 'tope_factura' }; })
     .sort((a, b) => b.ms - a.ms);
 }
+
+// Visitas a la página de la factura (3.26.0). La página guarda en vending_facturas_visitas (solo admin) { orden, evento, ms }:
+// 'visita' = alguien abrió la factura de esa orden (una por pestaña), 'info' = tocó «Quiero más información sobre las máquinas».
+// No se cuentan la demo, las de prueba ni el «Ver» del panel. Se agrupan por la orden de la venta.
+export function visitasPorOrden(visitas) {
+  const m = new Map();
+  for (const v of visitas) {
+    if (!v.orden) continue;
+    const x = m.get(v.orden) || { visitas: 0, info: 0, primera_ms: null };
+    if (v.evento === 'info') x.info++; else { x.visitas++; if (x.primera_ms == null || num(v.ms) < x.primera_ms) x.primera_ms = num(v.ms); }
+    m.set(v.orden, x);
+  }
+  return m;
+}
+// Una venta = su primera factura (sin las notas de crédito ni la rehecha a CUIT, que llevan la misma orden).
+const ordenDe = f => f.order_id || f.id;
+const esVentaOriginal = f => !esNC(f) && !String(f.id || '').endsWith('-R');
+export function resumenVisitas(lista, porOrden) {
+  const ventas = lista.filter(f => esVentaOriginal(f) && f.estado !== 'error');
+  let abiertas = 0, visitas = 0, info = 0, conInfo = 0;
+  for (const f of ventas) {
+    const x = porOrden.get(ordenDe(f)); if (!x) continue;
+    if (x.visitas) abiertas++;
+    if (x.info) conInfo++;
+    visitas += x.visitas; info += x.info;
+  }
+  return { ventas: ventas.length, abiertas, visitas, info, conInfo };
+}
+/** Texto de la columna «Visitas» de una factura ('' en las notas de crédito y la rehecha a CUIT). */
+export function visitasTxt(f, porOrden) {
+  if (!esVentaOriginal(f)) return '';
+  const x = porOrden.get(ordenDe(f));
+  if (!x || (!x.visitas && !x.info)) return 'No la abrió';
+  return x.visitas + (x.visitas === 1 ? ' vez' : ' veces') + (x.info ? ' · tocó «más información»' + (x.info > 1 ? ' ×' + x.info : '') : '');
+}
+/** Visitas de muestra para la demo (datos inventados): abre más o menos la mitad y una toca «más información». */
+export function visitasDemo(facturas) {
+  const out = [];
+  facturas.filter(esVentaOriginal).forEach((f, i) => {
+    const ms = (num(f.venta_ms) || 0) + 40000;
+    if (i % 2 === 0) out.push({ id: 'demo-v' + i, orden: ordenDe(f), evento: 'visita', ms });
+    if (i % 6 === 0) out.push({ id: 'demo-i' + i, orden: ordenDe(f), evento: 'info', ms: ms + 30000 });
+  });
+  return out;
+}

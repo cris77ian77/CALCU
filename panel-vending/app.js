@@ -12,7 +12,7 @@ import * as Fw from './firmware.js';
 import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 
-export const VERSION_PANEL = '3.25.0';
+export const VERSION_PANEL = '3.26.0';
 export const FECHA_PANEL = '18/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -42,7 +42,7 @@ const S = {
   notif: new Map(), notifUsuario: '',   // preferencias de avisos por email (vending_notif); el admin elige de quién
   notifBorr: new Map(),                 // cambios sin guardar de la solapa Notificaciones (el panel se redibuja con cada dato nuevo)
   fw: { catalogo: new Map(), equipos: new Map(), ordenes: new Map(), altas: new Map(), anteriores: new Map() },   // OTA: el catálogo lo ve el admin; la ficha (conexión y versión confirmada) la leen todos los roles
-  facturas: new Map(), pedidosMail: new Map(), facturasPrueba: false,   // solapa Facturas: Factura C de las ventas por QR (vista completa); prueba = homologación (solo admin)
+  facturas: new Map(), pedidosMail: new Map(), visitasFactura: new Map(), facturasPrueba: false,   // solapa Facturas: Factura C de las ventas por QR (vista completa); prueba = homologación (solo admin)
 };
 let fb = null;  // módulos de Firebase (solo fuera de la demo)
 const pesos = n => S.verDinero ? pesosFmt.format(Math.round(n || 0)) : '—';
@@ -89,6 +89,7 @@ async function iniciarDemo() {
   (d.comandos || []).forEach(v => S.comandos.set(v.id, v));
   Fa.facturasDemo(d.ventas, ahora()).forEach(f => S.facturas.set(f.id, f));
   { const w = Fw.demoFirmware(ahora()); w.catalogo.forEach(x => S.fw.catalogo.set(x.id, x)); w.equipos.forEach(x => S.fw.equipos.set(x.id, x)); w.ordenes.forEach(x => S.fw.ordenes.set(x.id, x)); w.anteriores.forEach(x => S.fw.anteriores.set(x.id, x)); }
+  Fa.visitasDemo([...S.facturas.values()]).forEach(v => S.visitasFactura.set(v.id, v));
   { const f = [...S.facturas.values()].at(-1); if (f) S.pedidosMail.set('demo-mail', { id: 'demo-mail', orden: f.order_id || f.id, email: 'cliente@ejemplo.com', ms: ahora() - 40 * 60000, estado: 'error', error: 'Connection closed unexpectedly' }); }
   S.ultimaAct = ahora();
   $('#demo-banda').hidden = false;
@@ -233,7 +234,7 @@ function arrancarDatos() {
 // Facturas de las ventas por QR: el admin ve todas; un acceso con vista completa, las de sus máquinas (así lo piden las reglas).
 let subsFacturas = [];
 function suscribirFacturas() {
-  subsFacturas.forEach(f => f()); subsFacturas = []; S.facturas.clear(); S.pedidosMail.clear();
+  subsFacturas.forEach(f => f()); subsFacturas = []; S.facturas.clear(); S.pedidosMail.clear(); S.visitasFactura.clear();
   if (DEMO || esSimple() || !S.verDinero) return;
   if (S.rol === 'admin') {   // pedidos de mail de los últimos 30 días, para ver los que no salieron y reenviarlos
     const { collection: c, query: qq, where: w, onSnapshot: on } = fb.fs;
@@ -241,6 +242,11 @@ function suscribirFacturas() {
       snap.docChanges().forEach(ch => { if (ch.type === 'removed') S.pedidosMail.delete(ch.doc.id); else S.pedidosMail.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
       pedirRender();
     }, e => console.warn('pedidos de mail', e.code)));
+    // visitas a la página de la factura y clics en «más información» (3.26.0): solo producción, últimos 120 días
+    if (!S.facturasPrueba) subsFacturas.push(on(qq(c(fb.db, 'vending_facturas_visitas'), w('ms', '>=', ahora() - 120 * C.DIA)), snap => {
+      snap.docChanges().forEach(ch => { if (ch.type === 'removed') S.visitasFactura.delete(ch.doc.id); else S.visitasFactura.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
+      pedirRender();
+    }, e => console.warn('visitas de factura', e.code)));
   }
   const { collection, query, where, onSnapshot } = fb.fs;
   const col = collection(fb.db, S.facturasPrueba ? 'vending_facturas_prueba' : 'vending_facturas');
@@ -2127,6 +2133,7 @@ function resumenFacturasActual() {
 }
 function vFacturas() {
   const res = resumenFacturasActual(), prueba = S.facturasPrueba, conMaq = !S.elegida;
+  const verVisitas = (S.rol === 'admin' || DEMO) && !prueba, porOrden = Fa.visitasPorOrden([...S.visitasFactura.values()]), vis = Fa.resumenVisitas(res.lista, porOrden);
   let h = '';
   if (S.rol === 'admin') h += `<label class="check" style="display:block;margin:0 0 10px"><input type="checkbox" id="facturas-prueba" ${prueba ? 'checked' : ''}> Ver las facturas de prueba (homologación de ARCA, sin validez fiscal)</label>`;
   h += `<div class="kpis">
@@ -2134,17 +2141,18 @@ function vFacturas() {
     ${kpi('Total facturado', pesos(res.total), res.total, undefined, null, 'Facturas vigentes del período (sin las anuladas)')}
     ${kpi('Enviadas por mail', String(res.enviadas), res.enviadas, undefined, null, res.mails + (res.mails === 1 ? ' mail pedido' : ' mails pedidos') + ' por los clientes')}
     ${kpi('Ventas por QR sin factura', String(res.sinFactura.length + res.errores.length), res.sinFactura.length, undefined, null, res.errores.length ? res.errores.length + ' rechazadas por ARCA' : 'Devueltas, con entrega fallida o en proceso')}
+    ${verVisitas ? kpi('Clientes que abrieron la factura', vis.abiertas + ' de ' + vis.ventas, vis.abiertas, undefined, null, vis.info + (vis.info === 1 ? ' clic' : ' clics') + ' en «Quiero más información sobre las máquinas»') : ''}
   </div>`;
   if (!S.facturas.size) h += `<div class="nota">Todavía no hay facturas${prueba ? ' de prueba' : ''}. Se emiten solas, a los pocos segundos del pago, para las ventas por QR de las máquinas que tienen la facturación activada.</div>`;
-  const cab = `<th>Fecha</th><th>Comprobante</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Cliente</th><th>Detalle</th><th class="num">Total</th><th>CAE</th><th class="num">Mails</th><th>Estado</th><th></th>`;
+  const cab = `<th>Fecha</th><th>Comprobante</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Cliente</th><th>Detalle</th><th class="num">Total</th><th>CAE</th><th class="num">Mails</th>${verVisitas ? '<th>Visitas</th>' : ''}<th>Estado</th><th></th>`;
   const filas = res.lista.map(f => `<tr><td>${esc(Fa.fechaFactura(f.fecha) || C.fechaTxt(f.venta_ms))}${f.venta_ms ? `<br><span class="muted">venta ${C.horaTxt(f.venta_ms)}</span>` : ''}</td>
     <td>${esc(Fa.tipoTxt(f))}<br><span class="muted">${esc(f.numero || '—')}</span>${f.asociado ? `<br><span class="muted">anula ${esc(f.asociado.numero)}</span>` : ''}</td>${conMaq ? `<td>${esc(nombreMaq(f.maquina_id))}</td>` : ''}<td>${esc(Fa.clienteTxt(f))}</td><td>${esc(f.items?.[0]?.descripcion || '')}</td>
     <td class="num">${f.total == null ? '—' : (Fa.esNC(f) ? '− ' : '') + pesos(f.total)}</td><td>${esc(f.cae || '')}${f.cae_vto ? `<br><span class="muted">vence ${esc(Fa.fechaFactura(f.cae_vto))}</span>` : ''}</td>
-    <td class="num">${f.envios || 0}</td><td>${esc(Fa.ESTADOS[f.estado] || f.estado || '')}${f.error ? `<br><span class="muted">${esc(f.error)}</span>` : ''}</td>
-    <td>${Fa.vigente(f) || f.estado === 'anulada' ? `<a href="${esc(DEMO ? origenPanel() + '/factura/?demo=1' : Fa.linkFactura(origenPanel(), f, prueba))}" target="_blank" rel="noopener">Ver</a>` : ''}</td></tr>`).join('');
-  h += tarjeta('Facturas del período', `<div class="tabla-scroll"><table class="tabla"><thead><tr>${cab}</tr></thead><tbody>${filas || `<tr><td colspan="${conMaq ? 10 : 9}" class="vacio">Sin facturas en el período</td></tr>`}</tbody></table></div>`,
+    <td class="num">${f.envios || 0}</td>${verVisitas ? `<td>${esc(Fa.visitasTxt(f, porOrden))}</td>` : ''}<td>${esc(Fa.ESTADOS[f.estado] || f.estado || '')}${f.error ? `<br><span class="muted">${esc(f.error)}</span>` : ''}</td>
+    <td>${Fa.vigente(f) || f.estado === 'anulada' ? `<a href="${esc(DEMO ? origenPanel() + '/factura/?demo=1' : Fa.linkFactura(origenPanel(), f, prueba) + '&p=1')}" target="_blank" rel="noopener">Ver</a>` : ''}</td></tr>`).join('');
+  h += tarjeta('Facturas del período', `<div class="tabla-scroll"><table class="tabla"><thead><tr>${cab}</tr></thead><tbody>${filas || `<tr><td colspan="${(conMaq ? 10 : 9) + (verVisitas ? 1 : 0)}" class="vacio">Sin facturas en el período</td></tr>`}</tbody></table></div>`,
     { ancha: true, extra: '<button class="btn" data-exportar-facturas="csv">CSV</button> <button class="btn" data-exportar-facturas="xlsx">Excel</button>',
-      ayuda: 'Factura C a Consumidor Final, emitida en ARCA con el CUIT de quien cobra el QR. Si el cliente la pide a su CUIT desde la página, sale una factura nueva a su nombre y la de consumidor final se anula con una nota de crédito. «Ver» abre la misma página que ve el cliente al escanear el código de la máquina, donde puede descargarla o pedirla por mail.' });
+      ayuda: `Factura C a Consumidor Final, emitida en ARCA con el CUIT de quien cobra el QR. Si el cliente la pide a su CUIT desde la página, sale una factura nueva a su nombre y la de consumidor final se anula con una nota de crédito. «Ver» abre la misma página que ve el cliente al escanear el código de la máquina, donde puede descargarla o pedirla por mail.${verVisitas ? ' «Visitas»: cuántas veces se abrió esa página (desde el 18/12/2026; el «Ver» del panel no cuenta, un celular nuestro sí) y si tocó el botón que lleva a la página de las máquinas vending.' : ''}` });
   const sinMail = S.rol === 'admin' || DEMO ? Fa.mailsSinEnviar([...S.pedidosMail.values()], [...S.facturas.values()], ahora()) : [];
   if (sinMail.length) h += tarjeta('Mails de factura que no salieron', `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Pedido</th><th>Comprobante</th>${conMaq ? '<th>Máquina</th>' : ''}<th>Mail</th><th>Estado</th><th></th></tr></thead><tbody>
     ${sinMail.map(m => `<tr><td>${C.fechaHoraTxt(m.ms)}</td><td>${esc(m.numero || '—')}</td>${conMaq ? `<td>${esc(nombreMaq(m.maquina_id))}</td>` : ''}<td>${esc(m.email)}</td>

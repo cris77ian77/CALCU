@@ -101,3 +101,20 @@ test('mails que no salieron: último pedido de cada orden', () => {
   assert.deepEqual(l.map(m => [m.orden, m.estado, m.reenviable]), [['C', 'pendiente', false], ['A', 'error', true]]);
   assert.equal(Fa.mailsSinEnviar(ped, fs_, T0 + 10.5 * MIN).length, 1);   // un pendiente recién creado no se muestra
 });
+
+test('visitas: agrupa por orden, resume el período y arma el texto de la columna (3.26.0)', () => {
+  const fs_ = [factura('ORD1', T0), factura('ORD2', T0 + H), factura('ORD3', T0 + 2 * H),
+    factura('ORD2-NC', T0 + 3 * H, { order_id: 'ORD2', tipo: 13 }), factura('ORD2-R', T0 + 3 * H, { order_id: 'ORD2' })];
+  const vis = [{ orden: 'ORD1', evento: 'visita', ms: T0 + MIN }, { orden: 'ORD1', evento: 'visita', ms: T0 + 2 * MIN }, { orden: 'ORD1', evento: 'info', ms: T0 + 3 * MIN },
+    { orden: 'ORD2', evento: 'visita', ms: T0 + H + MIN }, { orden: 'OTRA', evento: 'visita', ms: T0 }];
+  const p = Fa.visitasPorOrden(vis);
+  assert.deepEqual(p.get('ORD1'), { visitas: 2, info: 1, primera_ms: T0 + MIN });
+  const r = Fa.resumenVisitas(fs_, p);
+  assert.deepEqual(r, { ventas: 3, abiertas: 2, visitas: 3, info: 1, conInfo: 1 });   // la NC y la rehecha no cuentan como venta aparte
+  assert.equal(Fa.visitasTxt(fs_[0], p), '2 veces · tocó «más información»');
+  assert.equal(Fa.visitasTxt(fs_[1], p), '1 vez');
+  assert.equal(Fa.visitasTxt(fs_[2], p), 'No la abrió');
+  assert.equal(Fa.visitasTxt(fs_[3], p), '');
+  assert.equal(Fa.visitasTxt(fs_[4], p), '');
+  assert.ok(Fa.visitasDemo(fs_).length > 0);
+});

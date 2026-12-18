@@ -21,6 +21,22 @@ const estado = html => { $('#estado').hidden = false; $('#estado').innerHTML = h
 const esperando = t => estado(`<div class="espera"><div class="rueda"></div><div>${t}</div></div>`);
 if (PRUEBA) $('#banda-prueba').hidden = false;
 const MAIL_RE = /^[^@\s<>"']+@[^@\s<>"']+\.[a-z]{2,}$/i;
+// Visitas (1.3.0): cada apertura de la página y cada clic en «Quiero más información» queda en vending_facturas_visitas
+// (solo crear; lo lee el admin en la solapa Facturas). No cuenta la demo, las de prueba ni el «Ver» del panel (&p=1).
+// Una visita por orden y por pestaña: recargar no suma.
+const CUENTA = !PRUEBA && q.get('demo') !== '1' && q.get('p') !== '1' && /^[A-Za-z0-9_-]{10,64}$/.test(orden);
+function registrar(evento) {
+  if (!CUENTA) return Promise.resolve();
+  return addDoc(collection(db, 'vending_facturas_visitas'), { orden, evento, ms: Date.now() }).catch(() => {});
+}
+try { const k = 'visita-factura-' + orden; if (CUENTA && !sessionStorage.getItem(k)) { sessionStorage.setItem(k, '1'); registrar('visita'); } } catch { registrar('visita'); }
+// El clic se guarda antes de salir (como mucho 1 s de espera, para no trabar al cliente).
+$('#btn-info').addEventListener('click', e => {
+  if (!CUENTA || e.ctrlKey || e.metaKey || e.shiftKey || e.button) { registrar('info'); return; }
+  e.preventDefault();
+  const ir = () => { location.href = $('#btn-info').href; };
+  Promise.race([registrar('info'), new Promise(r => setTimeout(r, 1000))]).then(ir, ir);
+});
 // Mail escrito mientras se generaba la factura: se pide solo apenas la factura está emitida (la regla exige que exista).
 let mailPendiente = '';
 
