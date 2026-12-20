@@ -12,8 +12,8 @@ import * as Fw from './firmware.js';
 import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 
-export const VERSION_PANEL = '3.26.0';
-export const FECHA_PANEL = '18/12/2026';
+export const VERSION_PANEL = '3.27.0';
+export const FECHA_PANEL = '20/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
@@ -879,6 +879,19 @@ function chipConexion(m) {
 const chipActividad = act => act ? `<span class="chip c-sin_datos" title="Este sistema no informa su conexión. Última vez que ${esc(act.que)}: ${esc(C.fechaHoraTxt(act.ms, true))}">– ${esc(act.txt)}</span>`
   : '<span class="chip c-sin_datos">– Sin actividad registrada</span>';
 const chipEstadoCx = c => `<span class="chip c-${c.clave}">${c.clave === 'en_linea' ? '●' : c.clave === 'fuera' ? '○' : '–'} ${esc(c.txt)}</span>`;
+// Venta por QR frenada (máquina con la venta detenida): fila de la tarjeta «Pantalla QR» y aviso en Inicio.
+function filaPausaQr(m, fila) {
+  const p = C.pausaQr(m);
+  if (!p) return '';
+  if (!p.activa) return fila('Venta por QR', p.clave === 'sin_dato' ? '<span class="muted">' + esc(p.txt) + '</span>' : '<span class="chip h-ok">Habilitada</span>');
+  return fila('Venta por QR', '<span class="chip h-aviso">' + esc(p.txt) + '</span>'
+    + (p.desde ? ' <span class="muted">desde ' + C.fechaHoraTxt(p.desde) + '</span>' : '')
+    + (p.cartel ? '<br><span class="muted">La pantalla muestra: «' + esc(p.cartel) + '»</span>' : ''));
+}
+function chipPausaQr(m) {
+  const p = C.pausaQr(m);
+  return p && p.activa ? ' <span class="chip h-aviso">QR frenado</span>' : '';
+}
 function chipCobroQr(m, qr) {
   const r = conexionCobro(m, qr);
   if (r.origen === 'esp32') return chipEstadoCx(r);
@@ -904,10 +917,10 @@ function filaConexionEsp32(etiqueta, r, act) {
 //  Cobro (QR del ESP32 / Point Smart) y Máquina (placa PukuiCloud: conexión y estado).
 function lineasSistemas(m) {
   let h = '';
-  if (C.tieneCobroAparte(m)) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(C.sistemaCobro(m))})</span></span>${chipConexion(m)}</span>`;
+  if (C.tieneCobroAparte(m)) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(C.sistemaCobro(m))})</span></span>${chipConexion(m)}${chipPausaQr(m)}</span>`;
   const qr = C.cobroQrHielo(m);
   const espSuelto = !qr && !C.tieneCobroAparte(m) && conexionCobro(m, null).origen === 'esp32';
-  if (qr || espSuelto) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(etiquetaCobro(m, qr))})</span></span>${chipCobroQr(m, qr)}</span>`;
+  if (qr || espSuelto) h += `<span class="sis"><span class="sis-n">Cobro <span class="muted">(${esc(etiquetaCobro(m, qr))})</span></span>${chipCobroQr(m, qr)}${chipPausaQr(m)}</span>`;
   if (C.esHielo(m)) h += `<span class="sis"><span class="sis-n">Máquina <span class="muted">(placa PukuiCloud)</span></span>${chipEstadoCx(C.estadoConexionMaquina(m, ahora()))}${chipHielo(m)}</span>`;
   return h;
 }
@@ -2003,6 +2016,7 @@ function vEventos() {
     const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
     h += tarjeta(titulo, `<dl class="dl">
         ${fila('Conexión', chipConexion(m) + (cx.origen === 'esp32' ? ' <span class="muted">· avisa cada 5 min · último aviso ' + C.fechaHoraTxt(cx.ms) + '</span>' : cx.que ? ' <span class="muted">· ' + esc(cx.que) + '</span>' : ''))}
+        ${filaPausaQr(m, fila)}
         ${fila('Pantalla', esc(f.equipo || '—') + (esFabricante() && f.confirmado && f.confirmado.version ? ' <span class="muted">· versión ' + esc(f.confirmado.version) + '</span>' : ''))}
         ${fila('QR pedidos', numFmt.format(q.pedidos))}
         ${fila('Cobrados', numFmt.format(q.cobrados) + (S.verDinero ? ' · ' + pesos(q.monto) : ''))}

@@ -1148,6 +1148,20 @@ export function tiempos(vs) {
 // ---------- Pantalla QR (ESP32) en Eventos y en «Cobro» ----------
 // Cómo cobra la máquina (campo «Cómo cobra»). Si tiene pantalla QR y el texto no lo dice, se suma el QR de Mercado Pago:
 // «Hielo en bolsa · monedas, billetes y tarjeta» → «Hielo en bolsa · monedas, billetes, tarjeta y QR de Mercado Pago».
+// Venta por QR frenada mientras la máquina de hielo tiene la venta detenida (20/12/2026). La escribe el sincronizador
+// (polair_panel_sync, pausa_qr.cjs) en vending_maquinas/{id}.qr_pausa a la vez que avisa al servidor de cobro.
+// motivo: falta_hielo | venta_detenida | vendiendo | estado_desconocido (placa sin conexión: no se frena).
+export function pausaQr(m) {
+  const p = m && m.qr_pausa;
+  if (!p || typeof p !== 'object') return null;
+  if (p.activa) {
+    const cartel = [p.titulo, p.detalle].filter(Boolean).join(' · ');
+    return { activa: true, clave: 'frenada', desde: p.desde_ms ?? null, cartel,
+      txt: 'Frenada: la máquina tiene la venta detenida' + (p.motivo === 'falta_hielo' ? ' por falta de hielo' : '') };
+  }
+  if (p.motivo === 'estado_desconocido') return { activa: false, clave: 'sin_dato', txt: 'Sin dato de la máquina: no se frena' };
+  return { activa: false, clave: 'habilitada', txt: 'Habilitada' };
+}
 export function textoCobro(m, conQr) {
   const t = String((m && m.modelo) || '').trim();
   if (!conQr || /\bqr\b/i.test(t)) return t;

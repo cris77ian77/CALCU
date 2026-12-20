@@ -5,6 +5,12 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '20/12/2026', version: '3.27.0', partes: ['Panel', 'Sincronización', 'Cobro QR'], respaldo: '20261220-1323-antes-de-3270-freno-qr-venta-detenida', titulo: 'Venta por QR frenada cuando la máquina tiene la venta detenida',
+    cambios: [
+      'Sincronización (polair_panel_sync): si la placa de la máquina está en línea y marca «Venta detenida», deja en el servidor de cobro (maquinas_sol/{pantalla}.ventaPausada) la venta por QR frenada con el cartel «Falta hielo · Vuelva en 30 minutos». Cuando vuelve a vender, la habilita sola. Si la placa está sin conexión no frena, para no perder ventas por un dato viejo. Solo escribe cuando cambia.',
+      'Eventos › «Pantalla QR»: fila «Venta por QR» (Habilitada, o Frenada desde tal hora con el cartel que muestra la pantalla). Inicio: aviso «QR frenado» junto al cobro.',
+      'Falta la parte de Codex: que el servidor de cobro no cree el QR mientras esté frenada y que la pantalla muestre el cartel (próxima beta). Hasta entonces la marca queda guardada y visible, y las compras siguen como antes.',
+    ] },
   { fecha: '18/12/2026', version: '3.26.0', partes: ['Panel', 'Facturación', 'Reglas de acceso'], respaldo: '20261218-1508-antes-de-3260-visitas-factura-y-boton-vending', titulo: 'Visitas a la página de la factura y botón a las máquinas vending',
     cambios: [
       'Página de la factura (la del QR que ve el cliente): botón «Quiero más información sobre las máquinas» abajo de todo, que lleva a la página de las máquinas vending (calculadora.polair.com.ar/vending.html, con utm_source=factura_vending para verlo también en Analytics).',
