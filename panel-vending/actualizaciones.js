@@ -5,6 +5,14 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '20/12/2026', version: '3.28.0', partes: ['Panel'], titulo: 'Temperatura en stock, paradas por falla, colores de estado y nube de fallos',
+    cambios: [
+      'Stock › «Hielo en el depósito durante el período»: se puede ver la temperatura ambiente, hora por hora, de la localidad de la máquina, alineada con el mismo período. Arranca visible; se prende y apaga tocando su nombre en la leyenda. Usa un eje propio en °C para no deformar la escala de kilos.',
+      'La localidad sale de las coordenadas de las variables del stock; si no hay, de la ficha de Máquinas. Sin localidad no se inventa el dato: la serie no aparece y se avisa. El clima es de Open-Meteo, sin clave. En la demo se usa la temperatura de muestra.',
+      'Si la máquina se detuvo por alta presión u otra falla y después sigue sin fabricar, ese tiempo queda como parada por esa falla. Antes, el estado «sin fabricar» lo pasaba a una parada genérica.',
+      'En Stock, el estado de la máquina se ve en verde si está en marcha, en azul si está en reposo con el depósito lleno y en rojo si está parada por falla. La gráfica de stock usa los mismos colores de fondo.',
+      'En Eventos y en la ficha de cada máquina: nube de puntos de los fallos, con la hora del día y la temperatura ambiente de esa hora. Si no hay fallos, lo dice. La máquina no informa su propia temperatura: se usa la misma serie horaria de la localidad.',
+    ] },
   { fecha: '20/12/2026', version: '3.27.0', partes: ['Panel', 'Sincronización', 'Cobro QR'], respaldo: '20261220-1323-antes-de-3270-freno-qr-venta-detenida', titulo: 'Venta por QR frenada cuando la máquina tiene la venta detenida',
     cambios: [
       'Sincronización (polair_panel_sync): si la placa de la máquina está en línea y marca «Venta detenida», deja en el servidor de cobro (maquinas_sol/{pantalla}.ventaPausada) la venta por QR frenada con el cartel «Falta hielo · Vuelva en 30 minutos». Cuando vuelve a vender, la habilita sola. Si la placa está sin conexión no frena, para no perder ventas por un dato viejo. Solo escribe cuando cambia.',

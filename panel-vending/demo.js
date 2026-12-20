@@ -150,6 +150,7 @@ export function generarDemo(ahora = Date.now()) {
     const ms = ahora - Math.round(hs * 3600000);
     return { id: 'HIELO-DEMO03_' + ms + '_reconexion', maquina_id: 'HIELO-DEMO03', ms, origen: 'reconexion', sin_respuesta_ms: Math.round(min * 60000) };
   });
+  estados.push(...(h.estados || []));
   // Puesta en marcha de muestra: queda ANTES de la instalación y no usa la semilla, así el resto de la demo no cambia.
   // En ?demo no se ve mezclada; en ?demo=dueno aparece en la sección aparte.
   const ventaPuesta = (maq, id, diasAntes, hora, monto, kg, producto) => {
@@ -193,7 +194,7 @@ function cobroQR(maq, vid, ms, monto, bolsa) {
 
 // Máquina de hielo en bolsa de muestra: cada venta la registra la máquina (monedas, billetes o tarjeta) con los kilos pesados.
 function demoHielo(r, maq, ahora, temps, tempHora) {
-  const ventas = [], eventos = [];
+  const ventas = [], eventos = [], estadosProd = [];
   let n = 0;
   for (let t = maq.instalada_ms; t < ahora; t += 3600000) {
     const p = partesAR(t), dia = inicioDia(t);
@@ -222,6 +223,8 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
   ventas.push(cobroQR(maq, 'SINREG', ahora - 3 * 3600000, 2500, true));
   // historial: fabricación diaria, falta de hielo en las tardes de calor, bolsas y alguna falla
   const ev = (ms, codigo, txt, nivel) => eventos.push({ id: maq.id + '_' + ms + '_' + codigo, maquina_id: maq.id, ms, codigo, txt, nivel, origen: 'demo' });
+  const snap = (ms, estAhora, kg) => estadosProd.push({ id: maq.id + '_' + ms + '_estado', maquina_id: maq.id, ms, origen: 'estado',
+    encendida: true, fabricando: estAhora === 'marcha', lleno: estAhora === 'lleno', falta_hielo: kg < 5, venta_detenida: false });
   // producción simulada con el depósito de verdad (100 kg): fabrica ~27 kg/h (menos con calor), se derriten 0,15 kg/h por °C,
   // las ventas sacan los kilos pesados. Avisa «lleno» al llegar a 100 kg, vuelve a fabricar cuando baja 12 kg,
   // y avisa «falta hielo» si las ventas lo vacían. Alguna protección por alta presión en las tardes de calor.
@@ -230,6 +233,7 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
   let s = 0, est = 'marcha', vuelve = 0, iv = 0, vacioAvisado = true, aguaHecha = false;
   const t0 = maq.instalada_ms + 6 * 3600000, falloAgua = ahora - 12 * DIA + 3 * 3600000;
   ev(t0 - 120000, '061', 'Falta hielo', 'aviso'); ev(t0, '041', 'Fabricando hielo', 'info');
+  snap(t0, 'marcha', 0);
   for (let t = t0; t < ahora; t += PASO) {
     const calor = Math.max(0, (temps[inicioDia(t)] ?? 27) - 24) / 8, hora = partesAR(t).h, dt = PASO / 3600000;
     while (iv < vk.length && vk[iv].fecha_ms < t) { if (vk[iv].fecha_ms >= t0) s -= vk[iv].kg; iv++; }
@@ -237,17 +241,19 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
     s -= K_DERR * Math.max(0, tempHora(t)) * dt;
     if (s <= 0) { s = 0; if (!vacioAvisado) { ev(t, '061', 'Falta hielo', 'aviso'); vacioAvisado = true; } }
     else if (s > 15) vacioAvisado = false;
-    if (est === 'marcha' && s >= CAP) { s = CAP; est = 'lleno'; ev(t, '051', 'Depósito de hielo lleno', 'info'); }
-    else if (est === 'lleno' && s <= CAP - 12) { est = 'marcha'; ev(t, '041', 'Fabricando hielo', 'info'); }
-    else if (est === 'falla' && t >= vuelve) { est = 'marcha'; ev(t, '041', 'Fabricando hielo', 'info'); }
-    else if (est === 'marcha' && !aguaHecha && t >= falloAgua) { aguaHecha = true; est = 'falla'; vuelve = t + 30 * 60000; ev(t, '101', 'Demora en la carga de agua', 'falla'); ev(vuelve, '100', 'Demora en la carga de agua (se normalizó)', 'info'); }
-    else if (est === 'marcha' && hora >= 13 && hora < 19 && r() < (0.002 + calor * 0.004)) { est = 'falla'; vuelve = t + (25 + r() * 40) * 60000; ev(t, '121', 'Protección por alta presión', 'falla'); }
+    if (est === 'marcha' && s >= CAP) { s = CAP; est = 'lleno'; ev(t, '051', 'Depósito de hielo lleno', 'info'); snap(t, est, s); }
+    else if (est === 'lleno' && s <= CAP - 12) { est = 'marcha'; ev(t, '041', 'Fabricando hielo', 'info'); snap(t, est, s); }
+    else if (est === 'falla' && t >= vuelve) { est = 'marcha'; ev(t, '041', 'Fabricando hielo', 'info'); snap(t, est, s); }
+    else if (est === 'marcha' && !aguaHecha && t >= falloAgua) { aguaHecha = true; est = 'falla'; vuelve = t + 30 * 60000; ev(t, '101', 'Demora en la carga de agua', 'falla'); snap(t, est, s); snap(t + 60000, 'parada', s); ev(vuelve, '100', 'Demora en la carga de agua (se normalizó)', 'info'); }
+    else if (est === 'marcha' && hora >= 13 && hora < 19 && r() < (0.002 + calor * 0.004)) { est = 'falla'; vuelve = t + (25 + r() * 40) * 60000; ev(t, '121', 'Protección por alta presión', 'falla'); snap(t, est, s); snap(t + 60000, 'parada', s); }
   }
   // el estado que muestra la pestaña Estado sale de cómo terminó la simulación
   const hl = maq.hielo, vacioAhora = s < 5;
   Object.assign(hl.valores, { S4: est === 'marcha' ? 1 : 0, S5: est === 'lleno' ? 1 : 0, S6: vacioAhora ? 1 : 0 });
   hl.alertas = vacioAhora ? [{ key: 'S6', label: 'Falta hielo', tipo: 'aviso' }] : [];
   hl.activos = est === 'marcha' ? ['Fabricando hielo'] : est === 'lleno' ? ['Depósito de hielo lleno'] : [];
+  if (est === 'falla') hl.alertas = [{ key: 'S12', label: 'Error de alta presión', tipo: 'falla' }];
+  snap(ahora, est === 'falla' ? 'parada' : est, s);
   for (let d = Math.ceil((ahora - maq.instalada_ms) / DIA); d >= 0; d--) {
     const dia = inicioDia(ahora) - d * DIA;
     if (d % 9 === 4 && dia + 11 * 3600000 < ahora) ev(dia + 11 * 3600000, '071', 'Faltan bolsas o falla de bolsa', 'aviso');
@@ -258,5 +264,5 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
     { id: 'demo-cmd-3', maquina_id: maq.id, accion: 'actualizar', quien: 'encargado@muestra.com', ms: ahora - 3600000, estado: 'ok', detalle: 'Datos actualizados' },
     { id: 'demo-cmd-4', maquina_id: maq.id, accion: 'remoto', canal: 1, quien: 'tecnico@muestra.com', ms: ahora - 20 * 60000, estado: 'ok', detalle: 'La máquina confirmó' },
   ];
-  return { ventas, eventos, comandos };
+  return { ventas, eventos, comandos, estados: estadosProd };
 }

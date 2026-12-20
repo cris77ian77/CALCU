@@ -93,6 +93,12 @@ export const estadoProduccionDeEvento = codigo => CODIGOS_PRODUCCION[String(codi
 export const estadoProduccionDeEstado = e => e.encendida === false ? 'falla' : e.fabricando ? 'marcha' : e.lleno ? 'lleno' : 'parada';
 const txtEstado = e => e.encendida === false ? 'Apagada (estado de la máquina)' : e.fabricando ? 'Fabricando hielo (estado de la máquina)'
   : e.lleno ? 'Depósito de hielo lleno (estado de la máquina)' : 'Sin fabricar (estado de la máquina)';
+/** Si venía de una falla y el estado nuevo es solo «sin fabricar», sigue siendo esa falla.
+ *  La máquina no se para porque sí: el tiempo detenido después de alta presión u otra falla se informa como esa falla. */
+export function estadoTrasCambio(estado, nuevo) {
+  if (nuevo === 'parada' && estado === 'falla') return 'falla';
+  return nuevo;
+}
 const totVacio = () => ({ marcha: 0, lleno: 0, falla: 0, parada: 0, sin_conexion: 0, sin_dato: 0 });
 /** Parte los tramos con los cortes de conexión de la máquina ([{ desde_ms, hasta_ms|null }]): esos pedazos pasan a «sin conexión». */
 export function conCortes(tramos, cortes, ahora = Date.now()) {
@@ -125,16 +131,23 @@ export function produccion(eventos, desde, hasta, ahora = Date.now(), extra = {}
     ...(extra.estados || []).filter(e => !esReconexion(e)).map(e => ({ ms: e.ms, estado: estadoProduccionDeEstado(e), txt: txtEstado(e) }))]
     .filter(c => c.estado && c.ms != null).sort((a, b) => a.ms - b.ms);
   let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde;
-  for (const c of cambios) { if (c.ms > desde) break; estado = c.estado; motivo = c.txt; }
+  for (const c of cambios) {
+    if (c.ms > desde) break;
+    const sig = estadoTrasCambio(estado, c.estado);
+    if (sig === estado && estado === 'falla' && c.estado === 'parada') continue;   // el «sin fabricar» posterior no borra la falla
+    estado = sig; motivo = c.txt;
+  }
   let tramos = [];
   const cerrar = h => { if (h > ini) tramos.push({ desde: ini, hasta: h, estado, motivo }); };
   for (const c of cambios) {
     if (c.ms <= desde) continue;
     if (c.ms >= fin) break;
+    const sig = estadoTrasCambio(estado, c.estado);
     // el mismo estado otra vez (otro "fabricando", o el aviso y el estado juntos): sigue igual. Las fallas sí se parten (cambia el motivo).
-    if (c.estado === estado && estado !== 'falla') continue;
+    if (sig === estado && estado !== 'falla') continue;
+    if (sig === estado && estado === 'falla' && c.estado === 'parada') continue;
     cerrar(c.ms);
-    estado = c.estado; motivo = c.txt; ini = c.ms;
+    estado = sig; motivo = c.estado === 'parada' && sig === 'falla' ? motivo : c.txt; ini = c.ms;
   }
   cerrar(fin);
   tramos = conCortes(tramos, extra.cortes, ahora);
@@ -309,6 +322,44 @@ export function combinarTemps(partes) {
   let desde = null;
   for (const k of mapa.keys()) if (desde == null || k < desde) desde = k;
   return { mapa, desde, temp: ms => mapa.get(Math.floor(ms / H) * H) ?? null };
+}
+/** Ubicación para la temperatura de la gráfica de stock.
+ *  1) Coordenadas de las variables del stock (de ahí sale hoy la temperatura horaria del modelo).
+ *  2) Si no hay, latitud y longitud de la ficha de Máquinas.
+ *  3) Si la máquina no está en un cliente, la planta (parámetros del stock).
+ *  Sin coordenadas no se inventa un lugar. */
+export function ubicacionClimaStock(m) {
+  const par = parametrosStock(m);
+  if (par.ubicacion) return { ciudad: par.ubicacion.ciudad, lat: par.ubicacion.lat, lon: par.ubicacion.lon, fuente: par.fuente.ubicacion };
+  if (coordOk(m?.lat, 90) && coordOk(m?.lon, 180)) {
+    return { ciudad: String(m.ciudad || m.sede || '').trim(), lat: Number(m.lat), lon: Number(m.lon), fuente: 'ficha' };
+  }
+  return null;
+}
+/** Hora del día en Argentina, de 0 a 24, con minutos. Sirve para ubicar un fallo en el eje de horarios. */
+export function horaDelDia(ms) {
+  const p = partesAR(ms);
+  return p.h + p.mi / 60 + p.s / 3600;
+}
+/** Un punto por fallo: horario del día y temperatura de esa hora. Sin temperatura no se inventa el valor. */
+export function puntosFallosHorario(eventos, temp) {
+  return (eventos || []).filter(e => e && e.nivel === 'falla' && e.ms != null).map(e => {
+    const T = typeof temp === 'function' ? temp(e.ms) : null;
+    return { ms: e.ms, hora: horaDelDia(e.ms), T: T != null && Number.isFinite(T) ? T : null, txt: e.txt || '', codigo: e.codigo || '' };
+  });
+}
+/** Temperatura hora por hora en [desde, hasta]. Cada punto es el valor de esa hora; un hueco no se rellena. */
+export function serieTempHoraria(temp, desde, hasta) {
+  if (typeof temp !== 'function' || !(hasta > desde)) return [];
+  const out = [];
+  for (let t = Math.floor(desde / H) * H; t < hasta; t += H) {
+    const ms = Math.max(t, desde);
+    const T = temp(ms);
+    if (T != null && Number.isFinite(T)) out.push({ ms, T });
+  }
+  const Tfin = temp(hasta);
+  if (Tfin != null && Number.isFinite(Tfin) && (!out.length || out[out.length - 1].ms < hasta)) out.push({ ms: hasta, T: Tfin });
+  return out;
 }
 export const esKgMaquina = v => v.kg_origen === 'maquina' && v.kg > 0;
 const H = 3600000;

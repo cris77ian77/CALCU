@@ -117,26 +117,77 @@ export function dispersion(puntos, { fmtTip }) {
   return s + '</svg>';
 }
 
+// Nube de puntos: horario del día (0 a 24) contra temperatura. Un punto por fallo.
+export function nubeFallos(puntos, { vacio = 'Sin fallos para dibujar' } = {}) {
+  const ps = (puntos || []).filter(p => p && Number.isFinite(p.hora) && Number.isFinite(p.T));
+  if (!ps.length) return `<div class="vacio">${esc(vacio)}</div>`;
+  const W = 720, H = 260, ml = 44, mr = 14, mt = 12, mb = 36;
+  let tMin = Math.min(...ps.map(p => p.T)), tMax = Math.max(...ps.map(p => p.T));
+  if (tMax - tMin < 2) { tMin -= 1; tMax += 1; }
+  const pad = Math.max(1, (tMax - tMin) * 0.12);
+  tMin = Math.floor(tMin - pad); tMax = Math.ceil(tMax + pad);
+  const paso = escalon(tMax - tMin);
+  tMin = Math.floor(tMin / paso) * paso; tMax = Math.ceil(tMax / paso) * paso;
+  if (tMax <= tMin) tMax = tMin + paso;
+  const X = h => ml + (W - ml - mr) * Math.min(1, Math.max(0, h / 24));
+  const Y = v => mt + (H - mt - mb) * (1 - (v - tMin) / (tMax - tMin));
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="svg svg-fallos" role="img">`;
+  for (let v = tMin; v <= tMax + 1e-9; v += paso) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="${v === tMin ? 'base' : 'grid'}"/><text x="${ml - 6}" y="${Y(v) + 4}" class="eje" text-anchor="end">${Math.round(v)}°</text>`;
+  for (let h = 0; h <= 24; h += 3) s += `<text x="${X(h)}" y="${H - 16}" class="eje" text-anchor="middle">${h}</text>`;
+  s += `<text x="${(ml + W - mr) / 2}" y="${H - 2}" class="eje" text-anchor="middle">Hora del día</text>`;
+  for (const p of ps) s += `<circle cx="${X(p.hora).toFixed(1)}" cy="${Y(p.T).toFixed(1)}" r="5.5" class="pt falla" data-tip="${esc(p.tip || '')}"/>`;
+  return s + '</svg>';
+}
+
 // Línea en el tiempo (stock del depósito). serie [{ ms, kg }] · bandas [{ desde, hasta, clase }] detrás (marcha, falla)
 // · marcas [{ ms, kg, clase, tip }] (avisos de la máquina) · muestras [{ desde, hasta, tip }] (zonas para el tooltip) · ticks [{ ms, et }]
-export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], muestras = [], ticks = [], fmtY = v => v, alto = 240, ancho: W = 720, vacio = 'Sin datos', tope = true }) {
+// · temp [{ ms, T }] opcional: temperatura en °C con eje propio a la derecha (no cambia la escala de kilos)
+export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], muestras = [], ticks = [], fmtY = v => v, alto = 240, ancho: W = 720, vacio = 'Sin datos', tope = true, temp = null }) {
   // un punto con kg null corta la línea (tramo sin dato): cada pedazo se dibuja aparte
   const tramos = [];
   for (const p of serie) { if (p.kg == null) { if (tramos.length && tramos[tramos.length - 1].length) tramos.push([]); } else { if (!tramos.length) tramos.push([]); tramos[tramos.length - 1].push(p); } }
   const pedazos = tramos.filter(t => t.length);
   if (!pedazos.length || hasta <= desde) return `<div class="vacio">${esc(vacio)}</div>`;
-  const H = alto, ml = 44, mr = 10, mt = 12, mb = 26;
+  const serieT = (temp || []).filter(p => p && p.T != null && Number.isFinite(p.T) && p.ms >= desde && p.ms <= hasta);
+  const conTemp = serieT.length > 0;
+  const H = alto, ml = 44, mr = conTemp ? 40 : 10, mt = 12, mb = 26;
   const paso = escalon(max || 1), top = Math.ceil((max || 1) / paso) * paso;
   const X = ms => ml + (W - ml - mr) * Math.min(1, Math.max(0, (ms - desde) / (hasta - desde)));
   const Y = v => mt + (H - mt - mb) * (1 - v / top);
+  let tMin = 0, tMax = 1, Yt = () => 0, pasoT = 1;
+  if (conTemp) {
+    tMin = Math.min(...serieT.map(p => p.T)); tMax = Math.max(...serieT.map(p => p.T));
+    if (tMax - tMin < 2) { tMin -= 1; tMax += 1; }
+    const pad = Math.max(1, (tMax - tMin) * 0.12);
+    tMin = Math.floor(tMin - pad); tMax = Math.ceil(tMax + pad);
+    pasoT = escalon(tMax - tMin);
+    tMin = Math.floor(tMin / pasoT) * pasoT; tMax = Math.ceil(tMax / pasoT) * pasoT;
+    if (tMax <= tMin) tMax = tMin + pasoT;
+    Yt = v => mt + (H - mt - mb) * (1 - (v - tMin) / (tMax - tMin));
+  }
   let s = `<svg viewBox="0 0 ${W} ${H}" class="svg" role="img">`;
   for (const b of bandas) if (b.hasta > desde && b.desde < hasta) s += `<rect x="${X(b.desde)}" y="${mt}" width="${Math.max(0.5, X(b.hasta) - X(b.desde))}" height="${H - mt - mb}" class="bnd ${b.clase}"/>`;
   for (let v = 0; v <= top + 1e-9; v += paso) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="${v ? 'grid' : 'base'}"/><text x="${ml - 6}" y="${Y(v) + 4}" class="eje" text-anchor="end">${esc(fmtY(v))}</text>`;
+  if (conTemp) {
+    for (let v = tMin; v <= tMax + 1e-9; v += pasoT) s += `<text x="${W - mr + 6}" y="${Yt(v) + 4}" class="eje temp" text-anchor="start">${esc(Math.round(v) + '°')}</text>`;
+  }
   if (max && tope) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(max)}" y2="${Y(max)}" class="tope"/>`;
   for (const t of pedazos) {
     const d = t.map((p, i) => (i ? 'L' : 'M') + X(p.ms).toFixed(1) + ',' + Y(p.kg).toFixed(1)).join('');
     const ult = t[t.length - 1], pri = t[0];
     s += `<path d="${d}L${X(ult.ms).toFixed(1)},${Y(0)}L${X(pri.ms).toFixed(1)},${Y(0)}Z" class="area"/><path d="${d}" class="lin"/>`;
+  }
+  if (conTemp) {
+    const cortes = [];
+    for (const p of serieT) {
+      const last = cortes[cortes.length - 1];
+      if (!last || (last.length && p.ms - last[last.length - 1].ms > 1.5 * 3600000)) cortes.push([p]);
+      else last.push(p);
+    }
+    for (const t of cortes.filter(x => x.length)) {
+      if (t.length === 1) s += `<circle cx="${X(t[0].ms).toFixed(1)}" cy="${Yt(t[0].T).toFixed(1)}" r="2.5" class="pt-temp"/>`;
+      else s += `<path d="${t.map((p, i) => (i ? 'L' : 'M') + X(p.ms).toFixed(1) + ',' + Yt(p.T).toFixed(1)).join('')}" class="lin-temp"/>`;
+    }
   }
   for (const t of ticks) s += `<text x="${X(t.ms)}" y="${H - 8}" class="eje" text-anchor="middle">${esc(t.et)}</text>`;
   for (const m of muestras) s += `<rect x="${X(m.desde)}" y="${mt}" width="${Math.max(0.5, X(m.hasta) - X(m.desde))}" height="${H - mt - mb}" class="hit" data-tip="${esc(m.tip)}"/>`;

@@ -414,6 +414,38 @@ test('stock (04/12): fabrica solo conectada, falta hielo = 0 mientras dure, llen
   assert.equal(C.estadoProduccionDeEstado(es(0, { encendida: false, fabricando: true })), 'falla');
   assert.equal(C.estadoProduccionDeEstado(es(0, {})), 'parada');
 });
+test('después de una falla, el tiempo sin fabricar sigue siendo esa falla', () => {
+  const H = 3600000, M = 60000, t = AR('2026-12-01T13:42:00');
+  const evs = [
+    { ms: t - 2 * H, codigo: '041', txt: 'Fabricando hielo' },
+    { ms: t, codigo: '121', txt: 'Protección por alta presión' },
+    { ms: t + 45 * M, codigo: '041', txt: 'Fabricando hielo' },
+  ];
+  const estados = [
+    { ms: t - 2 * H, encendida: true, fabricando: true, lleno: false },
+    { ms: t + M, encendida: true, fabricando: false, lleno: false },
+    { ms: t + 20 * M, encendida: true, fabricando: false, lleno: false },
+    { ms: t + 45 * M, encendida: true, fabricando: true, lleno: false },
+  ];
+  const p = C.produccion(evs, t - 2 * H, t + H, t + H, { estados });
+  assert.deepEqual(p.tramos.map(x => x.estado), ['marcha', 'falla', 'marcha']);
+  assert.equal(p.tot.falla, 45 * M);
+  assert.equal(p.tot.parada, 0);
+  assert.match(p.tramos[1].motivo, /alta presión/i);
+  assert.equal(p.actual, 'marcha');
+  // sin fabricar, sin falla previa: sigue siendo parada genérica
+  const solo = C.produccion([{ ms: t, codigo: '041', txt: 'Fabricando hielo' }], t, t + H, t + H, {
+    estados: [{ ms: t + 10 * M, encendida: true, fabricando: false, lleno: false }],
+  });
+  assert.equal(solo.tramos.at(-1).estado, 'parada');
+  // si después de la falla el depósito queda lleno, eso sí es reposo
+  const lleno = C.produccion(evs.slice(0, 2), t - 2 * H, t + H, t + H, {
+    estados: [{ ms: t + 10 * M, encendida: true, fabricando: false, lleno: true }],
+  });
+  assert.equal(lleno.tramos.at(-1).estado, 'lleno');
+  assert.equal(C.estadoTrasCambio('falla', 'parada'), 'falla');
+  assert.equal(C.estadoTrasCambio('marcha', 'parada'), 'parada');
+});
 
 test('reconexiones (04/12): cuenta 24 h y 7 días, corta / larga según el umbral, y no tocan producción ni stock', () => {
   const H = 3600000, ahora = 20 * C.DIA;
