@@ -336,6 +336,18 @@ export function ubicacionClimaStock(m) {
   }
   return null;
 }
+/** Hora del día en Argentina, de 0 a 24, con minutos. Sirve para ubicar un fallo en el eje de horarios. */
+export function horaDelDia(ms) {
+  const p = partesAR(ms);
+  return p.h + p.mi / 60 + p.s / 3600;
+}
+/** Un punto por fallo: horario del día y temperatura de esa hora. Sin temperatura no se inventa el valor. */
+export function puntosFallosHorario(eventos, temp) {
+  return (eventos || []).filter(e => e && e.nivel === 'falla' && e.ms != null).map(e => {
+    const T = typeof temp === 'function' ? temp(e.ms) : null;
+    return { ms: e.ms, hora: horaDelDia(e.ms), T: T != null && Number.isFinite(T) ? T : null, txt: e.txt || '', codigo: e.codigo || '' };
+  });
+}
 /** Temperatura hora por hora en [desde, hasta]. Cada punto es el valor de esa hora; un hueco no se rellena. */
 export function serieTempHoraria(temp, desde, hasta) {
   if (typeof temp !== 'function' || !(hasta > desde)) return [];

@@ -4,7 +4,7 @@
 import * as C from './calculos.js';
 import * as V from './vista.js';
 import * as Ui from './ui-estado.js';
-import { barras, ranking, proporcion, torta, calor, dispersion, linea, activarTooltips, esc } from './graficos.js';
+import { barras, ranking, proporcion, torta, calor, dispersion, nubeFallos, linea, activarTooltips, esc } from './graficos.js';
 import { nombreCanal } from './nombre-canal.js';
 import * as Fa from './facturas.js';
 import { ACTUALIZACIONES } from './actualizaciones.js';
@@ -1158,6 +1158,23 @@ function tarjeta(titulo, cuerpo, { ayuda = '', ancha = false, extra = '', clase 
   return `<section class="card${ancha ? ' ancha' : ''}${clase ? ' ' + clase : ''}"><div class="card-h"><h2>${esc(titulo)}</h2>${extra}</div>${ayuda ? `<p class="ayuda">${ayuda}</p>` : ''}${cuerpo}</section>`;
 }
 const COLOR_ESTADO_STOCK = { marcha: 'marcha', lleno: 'lleno', falla: 'falla', parada: 'parada', sin_conexion: 'sin_conexion', sin_dato: 'sin_dato' };
+function tarjetaNubeFallos(m, r, varias) {
+  const titulo = 'Fallos según horario y temperatura' + (varias ? ' · ' + (m.nombre || m.id) : '');
+  const desde = C.desdeOperacion(r.desde, corteDe(m.id));
+  const fallas = eventosDe(m.id).filter(e => e.nivel === 'falla' && C.enRango(e.ms, desde, r.hasta));
+  const ayuda = 'Cada punto es un fallo de la máquina. El eje horizontal es la hora del día (0 a 24) y el vertical, la temperatura ambiente de esa hora en la localidad. La máquina no informa su propia temperatura: se usa la misma serie horaria que la gráfica de stock.';
+  if (!fallas.length) return tarjeta(titulo, '<div class="vacio">Esta máquina no tiene fallos registrados en el período.</div>', { ancha: true, ayuda });
+  const ubi = C.ubicacionClimaStock(m);
+  if (!ubi) return tarjeta(titulo, '<div class="vacio">Hay fallos, pero no se puede cruzar con la temperatura: esta máquina no tiene localidad cargada.</div>', { ancha: true, ayuda });
+  const temp = tempDe({ ubicacion: ubi });
+  if (typeof temp !== 'function') return tarjeta(titulo, `<div class="vacio">Esperando la temperatura de ${esc(ubi.ciudad || 'la localidad')} para ubicar los fallos.</div>`, { ancha: true, ayuda });
+  const pts = C.puntosFallosHorario(fallas, temp);
+  const conT = pts.filter(p => p.T != null).map(p => ({ ...p, tip: `${C.fechaHoraTxt(p.ms)} · ${p.txt || 'Falla'} · ${numFmt.format(p.T)} °C` }));
+  if (!conT.length) return tarjeta(titulo, '<div class="vacio">Hay fallos en el período, pero todavía no hay temperatura de esas horas.</div>', { ancha: true, ayuda });
+  const faltan = pts.length - conT.length;
+  const nota = `<p class="ayuda">${conT.length} fallo${conT.length === 1 ? '' : 's'} en el período${faltan ? ` · ${faltan} sin temperatura de esa hora` : ''} · ${esc(ubi.ciudad || 'localidad cargada')}</p>`;
+  return tarjeta(titulo, nota + nubeFallos(conT), { ancha: true, ayuda });
+}
 function chipEstadoStock(estado, falta) {
   const clave = COLOR_ESTADO_STOCK[estado] || 'sin_dato';
   const txt = falta && estado !== 'falla' ? 'Falta hielo' : (C.ESTADO_PRODUCCION[estado] || 'Sin dato');
@@ -1987,6 +2004,7 @@ function vEventos() {
     const titulo = 'Producción de hielo' + (maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '');
     if (!p.tramos.length || p.tot.sin_dato === p.tramos.reduce((s, t) => s + t.hasta - t.desde, 0)) {
       h += tarjeta(titulo, '<div class="vacio">Sin eventos de fabricación de la máquina en el período</div>', { ancha: true });
+      h += tarjetaNubeFallos(m, r, maqs.length > 1);
       continue;
     }
     const conDato = p.tot.marcha + p.tot.lleno + p.tot.falla + p.tot.parada;
@@ -2022,7 +2040,9 @@ function vEventos() {
       `<tr><td>${C.fechaHoraTxt(c.desde)}</td><td>${C.fechaHoraTxt(c.hasta)}</td><td>${c.tipo}</td><td>${hs(c.dur)}</td><td>${hs(c.marcha)}</td><td>${c.pausa ? hs(c.pausa) : '—'}</td></tr>`).join('')}</tbody></table></div></details>` : '';
     h += tarjeta(titulo, ahoraTxt + kpis + ley + escala + `<div class="prod-dias">${filas}</div>` + tablaLl + tabla, { ancha: true,
       ayuda: 'Armado con el historial de la máquina: arranca cuando anota «Fabricando hielo» y para cuando anota «Depósito de hielo lleno» o una falla o protección (alta o baja presión, agua, fabricación). Si después de una falla sigue sin fabricar, ese tiempo sigue contando como esa falla, no como una parada sin causa. Pasá el dedo o el mouse por la barra para ver cada tramo. El llenado desde vacío cuenta desde que arranca a fabricar después de «Falta hielo» hasta «Depósito lleno», con las paradas del medio incluidas; si vuelve a fabricar después de vender algunas bolsas, es una reposición.' });
+    h += tarjetaNubeFallos(m, r, maqs.length > 1);
   }
+  for (const m of maqs.filter(m => !C.esHielo(m))) h += tarjetaNubeFallos(m, r, maqs.length > 1);
   // pantalla QR (ESP32): conexión y cobros del período
   const enPeriodo = (ms, id) => !esPuesta(ms, id) && C.enRango(ms, C.desdeOperacion(r.desde, corteDe(id)), r.hasta);
   const evsQr = [];
@@ -2357,6 +2377,7 @@ function vMaquinas() {
       ${S.rol === 'admin' || (DEMO && !DEMO_DUENO) ? bloqueNotasMaq(m) : ''}
       ${S.rol === 'admin' ? `<div class="acc-maq"><button class="btn primario" data-renombrar="${esc(m.id)}">✎ Nombre, ubicación y cliente</button> <button class="btn" data-editar-maquina="${esc(m.id)}">Todos los datos de la máquina</button> <button class="btn" data-notas-maq="${esc(m.id)}">Notas, contactos y conexión</button></div>`
         : DEMO && !DEMO_DUENO ? `<div class="acc-maq"><button class="btn" data-notas-maq="${esc(m.id)}">Notas, contactos y conexión</button></div>` : ''}`);
+    h += tarjetaNubeFallos(m, r, false);
   }
   return h + '</div>';
 }

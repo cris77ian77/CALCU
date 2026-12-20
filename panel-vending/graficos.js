@@ -117,6 +117,28 @@ export function dispersion(puntos, { fmtTip }) {
   return s + '</svg>';
 }
 
+// Nube de puntos: horario del día (0 a 24) contra temperatura. Un punto por fallo.
+export function nubeFallos(puntos, { vacio = 'Sin fallos para dibujar' } = {}) {
+  const ps = (puntos || []).filter(p => p && Number.isFinite(p.hora) && Number.isFinite(p.T));
+  if (!ps.length) return `<div class="vacio">${esc(vacio)}</div>`;
+  const W = 720, H = 260, ml = 44, mr = 14, mt = 12, mb = 36;
+  let tMin = Math.min(...ps.map(p => p.T)), tMax = Math.max(...ps.map(p => p.T));
+  if (tMax - tMin < 2) { tMin -= 1; tMax += 1; }
+  const pad = Math.max(1, (tMax - tMin) * 0.12);
+  tMin = Math.floor(tMin - pad); tMax = Math.ceil(tMax + pad);
+  const paso = escalon(tMax - tMin);
+  tMin = Math.floor(tMin / paso) * paso; tMax = Math.ceil(tMax / paso) * paso;
+  if (tMax <= tMin) tMax = tMin + paso;
+  const X = h => ml + (W - ml - mr) * Math.min(1, Math.max(0, h / 24));
+  const Y = v => mt + (H - mt - mb) * (1 - (v - tMin) / (tMax - tMin));
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="svg svg-fallos" role="img">`;
+  for (let v = tMin; v <= tMax + 1e-9; v += paso) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="${v === tMin ? 'base' : 'grid'}"/><text x="${ml - 6}" y="${Y(v) + 4}" class="eje" text-anchor="end">${Math.round(v)}°</text>`;
+  for (let h = 0; h <= 24; h += 3) s += `<text x="${X(h)}" y="${H - 16}" class="eje" text-anchor="middle">${h}</text>`;
+  s += `<text x="${(ml + W - mr) / 2}" y="${H - 2}" class="eje" text-anchor="middle">Hora del día</text>`;
+  for (const p of ps) s += `<circle cx="${X(p.hora).toFixed(1)}" cy="${Y(p.T).toFixed(1)}" r="5.5" class="pt falla" data-tip="${esc(p.tip || '')}"/>`;
+  return s + '</svg>';
+}
+
 // Línea en el tiempo (stock del depósito). serie [{ ms, kg }] · bandas [{ desde, hasta, clase }] detrás (marcha, falla)
 // · marcas [{ ms, kg, clase, tip }] (avisos de la máquina) · muestras [{ desde, hasta, tip }] (zonas para el tooltip) · ticks [{ ms, et }]
 // · temp [{ ms, T }] opcional: temperatura en °C con eje propio a la derecha (no cambia la escala de kilos)
