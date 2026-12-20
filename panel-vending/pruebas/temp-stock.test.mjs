@@ -81,4 +81,9 @@ test('el panel prende la temperatura desde la leyenda y la vista simple sigue si
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /ley-temp/);
   assert.match(html, /lin-temp/);
+  assert.match(app, /chipEstadoStock/);
+  assert.match(app, /card-stock/);
+  assert.match(html, /st-estado\.marcha/);
+  assert.match(html, /st-estado\.lleno/);
+  assert.match(html, /st-estado\.falla/);
 });

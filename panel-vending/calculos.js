@@ -93,6 +93,12 @@ export const estadoProduccionDeEvento = codigo => CODIGOS_PRODUCCION[String(codi
 export const estadoProduccionDeEstado = e => e.encendida === false ? 'falla' : e.fabricando ? 'marcha' : e.lleno ? 'lleno' : 'parada';
 const txtEstado = e => e.encendida === false ? 'Apagada (estado de la máquina)' : e.fabricando ? 'Fabricando hielo (estado de la máquina)'
   : e.lleno ? 'Depósito de hielo lleno (estado de la máquina)' : 'Sin fabricar (estado de la máquina)';
+/** Si venía de una falla y el estado nuevo es solo «sin fabricar», sigue siendo esa falla.
+ *  La máquina no se para porque sí: el tiempo detenido después de alta presión u otra falla se informa como esa falla. */
+export function estadoTrasCambio(estado, nuevo) {
+  if (nuevo === 'parada' && estado === 'falla') return 'falla';
+  return nuevo;
+}
 const totVacio = () => ({ marcha: 0, lleno: 0, falla: 0, parada: 0, sin_conexion: 0, sin_dato: 0 });
 /** Parte los tramos con los cortes de conexión de la máquina ([{ desde_ms, hasta_ms|null }]): esos pedazos pasan a «sin conexión». */
 export function conCortes(tramos, cortes, ahora = Date.now()) {
@@ -125,16 +131,23 @@ export function produccion(eventos, desde, hasta, ahora = Date.now(), extra = {}
     ...(extra.estados || []).filter(e => !esReconexion(e)).map(e => ({ ms: e.ms, estado: estadoProduccionDeEstado(e), txt: txtEstado(e) }))]
     .filter(c => c.estado && c.ms != null).sort((a, b) => a.ms - b.ms);
   let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde;
-  for (const c of cambios) { if (c.ms > desde) break; estado = c.estado; motivo = c.txt; }
+  for (const c of cambios) {
+    if (c.ms > desde) break;
+    const sig = estadoTrasCambio(estado, c.estado);
+    if (sig === estado && estado === 'falla' && c.estado === 'parada') continue;   // el «sin fabricar» posterior no borra la falla
+    estado = sig; motivo = c.txt;
+  }
   let tramos = [];
   const cerrar = h => { if (h > ini) tramos.push({ desde: ini, hasta: h, estado, motivo }); };
   for (const c of cambios) {
     if (c.ms <= desde) continue;
     if (c.ms >= fin) break;
+    const sig = estadoTrasCambio(estado, c.estado);
     // el mismo estado otra vez (otro "fabricando", o el aviso y el estado juntos): sigue igual. Las fallas sí se parten (cambia el motivo).
-    if (c.estado === estado && estado !== 'falla') continue;
+    if (sig === estado && estado !== 'falla') continue;
+    if (sig === estado && estado === 'falla' && c.estado === 'parada') continue;
     cerrar(c.ms);
-    estado = c.estado; motivo = c.txt; ini = c.ms;
+    estado = sig; motivo = c.estado === 'parada' && sig === 'falla' ? motivo : c.txt; ini = c.ms;
   }
   cerrar(fin);
   tramos = conCortes(tramos, extra.cortes, ahora);

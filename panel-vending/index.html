@@ -110,6 +110,17 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .svg .area { fill: var(--pr-lleno); opacity: .1; }
 .svg .tope { stroke: var(--pr-lleno); stroke-width: 1; stroke-dasharray: 4 4; opacity: .7; }
 .svg .bnd.marcha { fill: var(--pr-marcha); opacity: .16; } .svg .bnd.falla { fill: var(--pr-falla); opacity: .14; }
+.card-stock .svg .bnd.marcha { fill: #1f9d4a; opacity: .18; }
+.card-stock .svg .bnd.lleno { fill: var(--pr-lleno); opacity: .16; }
+.card-stock .svg .bnd.parada { fill: #9aa3b2; opacity: .16; }
+.card-stock .prod-ley i.marcha { background: #1f9d4a; }
+.card-stock .prod-ley i.reposo { background: var(--pr-lleno); }
+.st-estado-fila { margin: 0 0 10px; font-size: .86rem; }
+.st-estado { display: inline-block; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: .8rem; }
+.st-estado.marcha { background: #e5f6e8; color: #0d7a32; }
+.st-estado.lleno { background: #e4eefb; color: #1f6fd1; }
+.st-estado.falla { background: var(--critico-bg); color: var(--critico); }
+.st-estado.parada, .st-estado.sin_conexion, .st-estado.sin_dato { background: var(--neutro-bg); color: var(--tinta2); }
 .svg .mk { stroke: var(--sup); stroke-width: 2; cursor: pointer; } .svg .mk.lleno { fill: var(--pr-lleno); } .svg .mk.vacio { fill: var(--pr-falla); }
 .st-medidor { height: 14px; border-radius: 7px; background: var(--vacio-celda); overflow: hidden; margin: 6px 0 2px; }
 .st-medidor span { display: block; height: 100%; background: var(--pr-lleno); border-radius: 7px; }
