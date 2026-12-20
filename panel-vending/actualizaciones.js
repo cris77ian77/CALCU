@@ -5,6 +5,11 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '20/12/2026', version: '3.28.0', partes: ['Panel'], titulo: 'Temperatura hora por hora en la gráfica de stock',
+    cambios: [
+      'Stock › «Hielo en el depósito durante el período»: se puede ver la temperatura ambiente, hora por hora, de la localidad de la máquina, alineada con el mismo período. Arranca visible; se prende y apaga tocando su nombre en la leyenda. Usa un eje propio en °C para no deformar la escala de kilos.',
+      'La localidad sale de las coordenadas de las variables del stock; si no hay, de la ficha de Máquinas. Sin localidad no se inventa el dato: la serie no aparece y se avisa. El clima es de Open-Meteo, sin clave. En la demo se usa la temperatura de muestra.',
+    ] },
   { fecha: '20/12/2026', version: '3.27.0', partes: ['Panel', 'Sincronización', 'Cobro QR'], respaldo: '20261220-1323-antes-de-3270-freno-qr-venta-detenida', titulo: 'Venta por QR frenada cuando la máquina tiene la venta detenida',
     cambios: [
       'Sincronización (polair_panel_sync): si la placa de la máquina está en línea y marca «Venta detenida», deja en el servidor de cobro (maquinas_sol/{pantalla}.ventaPausada) la venta por QR frenada con el cartel «Falta hielo · Vuelva en 30 minutos». Cuando vuelve a vender, la habilita sola. Si la placa está sin conexión no frena, para no perder ventas por un dato viejo. Solo escribe cuando cambia.',

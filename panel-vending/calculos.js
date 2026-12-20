@@ -310,6 +310,32 @@ export function combinarTemps(partes) {
   for (const k of mapa.keys()) if (desde == null || k < desde) desde = k;
   return { mapa, desde, temp: ms => mapa.get(Math.floor(ms / H) * H) ?? null };
 }
+/** Ubicación para la temperatura de la gráfica de stock.
+ *  1) Coordenadas de las variables del stock (de ahí sale hoy la temperatura horaria del modelo).
+ *  2) Si no hay, latitud y longitud de la ficha de Máquinas.
+ *  3) Si la máquina no está en un cliente, la planta (parámetros del stock).
+ *  Sin coordenadas no se inventa un lugar. */
+export function ubicacionClimaStock(m) {
+  const par = parametrosStock(m);
+  if (par.ubicacion) return { ciudad: par.ubicacion.ciudad, lat: par.ubicacion.lat, lon: par.ubicacion.lon, fuente: par.fuente.ubicacion };
+  if (coordOk(m?.lat, 90) && coordOk(m?.lon, 180)) {
+    return { ciudad: String(m.ciudad || m.sede || '').trim(), lat: Number(m.lat), lon: Number(m.lon), fuente: 'ficha' };
+  }
+  return null;
+}
+/** Temperatura hora por hora en [desde, hasta]. Cada punto es el valor de esa hora; un hueco no se rellena. */
+export function serieTempHoraria(temp, desde, hasta) {
+  if (typeof temp !== 'function' || !(hasta > desde)) return [];
+  const out = [];
+  for (let t = Math.floor(desde / H) * H; t < hasta; t += H) {
+    const ms = Math.max(t, desde);
+    const T = temp(ms);
+    if (T != null && Number.isFinite(T)) out.push({ ms, T });
+  }
+  const Tfin = temp(hasta);
+  if (Tfin != null && Number.isFinite(Tfin) && (!out.length || out[out.length - 1].ms < hasta)) out.push({ ms: hasta, T: Tfin });
+  return out;
+}
 export const esKgMaquina = v => v.kg_origen === 'maquina' && v.kg > 0;
 const H = 3600000;
 
