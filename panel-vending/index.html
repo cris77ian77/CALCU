@@ -246,6 +246,20 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .app-fila.remoto { grid-template-columns: minmax(0, 1fr) minmax(168px, 1.35fr); }
 @media (max-width: 720px) { .app-fila.remoto { grid-template-columns: 1fr; } }
 .app-fila .val.par input, .app-fila .val.par select { flex: 1 1 auto; min-width: 0; width: 100%; border: 1px solid var(--borde); border-radius: 6px; padding: 5px 6px; font: inherit; background: var(--sup); color: var(--tinta); }
+.dl dd { min-width: 0; } .dl dd .chip { white-space: normal; }
+/* vista compacta del fabricante: explicaciones y listas que se abren con un clic */
+details.info { margin: 0 0 10px; }
+details.info > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; border: 1px solid var(--marca2); border-radius: 999px; padding: 4px 12px; font-size: .78rem; font-weight: 600; color: var(--tinta); background: var(--hover); }
+details.info > summary::before { content: '?'; display: inline-grid; place-items: center; width: 1.35em; height: 1.35em; border-radius: 50%; background: var(--marca2); color: #fff; font-size: .82em; }
+.act-item > details.info > summary::before { content: none; }
+details.info > summary::-webkit-details-marker { display: none; }
+details.info > summary::after { content: '▾'; font-size: .8em; }
+details.info[open] > summary::after { content: '▴'; }
+details.info > summary:hover, .btn-mas:hover { filter: brightness(1.15); }
+details.info > .ayuda, details.info > ul { margin: 8px 0 0; padding-top: 0; padding-bottom: 0; }
+details.info > .ayuda { border-left: 3px solid var(--marca2); padding-left: 10px; }
+.btn-mas { display: block; width: 100%; margin: 8px 0; padding: 8px 12px; border: 1px solid var(--marca2); border-radius: 8px; background: var(--hover); color: var(--tinta); font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; }
+.btn-mas::after { content: ' ▾'; } .btn-mas[aria-expanded="true"]::after { content: ' ▴'; }
 details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { cursor: pointer; color: var(--marca2); }
 .btn-link { border: 0; background: none; padding: 0; color: var(--marca2); text-decoration: underline; cursor: pointer; font-size: inherit; }
 .txt-alerta { color: var(--critico); font-size: .74rem; font-weight: 600; }
@@ -418,6 +432,6 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <footer class="pie-app"><span>Vending Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
-<script type="module" src="./app.js?v=3.28.1"></script>
+<script type="module" src="./app.js?v=3.29.0"></script>
 </body>
 </html>

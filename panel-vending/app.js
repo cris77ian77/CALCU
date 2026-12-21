@@ -11,8 +11,9 @@ import { ACTUALIZACIONES } from './actualizaciones.js';
 import * as Fw from './firmware.js';
 import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
+import { compactar } from './compacto.js';
 
-export const VERSION_PANEL = '3.28.1';
+export const VERSION_PANEL = '3.29.0';
 export const FECHA_PANEL = '21/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -691,6 +692,10 @@ function avisar(t) { const a = $('#aviso'); a.textContent = t; a.hidden = false;
 
 let uiAbiertos = new Set();
 let uiScrolls = new Map();
+const listasAbiertas = new Set();                       // listas largas que el fabricante desplegó («Ver N más»)
+// Vista compacta: solo el panel del fabricante (y la demo con &compacto, para probarla)
+function vistaCompacta() { return esFabricante() || (DEMO && paramsUrl.has('compacto')); }
+function compactarVista(root) { if (vistaCompacta()) compactar(root, listasAbiertas); }
 function leerUi(root) {
   if (!root) return { detalles: [], scrolls: [] };
   const detalles = [...root.querySelectorAll('details')].map(el => ({
@@ -758,6 +763,7 @@ function render() {
   if (S.elegida === null && !(misMaquinas()?.length === 1)) {
     $('#selector').hidden = false; $('#panel').hidden = true; $('#nombre-maq').textContent = '';
     $('#selector').innerHTML = vSelector();
+    compactarVista($('#selector'));
     restaurarUi($('#selector'));
     return;
   }
@@ -772,6 +778,7 @@ function render() {
   $('.filtros').hidden = enSim; $('#simulador').hidden = !enSim;
   $('#contenido').innerHTML = enSim ? vSimulador() : (vistas[S.tab] || (esSimple() ? vInicioSimple : vInicio))();
   if (enSim) abrirSimulador(false);
+  compactarVista($('#contenido'));
   restaurarUi($('#contenido'));
 }
 
@@ -808,7 +815,7 @@ async function abrirSimulador(forzar) {
     caja.innerHTML = `<iframe id="sim-iframe" title="Simulador de la pantalla" src="${SIM_URL}/puerta/entrar?t=${encodeURIComponent(t)}" style="width:100%;height:860px;border:1px solid var(--borde);border-radius:12px;background:#fff" allow="clipboard-write"></iframe>`;
     simEstado = 'abierto';
   } catch (e) { simEstado = 'error: ' + (e.message || 'No se pudo abrir'); caja.innerHTML = ''; }
-  if (S.tab === 'simulador') $('#contenido').innerHTML = vSimulador();
+  if (S.tab === 'simulador') { capturarUi(); $('#contenido').innerHTML = vSimulador(); compactarVista($('#contenido')); restaurarUi($('#contenido')); }
 }
 async function simuladorEnVentana() {
   const w = window.open('', '_blank');           // se abre ya (si no, el navegador lo bloquea por venir después de esperar)
@@ -1155,7 +1162,7 @@ function htmlRemoto(m) {
 }
 
 function tarjeta(titulo, cuerpo, { ayuda = '', ancha = false, extra = '', clase = '' } = {}) {
-  return `<section class="card${ancha ? ' ancha' : ''}${clase ? ' ' + clase : ''}"><div class="card-h"><h2>${esc(titulo)}</h2>${extra}</div>${ayuda ? `<p class="ayuda">${ayuda}</p>` : ''}${cuerpo}</section>`;
+  return `<section class="card${ancha ? ' ancha' : ''}${clase ? ' ' + clase : ''}"><div class="card-h"><h2>${esc(titulo)}</h2>${extra}</div>${ayuda ? `<p class="ayuda cab">${ayuda}</p>` : ''}${cuerpo}</section>`;
 }
 const COLOR_ESTADO_STOCK = { marcha: 'marcha', lleno: 'lleno', falla: 'falla', parada: 'parada', sin_conexion: 'sin_conexion', sin_dato: 'sin_dato' };
 function tarjetaNubeFallos(m, r, varias) {
@@ -1172,7 +1179,7 @@ function tarjetaNubeFallos(m, r, varias) {
   const conT = pts.filter(p => p.T != null).map(p => ({ ...p, tip: `${C.fechaHoraTxt(p.ms)} · ${p.txt || 'Falla'} · ${numFmt.format(p.T)} °C` }));
   if (!conT.length) return tarjeta(titulo, '<div class="vacio">Hay fallos en el período, pero todavía no hay temperatura de esas horas.</div>', { ancha: true, ayuda });
   const faltan = pts.length - conT.length;
-  const nota = `<p class="ayuda">${conT.length} fallo${conT.length === 1 ? '' : 's'} en el período${faltan ? ` · ${faltan} sin temperatura de esa hora` : ''} · ${esc(ubi.ciudad || 'localidad cargada')}</p>`;
+  const nota = `<p class="ayuda dato">${conT.length} fallo${conT.length === 1 ? '' : 's'} en el período${faltan ? ` · ${faltan} sin temperatura de esa hora` : ''} · ${esc(ubi.ciudad || 'localidad cargada')}</p>`;
   return tarjeta(titulo, nota + nubeFallos(conT), { ancha: true, ayuda });
 }
 function chipEstadoStock(estado, falta) {
@@ -1500,7 +1507,7 @@ function vEstado() {
       <dl class="dl ficha"><dt>Estado leído</dt><dd>${hl.estado_ms ? C.fechaHoraTxt(hl.estado_ms, true) : 'Todavía no'}</dd>
         ${filaContacto(m)}</dl>
       <button class="btn" data-actualizar="${esc(m.id)}">↻ Actualizar ahora</button>`,
-      { ancha: true, ayuda: res.clave === 'sin' ? 'El servidor todavía no recibió el estado de esta máquina. Aparece solo cuando la máquina responde.' : '' });
+      { ancha: true, ayuda: res.clave === 'sin' ? '<span data-dato>El servidor todavía no recibió el estado de esta máquina. Aparece solo cuando la máquina responde.</span>' : '' });
     // 1) Estado del equipo (como "Device Status")
     const filasEstado = ESTADO_APP_HIELO.map(([k, etq, [t1, c1, t0, c0]]) => {
       const v = val[k];
@@ -1530,7 +1537,7 @@ function vEstado() {
       aj = `<div class="app-filas">${filasAjustesHielo(cf).map(([etq, v]) => filaApp(esc(etq), v == null || v === '' ? 'Sin dato' : esc(String(v)), 'dato', 'azul')).join('')}</div>
         ${canales.length ? `<h3>Canales (botones)</h3><p class="sub">${enUso} de ${canales.length} en uso según el tipo de venta</p>${bloqueCanales(m.id, canales, filaCanal)}
           <p class="ayuda">Tipo de venta, tipo de bolsa y unidad de peso son ajustes de la placa que la app de Pukui no muestra; los nombres salen de la pantalla Setting de la placa (Selection type, Bags type y Weight unit).</p>` : ''}
-        <p class="ayuda">Leídos el ${C.fechaHoraTxt(hl.config_ms)}${cf.reloj ? ' · reloj de la máquina: ' + esc(cf.reloj) : ''}.${puedeControlar() ? ' Se cambian con «Cambiar ajustes»: la máquina los toma en el momento y se vuelven a leer para confirmar.' : ' Los cambia Polair o el técnico.'}</p>
+        <p class="ayuda"><span data-dato>Leídos el ${C.fechaHoraTxt(hl.config_ms)}${cf.reloj ? ' · reloj de la máquina: ' + esc(cf.reloj) : ''}.</span>${puedeControlar() ? ' Se cambian con «Cambiar ajustes»: la máquina los toma en el momento y se vuelven a leer para confirmar.' : ' Los cambia Polair o el técnico.'}</p>
         ${puedeControlar() && cf.raw ? `<button class="btn" data-ajustes="${esc(m.id)}">✎ Cambiar ajustes</button>` : ''}`;
     } else if (Object.keys(cf).length) {
       aj = `<div class="app-filas">${Object.entries(cf).sort((a, b) => +a[0].slice(1) - +b[0].slice(1)).map(([k, v]) => filaApp(esc(CONFIG_HIELO[k] || k), esc(String(v)), 'dato', 'azul')).join('')}</div>`;
@@ -1607,8 +1614,8 @@ function tarjetaHistoriaBolsas(m, vs, r, t0, titulo) {
     : c.sinExplicar === 0 ? 'Coincide' : c.sinExplicar > 0 ? `${c.sinExplicar} sin explicar` : `${-c.sinExplicar} vendidas de más (la placa contó distinto)`;
   const tabla = cortes.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Se cortó</th><th>Volvió</th><th class="num">Duración</th><th class="num">Bolsas antes</th><th class="num">Después</th><th class="num">Faltan</th><th class="num">Vendidas en el corte</th><th>Lectura</th></tr></thead><tbody>
     ${cortes.map(c => `<tr><td>${C.fechaHoraTxt(c.desde)}</td><td>${c.abierto ? '—' : C.fechaHoraTxt(c.hasta)}</td><td class="num">${horasTxt((c.hasta - c.desde) / H_)}</td><td class="num">${c.antes ?? '—'}</td><td class="num">${c.despues ?? '—'}</td><td class="num"><b>${c.faltan ?? '—'}</b></td><td class="num">${c.vendidas}${c.ventas !== c.vendidas ? ` <span class="muted">(${c.ventas} ventas)</span>` : ''}</td><td>${esc(lectura(c))}</td></tr>`).join('')}
-    </tbody></table></div>` : '<p class="ayuda">Sin cortes de conexión de más de 15 minutos en el período.</p>';
-  const rec = recargas.length ? `<p class="ayuda">Recargas: ${recargas.map(x => `${C.fechaHoraTxt(x.ms)} (+${x.cargadas})`).join(' · ')}</p>` : '';
+    </tbody></table></div>` : '<p class="ayuda dato">Sin cortes de conexión de más de 15 minutos en el período.</p>';
+  const rec = recargas.length ? `<p class="ayuda dato">Recargas: ${recargas.map(x => `${C.fechaHoraTxt(x.ms)} (+${x.cargadas})`).join(' · ')}</p>` : '';
   return tarjeta('Bolsas en la máquina durante el período' + titulo, ley + graf + tabla + rec, { ancha: true, ayuda });
 }
 function vStock() {
@@ -1655,7 +1662,7 @@ function vStock() {
           ${caja('falla', 'Hielo en el depósito', 'Sin dato', `La máquina estuvo ${esc(cuando)}. No se sabe qué pasó con el hielo en ese tiempo.`)}
           ${caja('ciclo', 'Vuelve a saberse', 'Con el próximo aviso', '«Depósito lleno» (está al 100 %) o «Falta hielo» (está en 0)')}
           ${cajaBolsas}
-        </div>`, { ancha: true, clase: 'card-stock', ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. ${reglaHueco}` });
+        </div>`, { ancha: true, clase: 'card-stock', ayuda: `<span data-dato>Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>.</span> ${reglaHueco}` });
     } else {
       const a = st.actual, b = st.balance, an = st.ancla;
       const anTxt = (an.tipo === 'lleno' ? 'Depósito lleno' : 'Falta hielo') + ' · ' + C.fechaHoraTxt(an.ms) + (an.origen === 'estado' ? ' (estado leído de la máquina)' : '');
@@ -1715,8 +1722,8 @@ function vStock() {
         temp: mostrarTemp ? serieT : null,
         vacio: st.sinDato.length ? 'Sin dato en todo el período: la máquina estuvo apagada o sin conexión y todavía no volvió a avisar' : 'Sin estimación en el período (todavía no había un aviso de la máquina)' });
       const btnTemp = ubiT ? `<button type="button" class="ley-temp" data-temp-stock aria-pressed="${S.verTempStock ? 'true' : 'false'}"><i class="temp"></i>Temperatura ambiente (°C)${lugarT ? ' · ' + esc(lugarT) : ''}</button>` : '';
-      const avisoTemp = !ubiT ? '<p class="ayuda">No se muestra la temperatura: esta máquina no tiene localidad cargada (ciudad y coordenadas en las variables del stock o en la ficha de Máquinas).</p>'
-        : !serieT.length ? `<p class="ayuda">${typeof tempT === 'function' ? 'No hay temperatura horaria para este período en ' + esc(lugarT) + '.' : 'Esperando la temperatura de ' + esc(lugarT) + '…'}</p>`
+      const avisoTemp = !ubiT ? '<p class="ayuda dato">No se muestra la temperatura: esta máquina no tiene localidad cargada (ciudad y coordenadas en las variables del stock o en la ficha de Máquinas).</p>'
+        : !serieT.length ? `<p class="ayuda dato">${typeof tempT === 'function' ? 'No hay temperatura horaria para este período en ' + esc(lugarT) + '.' : 'Esperando la temperatura de ' + esc(lugarT) + '…'}</p>`
         : '';
       const ley = `<div class="prod-ley"><span><i class="lleno"></i>Hielo estimado (línea${tablaP.tanda ? ', sube de a una tanda' : ''}) · aviso de lleno</span><span><i class="marcha"></i>En marcha</span><span><i class="reposo"></i>Reposo · depósito lleno</span><span><i class="falla"></i>Parada por falla · aviso de vacío</span><span><i class="parada"></i>Parada · sin fabricar</span><span><i class="sin_stock"></i>Sin dato (apagada o sin conexión más de 15 min, hasta el próximo aviso)</span>${btnTemp}</div>${avisoTemp}`;
       const cs = st.correcciones.slice().reverse();
@@ -2131,7 +2138,7 @@ function vVentas() {
   h += tarjeta('Todas las ventas del período', tablaVentas(filtradas, { max: 200 }), { ancha: true, extra: filtroSel + ' <button class="btn" data-exportar="csv">CSV</button> <button class="btn" data-exportar="xlsx">Excel</button>' });
   const pruebas = vs.filter(v => v.prueba && C.enRango(v.fecha_ms, r.desde, r.hasta));
   const pruebasCobradas = pruebas.filter(v => v.estado_pago === 'aprobado');
-  h += tarjeta('Cobros de prueba', `<p class="ayuda">No cuentan en ventas, kilos, bolsas ni stock. ${pruebasCobradas.length ? `Movieron dinero real: <b>${pesos(pruebasCobradas.reduce((s, v) => s + v.monto, 0))}</b> en ${pruebasCobradas.length} cobros, para conciliar aparte.` : ''}</p>` + tablaVentas(pruebas, { max: 50 }), { ancha: true });
+  h += tarjeta('Cobros de prueba', `<p class="ayuda">No cuentan en ventas, kilos, bolsas ni stock. ${pruebasCobradas.length ? `<span data-dato>Movieron dinero real: <b>${pesos(pruebasCobradas.reduce((s, v) => s + v.monto, 0))}</b> en ${pruebasCobradas.length} cobros, para conciliar aparte.</span>` : ''}</p>` + tablaVentas(pruebas, { max: 50 }), { ancha: true });
   return h;
 }
 
@@ -2147,7 +2154,7 @@ function vHorarios() {
   for (let d = 0; d < 7; d++) for (let x = 0; x < 24; x++) if (grid[d][x].ventas) S.detalles.set('calor:' + d + ':' + x, { titulo: 'Ventas ' + C.DIAS_SEM[d] + ' ' + x + ' h', lista: grid[d][x].lista });
   const hp = C.horasPico(com), mejor = [...hp].sort((a, b) => b.ventas - a.ventas)[0];
   h += tarjeta('Horas pico', barras(hp.map(x => ({ et: String(x.hora).padStart(2, '0'), valor: x.ventas, tip: String(x.hora).padStart(2, '0') + ' h: ' + x.ventas + ' ventas · ' + pesos(x.monto) })), { ancho: 380, alto: 200, etiquetas: 8 }),
-    { ayuda: mejor && mejor.ventas ? `La hora más fuerte es de <b>${mejor.hora} a ${mejor.hora + 1} h</b> con ${mejor.ventas} ventas.` : '' });
+    { ayuda: mejor && mejor.ventas ? `<span data-dato>La hora más fuerte es de <b>${mejor.hora} a ${mejor.hora + 1} h</b> con ${mejor.ventas} ventas.</span>` : '' });
   const rDias = (() => {
     const conFecha = maquinasVisibles();
     if (!conFecha.length || conFecha.some(m => C.instalacionDe(m) == null)) return r;
@@ -2155,7 +2162,7 @@ function vHorarios() {
   })();
   const ds = C.porDiaSemana(com, rDias), top = [...ds].sort((a, b) => b.promedio - a.promedio)[0];
   h += tarjeta('Promedio por día de la semana', barras(ds.map(x => ({ et: x.nombre, valor: x.promedio, tip: x.nombre + ': ' + numFmt.format(x.promedio) + ' ventas por día (' + x.dias + ' días en el período)' })), { ancho: 380, alto: 200, etiquetas: 7 }),
-    { ayuda: top && top.promedio ? `El día más fuerte es el <b>${top.nombre.toLowerCase()}</b>. Elegí «Este mes» o un período largo para que el promedio sea representativo.` : '' });
+    { ayuda: top && top.promedio ? `<span data-dato>El día más fuerte es el <b>${top.nombre.toLowerCase()}</b>.</span> Elegí «Este mes» o un período largo para que el promedio sea representativo.` : '' });
   if (esSimple()) return h + '</div>';
   const porDia = new Map();
   for (const v of com) { const d = C.inicioDia(v.fecha_ms); const x = porDia.get(d) || { y: 0, lista: [] }; x.y++; x.lista.push(v); porDia.set(d, x); }
@@ -2559,7 +2566,7 @@ function vCatalogoFirmware() {
   const altasAbiertas = new Set([...S.fw.altas.values()].filter(a => a.estado === 'pendiente').map(a => a.paquete));
   const cuerpo = grupos.length ? grupos.map(g => `<h3>${esc(g.aplicacion)}</h3>` + g.versiones.map(v => `
     <div class="fw-version"><div class="fw-cab"><b>${esc(v.nombre)}</b> <span class="chip">v${esc(v.version)}</span> <span class="muted">publicada ${fechaHora(v.publicada_ms)}</span></div>
-      <p class="ayuda">Funciones: ${esc((v.funciones || []).join(', ') || '—')}</p>
+      <p class="ayuda dato">Funciones: ${esc((v.funciones || []).join(', ') || '—')}</p>
       <div class="tabla-scroll"><table class="tabla"><thead><tr><th>Compilación</th><th>Placa</th><th>Revisión</th><th>Tamaño</th><th>Pantallas compatibles</th><th>Instalación</th><th>Estado</th><th></th></tr></thead><tbody>
       ${v.compilaciones.map(c => { const b = c.compilacion || {}, a = Fw.ASIGNACION[b.asignacion] || Fw.ASIGNACION['legacy-manual'], ea = Fw.estadoAlta(c);
         const accion = altasAbiertas.has(c.id) ? '<span class="muted">el servidor lo está verificando…</span>'
@@ -2638,10 +2645,10 @@ function vHistorialActualizaciones() {
       <div class="act-cab"><b>${esc(a.fecha)}${a.hora ? ' ' + esc(a.hora) : ''}</b>${a.version ? ` <span class="chip h-ok">v${esc(a.version)}</span>` : ''}
         ${(a.partes || []).map(p => `<span class="chip">${esc(p)}</span>`).join(' ')}</div>
       <div class="act-tit">${esc(a.titulo)}</div>
-      <ul>${(a.cambios || []).map(c => `<li>${esc(c)}</li>`).join('')}</ul>
-      ${a.respaldo ? `<p class="ayuda">Respaldo previo: ${esc(a.respaldo)}</p>` : ''}</li>`).join('');
+      <details class="info" data-persist="act-${esc(a.version || a.fecha)}-${esc(a.titulo)}"><summary>${(a.cambios || []).length === 1 ? 'Ver el cambio' : `Ver los ${(a.cambios || []).length} cambios`}</summary><ul>${(a.cambios || []).map(c => `<li>${esc(c)}</li>`).join('')}</ul></details>
+      ${a.respaldo ? `<p class="ayuda dato">Respaldo previo: ${esc(a.respaldo)}</p>` : ''}</li>`).join('');
   return `<div class="grid">${tarjeta('Historial de actualizaciones', `<ul class="act-lista">${items}</ul>`,
-    { ancha: true, ayuda: `Qué se cambió en el sistema vending y cuándo: panel, servidor de las máquinas, avisos, facturación y reglas de acceso. Antes de cada cambio se hace un respaldo completo. Versión del panel en uso: ${VERSION_PANEL}. Solo lo ven los administradores de Polair.` })}</div>`;
+    { ancha: true, ayuda: `Qué se cambió en el sistema vending y cuándo: panel, servidor de las máquinas, avisos, facturación y reglas de acceso. Antes de cada cambio se hace un respaldo completo. <span data-dato>Versión del panel en uso: ${VERSION_PANEL}.</span> Solo lo ven los administradores de Polair.` })}</div>`;
 }
 function vAccesos() {
   if (S.rol !== 'admin') return '';
@@ -2654,7 +2661,7 @@ function vAccesos() {
 }
 
 // ======================= detalle y formularios =======================
-function abrirModal(html) { $('#modal-cuerpo').innerHTML = html; $('#modal').showModal(); }
+function abrirModal(html) { $('#modal-cuerpo').innerHTML = html; compactarVista($('#modal-cuerpo')); $('#modal').showModal(); }
 function detalleLista(titulo, lista) {
   const com = lista.filter(C.esComercial);
   abrirModal(`<h2>${esc(titulo)}</h2><p class="muted">${lista.length} registros · ${com.length} pagados · ${pesos(com.reduce((s, v) => s + v.monto, 0))} · ${numFmt.format(com.reduce((s, v) => s + (v.kg || 0), 0))} kg</p>${tablaVentas(lista, { max: 300 })}`);
@@ -2808,7 +2815,7 @@ function bloqueNotasMaq(m) {
     ${n.notas ? `<p class="notas-maq" style="white-space:pre-wrap">${esc(n.notas)}</p>` : ''}
     ${cs.length ? `<table class="tabla"><thead><tr><th>Contacto</th><th>Rol</th><th>Teléfono</th><th>Email</th></tr></thead><tbody>${cs.map(c => `<tr><td>${esc(c.nombre || '')}</td><td>${esc(c.rol || '')}</td><td>${tel(c.telefono)}</td><td>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
     ${mp}
-    ${n.editado_ms ? `<p class="ayuda">Última edición: ${C.fechaHoraTxt(n.editado_ms)}${n.editado_por ? ' · ' + esc(n.editado_por) : ''}</p>` : ''}`;
+    ${n.editado_ms ? `<p class="ayuda dato">Última edición: ${C.fechaHoraTxt(n.editado_ms)}${n.editado_por ? ' · ' + esc(n.editado_por) : ''}</p>` : ''}`;
 }
 function formNotasMaq(id) {
   const m = S.maquinas[id] || {}, n = S.notasMaq[id] || {}, cs = [...(n.contactos || []), {}, {}, {}].slice(0, Math.max(3, (n.contactos || []).length + 2));

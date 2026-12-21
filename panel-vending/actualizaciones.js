@@ -5,6 +5,13 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '21/12/2026', version: '3.29.0', partes: ['Panel'], respaldo: '20261221-1755-antes-de-3290-vista-compacta-fabricante', titulo: 'Vista compacta en el panel del fabricante',
+    cambios: [
+      'Las explicaciones de cada tarjeta y de las ventanas de edición quedan detrás de un botón «Ver explicación» y se abren con un clic. Los datos y los avisos siguen a la vista.',
+      'Las tablas y listas largas muestran 5 ítems y un botón «Ver N más». En «Estado del equipo», lo que está en falla o aviso se ve siempre. Lo que se abre queda abierto cuando el panel se actualiza solo; al recargar la página vuelve cerrado.',
+      'Vale solo para el usuario del fabricante: dueños, técnicos y demás personas siguen viendo el panel como antes. En la solapa Actualizaciones, los cambios de cada versión se abren con un clic para todos los administradores.',
+      'Corregido: el cartel «Frenada…» de la tarjeta «Pantalla QR» se salía del recuadro (desde la 3.27.0).',
+    ] },
   { fecha: '21/12/2026', version: '3.28.1', partes: ['Panel'], titulo: 'Ícono del cubo en el celular y en las notificaciones',
     cambios: [
       'El manifest, el ícono de iPhone, el favicon y el aviso del celular piden archivos de ícono con nombres nuevos. El dibujo es el mismo cubo blanco con la P. Así un teléfono que tenía guardada la dirección vieja vuelve a bajar el cubo, en vez de seguir mostrando la P con el rollo.',
