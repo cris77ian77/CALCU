@@ -2,7 +2,7 @@
 // - Hace que el panel se pueda instalar en el celular como app.
 // - Muestra las notificaciones que manda el servicio polair-avisos (Web Push, claves VAPID propias).
 // No guarda el panel en caché: los datos son en vivo y cada versión nueva llega al recargar.
-const VERSION = 'sw-3.28.0';
+const VERSION = 'sw-3.28.1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', ev => ev.waitUntil(self.clients.claim()));
@@ -13,8 +13,8 @@ self.addEventListener('push', ev => {
   const titulo = d.titulo || 'Vending Polair';
   ev.waitUntil(self.registration.showNotification(titulo, {
     body: d.cuerpo || '',
-    icon: new URL('iconos/icono-192.png', self.registration.scope).href,
-    badge: new URL('iconos/insignia-96.png', self.registration.scope).href,
+    icon: new URL('iconos/cubo-192.png', self.registration.scope).href,
+    badge: new URL('iconos/insignia-cubo-96.png', self.registration.scope).href,
     tag: d.tag || undefined,
     renotify: !!d.tag,
     data: { url: d.url || self.registration.scope },

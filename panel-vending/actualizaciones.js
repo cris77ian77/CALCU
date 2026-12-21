@@ -5,6 +5,11 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '21/12/2026', version: '3.28.1', partes: ['Panel'], titulo: 'Ícono del cubo en el celular y en las notificaciones',
+    cambios: [
+      'El manifest, el ícono de iPhone, el favicon y el aviso del celular piden archivos de ícono con nombres nuevos. El dibujo es el mismo cubo blanco con la P. Así un teléfono que tenía guardada la dirección vieja vuelve a bajar el cubo, en vez de seguir mostrando la P con el rollo.',
+      'La insignia chica de las notificaciones de Android pasa a ser la silueta blanca del cubo con la P, sobre fondo transparente.',
+    ] },
   { fecha: '20/12/2026', version: '3.28.0', partes: ['Panel'], titulo: 'Temperatura en stock, paradas por falla, colores de estado y nube de fallos',
     cambios: [
       'Stock › «Hielo en el depósito durante el período»: se puede ver la temperatura ambiente, hora por hora, de la localidad de la máquina, alineada con el mismo período. Arranca visible; se prende y apaga tocando su nombre en la leyenda. Usa un eje propio en °C para no deformar la escala de kilos.',

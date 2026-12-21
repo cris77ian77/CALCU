@@ -12,8 +12,8 @@ import * as Fw from './firmware.js';
 import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 
-export const VERSION_PANEL = '3.28.0';
-export const FECHA_PANEL = '20/12/2026';
+export const VERSION_PANEL = '3.28.1';
+export const FECHA_PANEL = '21/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
