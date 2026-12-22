@@ -190,19 +190,35 @@ export function llenados(eventos, desde, hasta) {
 // ---------- costos de la máquina de hielo: electricidad (modelo marcha / stand by) y bolsas ----------
 // Con las lecturas del medidor (kWh acumulados) y las horas en marcha y paradas de cada tramo entre lecturas
 // se ajusta E = kW_marcha · h_marcha + kW_standby · h_parada (mínimos cuadrados).
-//  - 2 o más tramos con distinta proporción de marcha: se calculan los dos consumos.
-//  - 1 solo tramo: hace falta el de stand by (cargado a mano); con él se despeja el de marcha.
+//  - Cada tramo pesa según su error esperable (5 % de lo medido + 0,1 kWh del medidor): así unas pocas horas con el
+//    depósito lleno, que miden bien el stand by, no quedan tapadas por un tramo de una semana.
+//  - Un tramo con menos de 3 horas encendida no se usa: unos minutos de diferencia en la hora de la lectura lo cambian todo.
+//  - Los dos consumos se calculan solo si hay tramos con una proporción de marcha bien distinta (25 puntos o más).
+//    Con proporciones parecidas la cuenta cierra igual, pero da cualquier cosa (la 07 daba 1,6 y 0,85 kW).
+//  - Si no, el stand by es el cargado a mano o el estimado, y con él se despeja el de marcha.
+//  - Sin lecturas se usa el consumo estimado, y se avisa que es estimado.
 //  - Los valores cargados a mano en costos.kw_marcha / kw_standby mandan sobre el cálculo.
+// Las lecturas pueden llevar cortes_apagada: en los cortes de conexión desde la lectura anterior la máquina
+// estuvo apagada, o sea que esas horas no consumieron (en vez de contar como falta de datos).
+/** Consumo de una ICE-450 sin mediciones propias: medidor de la 07, del 04 al 22/12/2026 (el stand by es supuesto). */
+export const CONSUMO_DEFECTO = { kw_marcha: 2.85, kw_standby: 0.2 };
+const HORAS_TRAMO_MIN = 3, DIF_MARCHA_MIN = 0.25;
 export function tramosMedidor(lecturas, eventos, extra = {}) {
   const ls = (lecturas || []).filter(l => l && l.ms != null && Number.isFinite(Number(l.kwh))).map(l => ({ ...l, kwh: Number(l.kwh) })).sort((a, b) => a.ms - b.ms);
   const out = [];
   for (let i = 1; i < ls.length; i++) {
     const a = ls[i - 1], b = ls[i], p = produccion(eventos, a.ms, b.ms, b.ms, extra);
     const h = x => x / 3600000, dur = b.ms - a.ms;
-    // sin conexión: no se sabe si consumió (desenchufada o sin internet), cuenta como falta de datos
-    const t = { desde: a.ms, hasta: b.ms, kwh: b.kwh - a.kwh, hMarcha: h(p.tot.marcha), hParada: h(p.tot.lleno + p.tot.falla + p.tot.parada), hSinDato: h(p.tot.sin_dato + p.tot.sin_conexion), horas: h(dur) };
-    t.valido = t.kwh >= 0 && dur > 0 && p.tot.sin_dato + p.tot.sin_conexion <= dur * 0.05;
-    t.motivo = t.kwh < 0 ? 'La lectura es menor que la anterior' : !t.valido ? 'Faltan eventos de la máquina en ese tramo' : '';
+    // sin conexión: no se sabe si consumió (desenchufada o sin internet), salvo que esté marcado que estuvo apagada
+    const apagada = b.cortes_apagada === true, corte = p.tot.sin_conexion, falta = p.tot.sin_dato + (apagada ? 0 : corte);
+    const t = { desde: a.ms, hasta: b.ms, kwh: b.kwh - a.kwh, hMarcha: h(p.tot.marcha), hParada: h(p.tot.lleno + p.tot.falla + p.tot.parada),
+      hApagada: apagada ? h(corte) : 0, hSinDato: h(falta), horas: h(dur) };
+    const conDato = t.kwh >= 0 && dur > 0 && falta <= dur * 0.05, corto = t.hMarcha + t.hParada < HORAS_TRAMO_MIN;
+    t.valido = conDato && !corto;
+    t.motivo = t.kwh < 0 ? 'La lectura es menor que la anterior' : t.valido ? ''
+      : conDato ? 'Estuvo encendida muy pocas horas para medir el consumo'
+      : !apagada && p.tot.sin_dato <= dur * 0.05 ? 'Hubo cortes de conexión: si la máquina estuvo apagada, marcalo en «Cargar lecturas y precios»'
+        : 'Faltan eventos de la máquina en ese tramo';
     out.push(t);
   }
   return out;
@@ -210,29 +226,41 @@ export function tramosMedidor(lecturas, eventos, extra = {}) {
 export function modeloConsumo(costos, eventos, extra = {}) {
   const c = costos || {}, tramos = tramosMedidor(c.lecturas, eventos, extra), ok = tramos.filter(t => t.valido);
   const man = k => (c[k] == null || c[k] === '' || !Number.isFinite(Number(c[k])) ? null : Number(c[k]));
+  const manM = man('kw_marcha'), manS = man('kw_standby');
   let kwM = null, kwS = null, metodo = 'sin_datos', aviso = '';
-  const sMM = ok.reduce((s, t) => s + t.hMarcha ** 2, 0), sSS = ok.reduce((s, t) => s + t.hParada ** 2, 0), sMS = ok.reduce((s, t) => s + t.hMarcha * t.hParada, 0);
-  const sME = ok.reduce((s, t) => s + t.hMarcha * t.kwh, 0), sSE = ok.reduce((s, t) => s + t.hParada * t.kwh, 0);
+  const sum = f => ok.reduce((s, t) => s + f(t) / (0.05 * t.kwh + 0.1) ** 2, 0);
+  const sMM = sum(t => t.hMarcha ** 2), sSS = sum(t => t.hParada ** 2), sMS = sum(t => t.hMarcha * t.hParada);
+  const sME = sum(t => t.hMarcha * t.kwh), sSE = sum(t => t.hParada * t.kwh);
+  const prop = ok.map(t => t.hMarcha / (t.hMarcha + t.hParada));
+  const distintos = prop.length >= 2 && Math.max(...prop) - Math.min(...prop) >= DIF_MARCHA_MIN;
   const det = sMM * sSS - sMS * sMS;
-  if (ok.length >= 2 && det > 1e-6 * Math.max(1, sMM * sSS)) {
+  if (distintos && det > 0) {
     kwM = (sME * sSS - sSE * sMS) / det; kwS = (sSE * sMM - sME * sMS) / det; metodo = 'medido';
-    if (kwM < 0 || kwS < 0) { aviso = 'Las lecturas no cierran con un consumo positivo: revisá las fechas y los kWh.'; kwM = Math.max(0, kwM); kwS = Math.max(0, kwS); }
-  } else if (ok.length >= 1) {
-    const s = man('kw_standby');
-    if (s != null && sMM > 0) { kwS = s; kwM = Math.max(0, (sME - s * sMS) / sMM); metodo = 'medido_con_standby'; }
-    else if (sMM > 0 && sSS === 0) { kwM = sME / sMM; kwS = null; metodo = 'medido'; }
-    else aviso = 'Con un solo tramo de lecturas falta un dato: cargá el consumo en stand by o pasá otra lectura en un momento con distinta proporción de marcha.';
+    if (kwM < 0 || kwS < 0) { aviso = 'Las lecturas no cierran con un consumo positivo: revisá las fechas y los kWh.'; kwM = kwS = null; metodo = 'sin_datos'; }
   }
-  if (ok.length >= 2 && metodo === 'sin_datos') aviso = 'Los tramos tienen la misma proporción de marcha y parada: hace falta una lectura en otro momento (por ejemplo con el depósito lleno).';
-  const fuente = { marcha: man('kw_marcha') != null ? 'manual' : kwM != null ? 'medido' : null, standby: man('kw_standby') != null ? 'manual' : kwS != null ? 'medido' : null };
-  return { kwMarcha: man('kw_marcha') ?? kwM, kwStandby: man('kw_standby') ?? kwS, kwMarchaCalc: kwM, kwStandbyCalc: kwS, metodo, aviso, tramos, validos: ok.length, fuente };
+  const s = manS ?? kwS ?? CONSUMO_DEFECTO.kw_standby;
+  if (sMM > 0 && (kwM == null || manS != null)) {
+    const x = (sME - s * sMS) / sMM;
+    if (x > 0) { kwM = x; if (metodo !== 'medido') metodo = sSS > 0 ? 'medido_con_standby' : 'medido'; }
+    else aviso = 'Las lecturas no cierran con un consumo positivo: revisá las fechas y los kWh.';
+  }
+  const fuente = { marcha: manM != null ? 'manual' : kwM != null ? 'medido' : 'estimado', standby: manS != null ? 'manual' : kwS != null ? 'medido' : 'estimado' };
+  const num = x => x.toFixed(2).replace('.', ',');
+  const difiere = (a, b) => a != null && b != null && Math.abs(a - b) > Math.max(0.1, 0.15 * b);
+  const distinto = [difiere(manM, kwM) && `en producción el medidor da ${num(kwM)} kW y está cargado ${num(manM)} a mano`,
+    difiere(manS, kwS) && `en stand by el medidor da ${num(kwS)} kW y está cargado ${num(manS)} a mano`].filter(Boolean);
+  if (aviso) { /* las lecturas no cierran: es lo primero que hay que revisar */ }
+  else if (distinto.length) aviso = `Ojo: ${distinto.join(' y ')}. Para usar el medido, borrá el valor a mano.`;
+  else if (fuente.marcha === 'estimado') aviso = 'Consumo estimado para una ICE-450. Para medir el de esta máquina, cargá dos lecturas del medidor con unos días de diferencia.';
+  else if (kwM != null && kwS == null) aviso = 'El consumo en stand by no está medido. Para medirlo, cargá una lectura con el depósito lleno y otra unas horas después, antes de que vuelva a fabricar.';
+  return { kwMarcha: manM ?? kwM ?? CONSUMO_DEFECTO.kw_marcha, kwStandby: s, kwMarchaCalc: kwM, kwStandbyCalc: kwS, metodo, aviso, tramos, validos: ok.length, fuente };
 }
 /** Costos y ganancia de una máquina en un período. ventas: las ya consolidadas de esa máquina. */
 export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now(), extra = {}) {
   const c = m.costos || {}, mod = modeloConsumo(c, eventos, extra), p = produccion(eventos, desde, hasta, ahora, extra);
   const h = x => x / 3600000, hM = h(p.tot.marcha), hS = h(p.tot.lleno + p.tot.falla + p.tot.parada), hSin = h(p.tot.sin_dato + p.tot.sin_conexion);
   const precio = Number(c.precio_kwh) || null, bolsaPrecio = c.costo_bolsa === '' || c.costo_bolsa == null ? null : Number(c.costo_bolsa);
-  const kwh = mod.kwMarcha != null ? mod.kwMarcha * hM + (mod.kwStandby ?? 0) * hS : null;
+  const kwh = mod.kwMarcha * hM + mod.kwStandby * hS;
   const vs = ventas.filter(v => esComercial(v) && enRango(v.fecha_ms, desde, hasta));
   const bruto = vs.reduce((s, v) => s + (v.monto || 0), 0), devuelto = vs.reduce((s, v) => s + (v.devuelto || 0), 0);
   const comision = vs.reduce((s, v) => s + (v.comision || 0), 0), kg = vs.reduce((s, v) => s + (v.kg || 0), 0);
@@ -244,9 +272,9 @@ export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now()
     ventas: vs.length, bruto, devuelto, comision, ingreso, kg, bolsas, ganancia: ingreso - costo, margen: ingreso ? (ingreso - costo) / ingreso : null,
     porKg: kg ? { costo: costo / kg, elec: costoElec != null ? costoElec / kg : null, precio: ingreso / kg, ganancia: (ingreso - costo) / kg } : null };
 }
-/** Lo que falta para un costo completo. Las mismas tres cargas que avisa la solapa Costos. */
+/** Lo que falta para un costo completo (el consumo nunca falta: sin lecturas se usa el estimado). Las mismas cargas que avisa la solapa Costos. */
 export function faltanCostosHielo(c) {
-  return [!c?.precio && 'el precio del kWh', c?.bolsaPrecio == null && 'el costo de la bolsa', c?.kwh == null && 'el consumo de la máquina (lecturas del medidor)'].filter(Boolean);
+  return [!c?.precio && 'el precio del kWh', c?.bolsaPrecio == null && 'el costo de la bolsa'].filter(Boolean);
 }
 /** Nota del retorno cuando se calcula igual, pero sin alguna de esas cargas. */
 export function notaFaltanCostos(faltan) {

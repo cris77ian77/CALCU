@@ -13,7 +13,7 @@ import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 import { compactar } from './compacto.js';
 
-export const VERSION_PANEL = '3.30.0';
+export const VERSION_PANEL = '3.31.0';
 export const FECHA_PANEL = '22/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -1796,7 +1796,8 @@ function vCostos() {
   const kw = x => x == null ? 'Sin dato' : x.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' kW';
   const kwhTxt = x => x == null ? 'Sin dato' : numFmt.format(Math.round(x * 10) / 10) + ' kWh';
   const hTxt = x => numFmt.format(Math.round(x * 10) / 10) + ' h';
-  const FUENTE = { medido: 'calculado con el medidor', manual: 'cargado a mano' };
+  const FUENTE = { medido: 'calculado con el medidor', manual: 'cargado a mano', estimado: 'estimado' };
+  const consumo = (usado, calc, fuente) => `${kw(usado)} · ${FUENTE[fuente]}${fuente === 'manual' && calc != null ? ` · el medidor da ${kw(calc)}` : ''}`;
   const editable = S.rol === 'admin' || S.rol === 'demo';
   let h = '<div class="grid">';
   for (const m of maqs) {
@@ -1814,7 +1815,7 @@ function vCostos() {
       ${avisos.map(a => `<p class="aviso-c">${esc(a)}</p>`).join('')}
       <div class="prod-kpis">
         ${caja('ciclo', 'Ingreso', pesos(c.ingreso), `${c.ventas} ventas · ${numFmt.format(Math.round(c.kg))} kg${c.comision || c.devuelto ? ' · descontadas comisiones y devoluciones' : ''}`)}
-        ${caja('lleno', 'Electricidad', c.costoElec != null ? pesos(c.costoElec) : 'Sin dato', `${kwhTxt(c.kwh)}${c.precio ? ' a ' + pesos(c.precio) + '/kWh' : ''}`)}
+        ${caja('lleno', 'Electricidad', c.costoElec != null ? pesos(c.costoElec) : 'Sin dato', `${kwhTxt(c.kwh)}${c.precio ? ' a ' + pesos(c.precio) + '/kWh' : ''}${mod.fuente.marcha === 'estimado' ? ' · consumo estimado' : ''}`)}
         ${caja('lleno', 'Bolsas', c.costoBolsas != null ? pesos(c.costoBolsas) : 'Sin dato', `${numFmt.format(c.bolsas)} bolsas${c.bolsaPrecio != null ? ' a ' + pesos(c.bolsaPrecio) : ''}`)}
         ${caja('falla', 'Costo total', pesos(c.costo), c.completo ? 'electricidad + bolsas' : 'incompleto: faltan datos')}
         ${caja('marcha', 'Ganancia real', pesos(c.ganancia), c.margen != null ? pctFmt.format(c.margen) + ' del ingreso' : '—')}
@@ -1828,21 +1829,21 @@ function vCostos() {
       ${boton}`, { ancha: true, extra: '',
       ayuda: 'Ingreso = lo cobrado menos comisiones de Mercado Pago y devoluciones. Electricidad = horas en marcha × consumo en marcha + horas paradas × consumo en stand by, por el precio del kWh. Bolsas = bolsas vendidas × costo de la bolsa.' });
     // 2) modelo de consumo
-    const tablaT = mod.tramos.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th class="num">kWh medidos</th><th class="num">Marcha</th><th class="num">Parada</th><th class="num">kWh del modelo</th><th>Nota</th></tr></thead><tbody>${mod.tramos.map(t => {
-      const est = mod.kwMarcha != null ? mod.kwMarcha * t.hMarcha + (mod.kwStandby ?? 0) * t.hParada : null;
-      return `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${C.fechaHoraTxt(t.hasta)}</td><td class="num">${numFmt.format(Math.round(t.kwh * 10) / 10)}</td><td class="num">${hTxt(t.hMarcha)}</td><td class="num">${hTxt(t.hParada)}</td>
-        <td class="num">${est != null && t.valido ? numFmt.format(Math.round(est * 10) / 10) : '—'}</td><td>${esc(t.motivo || '')}</td></tr>`; }).join('')}</tbody></table></div>`
+    const tablaT = mod.tramos.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Desde</th><th>Hasta</th><th class="num">kWh medidos</th><th class="num">Marcha</th><th class="num">Parada</th><th class="num">Apagada</th><th class="num">kWh del modelo</th><th>Nota</th></tr></thead><tbody>${mod.tramos.map(t => {
+      const est = mod.kwMarcha * t.hMarcha + mod.kwStandby * t.hParada;
+      return `<tr><td>${C.fechaHoraTxt(t.desde)}</td><td>${C.fechaHoraTxt(t.hasta)}</td><td class="num">${numFmt.format(Math.round(t.kwh * 10) / 10)}</td><td class="num">${hTxt(t.hMarcha)}</td><td class="num">${hTxt(t.hParada)}</td><td class="num">${t.hApagada ? hTxt(t.hApagada) : '—'}</td>
+        <td class="num">${t.valido ? numFmt.format(Math.round(est * 10) / 10) : '—'}</td><td>${esc(t.motivo || '')}</td></tr>`; }).join('')}</tbody></table></div>`
       : '<div class="vacio">Todavía no hay dos lecturas del medidor</div>';
     h += tarjeta('Consumo eléctrico de la máquina' + titulo, `
       ${mod.aviso ? `<p class="aviso-c">${esc(mod.aviso)}</p>` : ''}
       <div class="app-filas">
-        <div class="app-fila azul"><span class="et">En producción (fabricando)</span><span class="val dato">${kw(mod.kwMarcha)}${mod.fuente.marcha ? ' · ' + FUENTE[mod.fuente.marcha] : ''}</span></div>
-        <div class="app-fila azul"><span class="et">En stand by (parada)</span><span class="val dato">${kw(mod.kwStandby)}${mod.fuente.standby ? ' · ' + FUENTE[mod.fuente.standby] : ''}</span></div>
+        <div class="app-fila azul"><span class="et">En producción (fabricando)</span><span class="val dato">${consumo(mod.kwMarcha, mod.kwMarchaCalc, mod.fuente.marcha)}</span></div>
+        <div class="app-fila azul"><span class="et">En stand by (parada)</span><span class="val dato">${consumo(mod.kwStandby, mod.kwStandbyCalc, mod.fuente.standby)}</span></div>
         <div class="app-fila azul"><span class="et">Precio del kWh</span><span class="val dato">${c.precio ? pesos(c.precio) : 'Sin dato'}</span></div>
         <div class="app-fila azul"><span class="et">Costo de la bolsa</span><span class="val dato">${c.bolsaPrecio != null ? pesos(c.bolsaPrecio) : 'Sin dato'}</span></div>
       </div>
       <h3>Lecturas del medidor</h3>${tablaT}${boton}`, { ancha: true,
-      ayuda: 'Con dos lecturas del medidor y las horas en marcha y paradas que anotó la máquina entre medio se calcula el consumo. Con un solo tramo hace falta el consumo en stand by; con dos o más tramos en momentos distintos (uno con mucha fabricación y otro con el depósito lleno) se calculan los dos.' });
+      ayuda: 'Con dos lecturas del medidor y las horas en marcha y paradas que anotó la máquina entre medio se calcula el consumo. El consumo en stand by se mide solo si hay tramos bien distintos (uno con mucha fabricación y otro con el depósito lleno); mientras tanto se usa el cargado a mano o el estimado. Las horas marcadas como «apagada» cuentan como consumo cero.' });
     // 3) por día
     const dias = [];
     for (let d = C.inicioDia(r.desde); d < Math.min(r.hasta, t0); d += C.DIA) {
@@ -1873,7 +1874,7 @@ function tortaCostos(c) {
     ${nota.map(n => `<p class="ayuda">${esc(n)}</p>`).join('')}`;
 }
 function formCostos(id) {
-  const m = S.maquinas[id] || {}, c = m.costos || {}, v = k => c[k] ?? '';
+  const m = S.maquinas[id] || {}, c = m.costos || {}, v = k => c[k] ?? '', kwDef = C.CONSUMO_DEFECTO;
   const ls = (c.lecturas || []).slice().sort((a, b) => b.ms - a.ms);
   abrirModal(`<h2>Costos · ${esc(m.nombre || id)}</h2>
     <form id="form-costos" class="form" data-id="${esc(id)}">
@@ -1883,9 +1884,12 @@ function formCostos(id) {
       <label>Fecha y hora<input name="l_ms" type="datetime-local" value=""></label>
       <label>kWh que marca el medidor<input name="l_kwh" inputmode="decimal" placeholder="Ej. 12345,6"></label>
       <label style="grid-column:1/-1">Nota (opcional)<input name="l_nota" maxlength="120" placeholder="Ej. depósito lleno, máquina parada"></label>
-      ${ls.length ? `<div style="grid-column:1/-1"><h3>Lecturas cargadas</h3>${ls.map(l => `<label class="check"><input type="checkbox" name="borrar" value="${l.ms}"> Borrar ${C.fechaHoraTxt(l.ms)} · ${numFmt.format(l.kwh)} kWh${l.nota ? ' · ' + esc(l.nota) : ''}</label>`).join('')}</div>` : ''}
+      <label class="check" style="grid-column:1/-1"><input type="checkbox" name="l_apagada" value="1"> En los cortes de conexión desde la lectura anterior, la máquina estuvo apagada</label>
+      ${ls.length ? `<div style="grid-column:1/-1"><h3>Lecturas cargadas</h3>${ls.map((l, i) => `<p><b>${C.fechaHoraTxt(l.ms)} · ${numFmt.format(l.kwh)} kWh</b>${l.nota ? ' · ' + esc(l.nota) : ''}</p>
+        ${i < ls.length - 1 ? `<label class="check"><input type="checkbox" name="apagada" value="${l.ms}"${l.cortes_apagada === true ? ' checked' : ''}> Apagada en los cortes desde la lectura anterior</label>` : ''}
+        <label class="check"><input type="checkbox" name="borrar" value="${l.ms}"> Borrar esta lectura</label>`).join('')}</div>` : ''}
       <details data-persist="costos-manual" style="grid-column:1/-1"><summary>Cargar el consumo a mano (opcional)</summary>
-        <p class="ayuda">Si lo dejás vacío se calcula con las lecturas. Con una sola pareja de lecturas hace falta el de stand by.</p>
+        <p class="ayuda">Si lo dejás vacío se calcula con las lecturas. Lo que no se pueda medir usa el estimado de una ICE-450: ${kwDef.kw_marcha.toLocaleString('es-AR')} kW en producción y ${kwDef.kw_standby.toLocaleString('es-AR')} kW en stand by.</p>
         <label>En producción (kW)<input name="kw_marcha" inputmode="decimal" value="${esc(v('kw_marcha'))}"></label>
         <label>En stand by (kW)<input name="kw_standby" inputmode="decimal" value="${esc(v('kw_standby'))}"></label>
       </details>
@@ -2993,13 +2997,14 @@ document.addEventListener('submit', async e => {
       const id = f.dataset.id, ant = S.maquinas[id]?.costos || {};
       const num = k => { const v = String(fd.get(k) ?? '').trim().replace(',', '.'); if (v === '') return null; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error('Revisá el valor de ' + k.replace(/_/g, ' ')); return n; };
       const borrar = new Set(fd.getAll('borrar').map(Number));
-      const lecturas = (ant.lecturas || []).filter(l => !borrar.has(l.ms));
+      const apagada = new Set(fd.getAll('apagada').map(Number));
+      const lecturas = (ant.lecturas || []).filter(l => !borrar.has(l.ms)).map(l => ({ ...l, cortes_apagada: apagada.has(l.ms) }));
       const ms = deLocal(fd.get('l_ms')), kwh = num('l_kwh');
       if (kwh != null || fd.get('l_ms')) {
         if (ms == null || kwh == null) throw new Error('Para agregar una lectura cargá la fecha, la hora y los kWh del medidor');
         if (ms > ahora() + 5 * 60000) throw new Error('La lectura no puede ser futura');
         if (lecturas.some(l => l.ms === ms)) throw new Error('Ya hay una lectura con esa fecha y hora');
-        lecturas.push({ ms, kwh, nota: String(fd.get('l_nota') || '').trim().slice(0, 120), quien: S.email, cargado_ms: ahora() });
+        lecturas.push({ ms, kwh, nota: String(fd.get('l_nota') || '').trim().slice(0, 120), quien: S.email, cargado_ms: ahora(), cortes_apagada: fd.get('l_apagada') === '1' });
       }
       lecturas.sort((a, b) => a.ms - b.ms);
       await guardarMaquina(id, { costos: { precio_kwh: num('precio_kwh'), costo_bolsa: num('costo_bolsa'), kw_marcha: num('kw_marcha'), kw_standby: num('kw_standby'), lecturas } });

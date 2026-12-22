@@ -262,10 +262,10 @@ test('con costos incompletos el retorno neto igual se calcula y nombra lo que fa
   assert.equal(vacia.costos.ganancia, 98500);
   assert.equal(vacia.costos.completo, false);
   assert.deepEqual(vacia.costos.faltan, [
-    'el precio del kWh', 'el costo de la bolsa', 'el consumo de la máquina (lecturas del medidor)',
+    'el precio del kWh', 'el costo de la bolsa',
   ]);
   assert.equal(C.notaFaltanCostos(vacia.costos.faltan),
-    'Falta cargar el precio del kWh, el costo de la bolsa y el consumo de la máquina (lecturas del medidor) en Costos: el retorno real puede ser más largo.');
+    'Falta cargar el precio del kWh y el costo de la bolsa en Costos: el retorno real puede ser más largo.');
 });
 
 test('si el neto mensual no es positivo no hay meses y la tarjeta se muestra igual en una máquina real', () => {
@@ -289,7 +289,7 @@ test('el panel 3.23.0 arma la tarjeta, el formulario y la versión', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
   const calc = readFileSync(new URL('../calculos.js', import.meta.url), 'utf8');
-  assert.match(app, /VERSION_PANEL = '3\.30\.0'/);
+  assert.match(app, /VERSION_PANEL = '3\.31\.0'/);
   assert.match(app, /Precio contado sin IVA \(USD, para el retorno; se le suma IVA 10,5%\)/);
   assert.match(app, /placeholder="23500"/);
   assert.match(app, /Al ritmo promedio desde la instalación/);
@@ -317,6 +317,6 @@ test('el panel 3.23.0 arma la tarjeta, el formulario y la versión', () => {
   assert.match(calc, /RETORNO_MAX_MESES/);
   assert.match(calc, /costosHielo\(maq, lista, o\.eventos \|\| \[\], desde, ahora, ahora, o\.extra \|\| \{\}\)/);
   assert.match(calc, /desde = desdeOperacion\(desde, corte\)/);
-  assert.match(html, /app\.js\?v=3\.30\.0/);
-  assert.match(sw, /const VERSION = 'sw-3\.30\.0'/);
+  assert.match(html, /app\.js\?v=3\.31\.0/);
+  assert.match(sw, /const VERSION = 'sw-3\.31\.0'/);
 });

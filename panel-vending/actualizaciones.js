@@ -5,6 +5,14 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '22/12/2026', version: '3.31.0', partes: ['Panel'], respaldo: '20261222-1515-antes-de-3310-consumo-electrico', titulo: 'Costos: consumo eléctrico medido con el medidor',
+    cambios: [
+      'Cada lectura del medidor tiene una casilla para marcar que en los cortes de conexión la máquina estuvo apagada: esas horas cuentan como consumo cero. Sin marcarla, un período con muchos cortes no se usa, como hasta ahora.',
+      'Las máquinas sin mediciones propias usan el consumo estimado de una ICE-450: 2,85 kW en producción y 0,2 kW parada. Se muestra como «estimado». Sale del medidor de la 07; el de parada todavía es supuesto.',
+      'Si el consumo cargado a mano no coincide con el que da el medidor, el panel muestra los dos y avisa.',
+      'El consumo parada se calcula solo cuando hay períodos bien distintos entre sí; si no, se usa el estimado y se explica qué lectura falta. Los períodos con menos de 3 horas encendida no se usan.',
+      'En la 07 se cargaron las lecturas del 04/12, 12/12 y 22/12 y se quitaron los 2 y 0,2 kW puestos a mano. El consumo en producción pasa de 2,00 a 2,80 kW, así que la electricidad y la ganancia cambian también en los días pasados.',
+    ] },
   { fecha: '22/12/2026', version: '3.30.0', partes: ['Panel', 'Avisos'], respaldo: '20261222-0951-antes-de-3300-stock-falta-hielo', titulo: 'Stock de hielo: cuenta lo que se fabrica con «Falta hielo» encendido',
     cambios: [
       'Cuando aparece «Falta hielo» el stock va a 0 y desde ahí suma cada tanda que termina, aunque el aviso siga encendido. Antes quedaba en 0 hasta que se apagaba, y el panel mostraba 0 mientras la máquina ya vendía. Los avisos repetidos no lo vuelven a 0.',

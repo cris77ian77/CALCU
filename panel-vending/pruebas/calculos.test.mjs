@@ -174,8 +174,10 @@ test('costos: consumo en marcha y stand by desde las lecturas del medidor', () =
   const m = C.modeloConsumo({ lecturas: lect }, evs);
   assert.equal(m.metodo, 'medido'); assert.equal(m.validos, 2);
   assert.ok(Math.abs(m.kwMarcha - 2) < 1e-9 && Math.abs(m.kwStandby - 0.2) < 1e-9);
-  // un solo tramo: sin stand by no se puede; con stand by cargado se despeja la marcha
-  assert.equal(C.modeloConsumo({ lecturas: lect.slice(0, 2) }, evs).kwMarcha, null);
+  // un solo tramo: sin stand by cargado se usa el estimado; con stand by cargado, ese
+  const m0 = C.modeloConsumo({ lecturas: lect.slice(0, 2) }, evs);
+  assert.equal(m0.fuente.standby, 'estimado'); assert.equal(m0.fuente.marcha, 'medido'); assert.ok(Math.abs(m0.kwMarcha - 2) < 1e-9);
+  assert.match(m0.aviso, /stand by no está medido/);
   const m1 = C.modeloConsumo({ lecturas: lect.slice(0, 2), kw_standby: 0.2 }, evs);
   assert.equal(m1.metodo, 'medido_con_standby'); assert.ok(Math.abs(m1.kwMarcha - 2) < 1e-9);
   // costos del día: 6 h marcha · 2 kW + 18 h parada · 0,2 kW = 15,6 kWh
@@ -186,6 +188,50 @@ test('costos: consumo en marcha y stand by desde las lecturas del medidor', () =
   assert.equal(c.costoBolsas, 100); assert.equal(c.ingreso, 5970);
   assert.ok(Math.abs(c.ganancia - (5970 - 1660)) < 1e-6);
   assert.ok(Math.abs(c.porKg.costo - 1660 / 6) < 1e-6);
+});
+
+test('consumo: sin lecturas usa el estimado de una ICE-450 y lo avisa', () => {
+  const H = 3600000, t0 = AR('2026-12-01T00:00:00'), evs = [{ ms: t0, codigo: '041' }, { ms: t0 + 4 * H, codigo: '051' }];
+  for (const costos of [null, {}, { precio_kwh: 100 }]) {
+    const m = C.modeloConsumo(costos, evs);
+    assert.deepEqual([m.kwMarcha, m.kwStandby], [C.CONSUMO_DEFECTO.kw_marcha, C.CONSUMO_DEFECTO.kw_standby]);
+    assert.deepEqual(m.fuente, { marcha: 'estimado', standby: 'estimado' }); assert.match(m.aviso, /estimado/);
+  }
+  const c = C.costosHielo({ costos: { precio_kwh: 100 } }, [], evs, t0, t0 + 24 * H, t0 + 30 * H);
+  assert.ok(Math.abs(c.kwh - (4 * 2.85 + 20 * 0.2)) < 1e-9);
+});
+
+test('consumo: los cortes de conexión marcados como apagada cuentan cero; sin marcar, el tramo no sirve', () => {
+  const H = 3600000, t0 = AR('2026-12-01T00:00:00'), evs = [{ ms: t0, codigo: '041' }];
+  const extra = { cortes: [{ desde_ms: t0 + 10 * H, hasta_ms: t0 + 20 * H }] };
+  const con = ap => C.modeloConsumo({ kw_standby: 0.2, lecturas: [{ ms: t0, kwh: 0 }, { ms: t0 + 24 * H, kwh: 42, cortes_apagada: ap }] }, evs, extra);
+  const si = con(true), no = con(undefined);
+  assert.equal(si.validos, 1); assert.equal(si.tramos[0].hApagada, 10); assert.equal(si.tramos[0].hMarcha, 14); assert.ok(Math.abs(si.kwMarcha - 3) < 1e-9);
+  assert.equal(no.validos, 0); assert.match(no.tramos[0].motivo, /estuvo apagada/); assert.equal(no.fuente.marcha, 'estimado');
+});
+
+test('consumo: un tramo con la máquina encendida menos de 3 horas no se usa', () => {
+  const H = 3600000, t0 = AR('2026-12-01T00:00:00'), evs = [{ ms: t0, codigo: '041' }];
+  const m = C.modeloConsumo({ kw_standby: 0.2, lecturas: [{ ms: t0, kwh: 0 }, { ms: t0 + H, kwh: 1 }, { ms: t0 + 21 * H, kwh: 61 }] }, evs);
+  assert.equal(m.validos, 1); assert.match(m.tramos[0].motivo, /muy pocas horas/); assert.ok(Math.abs(m.kwMarcha - 3) < 1e-9);
+});
+
+test('consumo: con proporciones parecidas no inventa el stand by; unas horas con el depósito lleno alcanzan para medirlo', () => {
+  const H = 3600000, t0 = AR('2026-12-01T00:00:00'), evs = [], lect = [{ ms: t0, kwh: 0 }];
+  let t = t0, kwh = 0;
+  const tramo = (marcha, parada, medido) => {
+    evs.push({ ms: t, codigo: '041' }); if (parada) evs.push({ ms: t + marcha * H, codigo: '051' });
+    t += (marcha + parada) * H; kwh += medido; lect.push({ ms: t, kwh });
+  };
+  tramo(49.4, 81.3, 148.9); tramo(76.8, 157, 257.5);          // los dos tramos reales de la 07
+  const m = C.modeloConsumo({ lecturas: lect }, evs);
+  assert.equal(m.kwStandbyCalc, null); assert.equal(m.fuente.standby, 'estimado'); assert.equal(m.kwStandby, 0.2);
+  assert.ok(m.kwMarcha > 2.75 && m.kwMarcha < 2.95, String(m.kwMarcha));
+  const manual = C.modeloConsumo({ lecturas: lect, kw_marcha: 2, kw_standby: 0.2 }, evs);
+  assert.equal(manual.kwMarcha, 2); assert.match(manual.aviso, /el medidor da 2,8\d kW y está cargado 2,00 a mano/);
+  evs.push({ ms: t, codigo: '051' }); lect.push({ ms: t + 5 * H, kwh: kwh + 1.5 });   // 5 h con el depósito lleno a 0,3 kW
+  const f = C.modeloConsumo({ lecturas: lect }, evs);
+  assert.equal(f.fuente.standby, 'medido'); assert.ok(Math.abs(f.kwStandby - 0.3) < 0.03, String(f.kwStandby)); assert.ok(f.kwMarcha > 2.5 && f.kwMarcha < 2.85, String(f.kwMarcha));
 });
 
 test('consolidar: importe distinto o fuera de tiempo no se empareja; cobro sin registro pide atención', () => {
