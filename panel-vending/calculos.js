@@ -369,9 +369,14 @@ const H = 3600000;
  *  el stock actual, las correcciones en cada aviso (cuánto se equivocó el modelo) y el balance desde el último aviso. */
 // Reglas (pedido de Cristian, 04/12/2026):
 //  - Solo fabrica cuando el estado dice «Fabricando hielo» y la máquina está conectada (desenchufada no se cuenta).
-//  - Mientras la máquina dice «Falta hielo», el depósito está en 0 (aunque ya esté fabricando): recién cuando se apaga el aviso empieza a sumar.
+//  - «Falta hielo» es 0 en el momento en que aparece. Desde ahí suma cada tanda que termina, aunque el aviso siga prendido (22/12/2026: antes
+//    quedaba en 0 hasta que se apagaba, y el modelo mostraba 0 mientras la 07 vendía). Los 061 repetidos no vuelven a 0.
+//    Si ya tendría que haber más de FALTA_TANDAS_MAX tandas y el aviso sigue prendido, el hielo no está cayendo (la 06 estuvo 10 días
+//    «fabricando» con «Falta hielo»): queda en 0 hasta que el aviso se apague.
 //  - Cuando dice «Depósito de hielo lleno», está al 100 %; desde ahí, con la máquina parada, corre el derretimiento por temperatura.
 // extra.estados: cambios de estado guardados por el servidor (vending_estados) · extra.cortes: tramos sin conexión de la placa.
+/** Hielo máximo creíble con «Falta hielo» prendido, en tandas (en la 07 el aviso se apaga al caer la segunda) · sin kg por tanda: parte de la capacidad. */
+export const FALTA_TANDAS_MAX = 2, FALTA_CAP_MAX = 0.2;
 /** Ventana para unir el aviso del evento y el del estado (p. ej. «Depósito lleno» y «Depósito lleno (estado)»). */
 export const DEDUP_AVISOS_MS = 5 * 60000;
 /** Avisos del mismo tipo a menos de `ventanaMs` cuentan como uno: se queda el primero. «Depósito lleno» y «Depósito lleno (estado)» son el mismo tipo. */
@@ -386,6 +391,13 @@ export function deduplicarAvisos(anclas, ventanaMs = DEDUP_AVISOS_MS) {
   return out;
 }
 
+/** Momento de una venta para el balance: la que vacía el depósito queda anotada 0,14 s después del 061 («Falta hielo» es lo que quedó tras
+ *  entregarla), así que va antes del aviso. vacios: momentos de esos avisos. */
+export const VENTA_TRAS_VACIO_MS = 2000;
+export function momentoVenta(ms, vacios) {
+  const a = vacios.find(x => ms > x && ms - x <= VENTA_TRAS_VACIO_MS);
+  return a == null ? ms : a;
+}
 /** Avisos de depósito (lleno = capacidad, vacío = 0), unificados si el evento y el estado llegan juntos. */
 export function avisosDeposito(params, eventos, ahora = Date.now(), estado = null, extra = {}) {
   const C = params.capacidad_kg;
@@ -404,7 +416,10 @@ export function avisosDeposito(params, eventos, ahora = Date.now(), estado = nul
   }
   // a igual instante, el evento va antes que el estado, para que al unificar quede el aviso original
   anclas.sort((a, b) => a.ms - b.ms || (a.origen === b.origen ? 0 : a.origen === 'evento' ? -1 : 1));
-  return { avisos: deduplicarAvisos(anclas), hist };
+  // repetido: el estado ya venía diciendo «Falta hielo» cuando llegó otro 061 (la máquina lo repite al caer cada tanda mientras sigue vacía)
+  const avisos = deduplicarAvisos(anclas);
+  for (const a of avisos) if (a.tipo === 'vacio' && a.origen === 'evento') { let f = false; for (const e of hist) { if (e.ms >= a.ms) break; f = e.falta; } if (f) a.repetido = true; }
+  return { avisos, hist };
 }
 
 // ---------- huecos: apagada o sin conexión más de 15 minutos ----------
@@ -534,6 +549,8 @@ export function intervalosProduccion(params, eventos, ventas, ahora = Date.now()
   if (typeof temp !== 'function') return [];
   const { avisos, hist } = avisosDeposito(params, eventos, ahora, extra.estado || null, extra);
   if (avisos.length < 2) return [];
+  const anclas = avisos.filter(a => !a.repetido);
+  const vacios = anclas.filter(a => a.tipo === 'vacio').map(a => a.ms);
   const huecos = huecosStock(extra, ahora);
   const tramos = produccion(eventos, avisos[0].ms, ahora + 1, ahora + 1, extra).tramos;
   const vs = ventas.filter(v => v.fecha_ms != null && esComercial(v));
@@ -541,13 +558,14 @@ export function intervalosProduccion(params, eventos, ventas, ahora = Date.now()
   const ignorarSinRegistro = extra.ignorarSinRegistro ?? AJUSTE_PROD.ignorarSinRegistro;
   const out = [];
   let jT = 0, jH = 0;
-  for (let i = 0; i < avisos.length - 1; i++) {
-    const a = avisos[i], b = avisos[i + 1];
-    if (!(b.ms > a.ms) || (a.tipo === 'vacio' && b.tipo === 'vacio')) continue;
+  for (let i = 0; i < anclas.length - 1; i++) {
+    const a = anclas[i], b = anclas[i + 1];
+    if (!(b.ms > a.ms)) continue;
     if (huecos.some(h => h.desde < b.ms && h.hasta > a.ms)) continue;
     let vendido = 0, sinPeso = false;
     for (const v of vs) {
-      if (v.fecha_ms <= a.ms || v.fecha_ms > b.ms) continue;
+      const msV = momentoVenta(v.fecha_ms, vacios);
+      if (msV <= a.ms || msV > b.ms) continue;
       if (v.kg_origen === 'maquina') vendido += v.kg > 0 ? v.kg : 0;
       // cobrado y la máquina no lo registró: no salió hielo (13/12, Cristian), no toca el stock ni corta el intervalo
       else if (!ignorarSinRegistro && !pesadas.some(ms => Math.abs(ms - v.fecha_ms) <= VENTA_DOBLE_MS)) { sinPeso = true; break; }
@@ -569,7 +587,8 @@ export function intervalosProduccion(params, eventos, ventas, ahora = Date.now()
       while (jT > 0 && tramos[jT].desde > t) jT--;
       while (jH < hist.length && hist[jH].ms <= t) jH++;
       while (jH > 0 && hist[jH - 1].ms > t) jH--;
-      if (jH > 0 && hist[jH - 1].falta) continue;        // con «Falta hielo» el depósito está en 0: no suma ni derrite
+      // con «Falta hielo» prendido se cuentan hasta FALTA_TANDAS_MAX tandas, igual que en el stock (sin tandas medidas, ninguna)
+      if (jH > 0 && hist[jH - 1].falta && (!minutos || tandas + corrida >= FALTA_TANDAS_MAX)) continue;
       const T = temp(t);
       if (T == null || !Number.isFinite(T)) { sinT = true; break; }
       const tr = tramos[jT];
@@ -785,14 +804,19 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   // puntos donde cambia algo, en orden: cambio de marcha/parada, venta, aviso, falta hielo, hueco
   const pts = [];
   for (const t of prod.tramos) pts.push({ ms: t.desde, tipo: 'tramo', estado: t.estado });
-  for (const v of ventas) if (esKgMaquina(v) && v.fecha_ms > ini.ms && v.fecha_ms <= ahora) pts.push({ ms: v.fecha_ms, tipo: 'venta', kg: v.kg });
+  const vacios = avisos.filter(a => a.tipo === 'vacio').map(a => a.ms);
+  for (const v of ventas) {
+    if (!esKgMaquina(v) || v.fecha_ms > ahora) continue;
+    const ms = momentoVenta(v.fecha_ms, vacios);
+    if (ms > ini.ms) pts.push({ ms, tipo: 'venta', kg: v.kg });
+  }
   for (const a of avisos) if (a.ms > ini.ms) pts.push({ ...a, tipo: 'ancla', ancla: a.tipo });
   for (const e of hist) if (e.ms > ini.ms) pts.push({ ms: e.ms, tipo: 'falta', on: e.falta });
   for (const hu of huecos) { pts.push({ ms: Math.max(hu.desde, ini.ms), tipo: 'hueco', hu }); pts.push({ ms: hu.hasta, tipo: 'hueco_fin', hu }); }
   if (cortaHora) for (let x = Math.floor(ini.ms / H) * H + H; x < ahora; x += H) pts.push({ ms: x, tipo: 'hora' });   // temperatura y producción cambian cada hora
   pts.push({ ms: ahora, tipo: 'fin' });
   // a igual instante: el tramo y la falta de hielo primero, después el fin de un hueco, los avisos y por último el comienzo de un hueco
-  const orden = { tramo: 0, falta: 1, hueco_fin: 2, hueco: 4 };
+  const orden = { tramo: 0, falta: 1, hueco_fin: 2, venta: 2.5, hueco: 4 };
   pts.sort((a, b) => a.ms - b.ms || (orden[a.tipo] ?? 3) - (orden[b.tipo] ?? 3));
   // s = stock mostrado (entre 0 y la capacidad) · libre = el mismo balance sin topes: con él se mide el error en cada aviso
   // (si no, al tocar el tope el modelo parecería acertar siempre)
@@ -806,14 +830,15 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   const sobranteLleno = extra.sobranteLleno ?? AJUSTE_PROD.sobranteLleno;
   // con tandas: el hielo cae al terminar cada tanda (escalón de kg por tanda), no de a poco
   const tanda = tabla && tabla.tanda && typeof temp === 'function' ? tabla.tanda : null;
+  const topeFalta = Math.min(C, tanda ? FALTA_TANDAS_MAX * tanda.kg : params.kg_tanda > 0 ? FALTA_TANDAS_MAX * params.kg_tanda : FALTA_CAP_MAX * C);
+  let trabada = false;                                             // «Falta hielo» que no se apaga aunque ya tendría que haber hielo
+  const revisarFalta = () => { if (falta && (trabada || s > topeFalta + 1e-6)) { trabada = true; s = libre = 0; } };
   let prog = 0;                                                    // parte de la tanda en curso ya hecha (0 a 1)
   const retomar = (ms, kg, a) => { sabe = true; s = libre = kg; ancla = a; bal = balNuevo(); serie.push({ ms, kg }); const u = sinDato[sinDato.length - 1]; if (u && u.hasta == null) u.hasta = ms; };
   const avanzar = hasta2 => {
     if (hasta2 <= t) return;
     if (!sabe) { t = hasta2; return; }
-    // mientras la máquina dice «Falta hielo» el depósito está en 0: no suma lo fabricado ni resta derretimiento.
     // «Depósito lleno» es el 100 % en el momento del aviso (ancla); después, parada, corre el derretimiento por temperatura.
-    if (falta) { s = libre = 0; t = hasta2; serie.push({ ms: t, kg: s }); return; }
     const M = derretimientoEn(params, temp, t);                    // constante en el tramo: los tramos no cruzan el cambio de hora
     // derretimiento según el hielo que hay (13/12): M es con el depósito lleno; con la mitad se derrite la mitad y vacío, nada
     // (en un tramo sin fabricar baja de a poco: s × (1 − e^(−M/C·dt)))
@@ -826,7 +851,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
         bal.derretido += Math.min(d, s); bal.horasMarcha += dt;
         libre = Math.max(Math.min(libre, 0), libre - d);
         s = Math.max(0, s - d); prog += (tope - t) / dur; t = tope; serie.push({ ms: t, kg: s });
-        if (prog >= 1 - 1e-9) { prog = 0; libre += tanda.kg; bal.producido += tanda.kg; s = Math.min(C, s + tanda.kg); serie.push({ ms: t, kg: s }); }
+        if (prog >= 1 - 1e-9) { prog = 0; libre += tanda.kg; bal.producido += tanda.kg; s = Math.min(C, s + tanda.kg); revisarFalta(); serie.push({ ms: t, kg: s }); }
       }
       return;
     }
@@ -844,7 +869,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
     let nuevo = s + r * dt;
     if (nuevo > C && r > 0) { serie.push({ ms: t + (C - s) / r * H, kg: C }); nuevo = C; }       // el modelo llega a lleno antes que la máquina
     else if (nuevo < 0 && r < 0) { serie.push({ ms: t + (s / -r) * H, kg: 0 }); nuevo = 0; }
-    s = Math.min(C, Math.max(0, nuevo)); t = hasta2; serie.push({ ms: t, kg: s });
+    s = Math.min(C, Math.max(0, nuevo)); revisarFalta(); t = hasta2; serie.push({ ms: t, kg: s });
   };
   for (const p of pts) {
     avanzar(p.ms);
@@ -856,9 +881,10 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
       enHueco = false;
       // vuelve diciendo «Falta hielo»: el depósito está en 0, eso sí se sabe
       if (!sabe && falta) retomar(p.ms, 0, { ms: p.ms, kg: 0, tipo: 'vacio', origen: 'estado' });
-    } else if (p.tipo === 'falta') { falta = p.on; prog = 0; if (falta && sabe) { s = libre = 0; serie.push({ ms: p.ms, kg: 0 }); } }
+    } else if (p.tipo === 'falta') { falta = p.on; if (!falta) trabada = false; }     // el 0 lo pone el aviso (ancla), que llega junto
     else if (p.tipo === 'venta') { if (!sabe) continue; s = Math.max(0, s - p.kg); libre -= p.kg; bal.vendido += p.kg; bal.ventas++; serie.push({ ms: p.ms, kg: s }); }
     else if (p.tipo === 'ancla') {
+      if (sabe && p.repetido) continue;           // sigue siendo la misma falta de hielo
       if (enHueco) continue;                      // un aviso en medio del hueco no alcanza: sigue sin saberse
       const a = { ms: p.ms, kg: p.kg, tipo: p.ancla, origen: p.origen };
       if (!sabe) { retomar(p.ms, p.kg, a); continue; }
@@ -886,7 +912,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   const base = { ms: ahora, estado: est, falta, derretimiento_kg_h: derretimientoEn(params, temp, ahora) };
   return { params, sinAncla: false, serie: enPeriodo, serieCompleta: serie, tramos: prod.tramos,
     correcciones: correcciones.filter(c => c.ms >= desde && c.ms <= fin),
-    actual: sabe ? { ...base, kg: Math.min(C, s), pct: C ? Math.min(1, s / C) : null, margen: falta ? 0 : margen }
+    actual: sabe ? { ...base, kg: Math.min(C, s), pct: C ? Math.min(1, s / C) : null, margen }
       : { ...base, kg: null, pct: null, margen: null, desconocido: true, hueco },
     ancla, balance: sabe ? bal : null, huecos, sinDato: sinDato.filter(u => u.hasta > desde && u.desde < fin),
     conTemp, conTabla: !!(tabla && typeof temp === 'function') };

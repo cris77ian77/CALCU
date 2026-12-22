@@ -5,6 +5,14 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '22/12/2026', version: '3.30.0', partes: ['Panel', 'Avisos'], respaldo: '20261222-0951-antes-de-3300-stock-falta-hielo', titulo: 'Stock de hielo: cuenta lo que se fabrica con «Falta hielo» encendido',
+    cambios: [
+      'Cuando aparece «Falta hielo» el stock va a 0 y desde ahí suma cada tanda que termina, aunque el aviso siga encendido. Antes quedaba en 0 hasta que se apagaba, y el panel mostraba 0 mientras la máquina ya vendía. Los avisos repetidos no lo vuelven a 0.',
+      'Si con el aviso encendido ya tendría que haber más de 2 tandas, el stock queda en 0 hasta que se apague: el hielo no está cayendo (le pasó a la 06).',
+      'La venta que vacía el depósito, que la máquina anota una fracción de segundo después del aviso, se descuenta antes. Los días con varias faltas de hielo también sirven para aprender los kg por tanda y el derretimiento.',
+      'Medido en la 07 desde el 05/12: el error al aparecer «Falta hielo» baja de 7,3 a 3,0 kg. El stock se recalcula entero, así que los gráficos de días pasados también cambian. Las ventas y los avisos ya enviados no se tocan.',
+      'Avisos por mail: «Poco hielo» y «Las tandas tardan más de 30 min» usan el mismo cálculo nuevo.',
+    ] },
   { fecha: '21/12/2026', version: '3.29.0', partes: ['Panel'], respaldo: '20261221-1755-antes-de-3290-vista-compacta-fabricante', titulo: 'Vista compacta en el panel del fabricante',
     cambios: [
       'Las explicaciones de cada tarjeta y de las ventanas de edición quedan detrás de un botón «Ver explicación» y se abren con un clic. Los datos y los avisos siguen a la vista.',

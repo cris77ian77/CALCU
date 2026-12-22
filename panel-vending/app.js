@@ -13,8 +13,8 @@ import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 import { compactar } from './compacto.js';
 
-export const VERSION_PANEL = '3.29.0';
-export const FECHA_PANEL = '21/12/2026';
+export const VERSION_PANEL = '3.30.0';
+export const FECHA_PANEL = '22/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
@@ -692,7 +692,7 @@ function avisar(t) { const a = $('#aviso'); a.textContent = t; a.hidden = false;
 
 let uiAbiertos = new Set();
 let uiScrolls = new Map();
-const listasAbiertas = new Set();                       // listas largas que el fabricante desplegó («Ver N más»)
+const listasAbiertas = new Set();                       // listas largas desplegadas («Ver N más»)
 // Vista compacta: solo el panel del fabricante (y la demo con &compacto, para probarla)
 function vistaCompacta() { return esFabricante() || (DEMO && paramsUrl.has('compacto')); }
 function compactarVista(root) { if (vistaCompacta()) compactar(root, listasAbiertas); }
@@ -1627,7 +1627,7 @@ function vStock() {
     const evs = eventosDe(m.id);
     const vs = todasVentas().filter(v => v.maquina_id === m.id);
     const hl = m.hielo || {}, val = hl.valores || {};
-    // estado actual (vale desde que cambió, hielo.estado_ms): «Falta hielo» = 0 mientras siga prendido · «Depósito lleno» = capacidad
+    // estado actual (vale desde que cambió, hielo.estado_ms): «Falta hielo» = 0 al aparecer · «Depósito lleno» = capacidad
     const estado = hl.estado_ms && val.S5 != null ? { ms: hl.estado_ms, lleno: val.S5 === 1, vacio: val.S6 === 1 } : null;
     const par0 = C.parametrosStock(m), temp = tempDe(par0), ex = extraHielo(m);
     const { par, parM, tablaP } = modeloStock(m, evs, vs, t0, estado, temp, ex);
@@ -1675,12 +1675,12 @@ function vStock() {
         <p class="st-estado-fila">Estado de la máquina ${chipEstadoStock(a.estado, a.falta)}</p>
         <div class="prod-kpis">
           ${caja('lleno', 'Hielo en el depósito', '~' + kgTxt(a.kg), `de ${kgTxt(par.capacidad_kg)} · ${pctFmt.format(a.pct)} · ±${kgTxt(Math.max(1, a.margen))}<div class="st-medidor"><span style="width:${Math.round(a.pct * 100)}%"></span></div>`)}
-          ${caja('ciclo', 'Último aviso de la máquina', esc(an.tipo === 'lleno' ? 'Lleno' : 'Vacío'), esc(anTxt))}
+          ${caja('ciclo', 'Último aviso de la máquina', esc(an.tipo === 'lleno' ? 'Lleno' : 'Vacío'), esc(anTxt) + (a.falta ? '. Sigue avisando «Falta hielo»' + (a.kg >= 0.5 ? ': los kg son lo que fabricó desde ese aviso' : '') : ''))}
           ${caja('marcha', 'Desde ese aviso', '+' + kgTxt(b.producido) + ' / −' + kgTxt(b.vendido + b.derretido), `fabricó ${kgTxt(b.producido)} en ${horasTxt(b.horasMarcha)} · vendió ${kgTxt(b.vendido, 1)} en ${b.ventas} ventas · se derritieron ${kgTxt(b.derretido)}`)}
           ${caja('falla', 'Si para de fabricar', sinFabricar != null ? '~' + horasTxt(sinFabricar) : '—', `vendiendo ${kgTxt(rit.kgH, 1)} por hora (promedio de 7 días) + ${kgTxt(mHay, 1)}/h de derretimiento (${esc(mTxt)})`)}
           ${caja('marcha', 'Si sigue fabricando', neto >= 0 ? 'Alcanza' : '~' + horasTxt(a.kg / -neto), siFabrica)}
           ${cajaBolsas}
-        </div>`, { ancha: true, clase: 'card-stock', ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (${st.conTabla && Thora != null && tablaP.tanda ? `de a una tanda de ${kgTxt(tablaP.tanda.kg, 1)}, que cae al terminar; con ${numFmt.format(Thora)} °C cada tanda tarda ${numFmt.format(Math.round(tablaP.tanda.minutos(Thora) * 10) / 10)} min, ${kgTxt(pAhora, 1)}/h` : st.conTabla && Thora != null ? `cada hora, los kg/h del tramo de esa temperatura en la tabla de abajo; ahora ${kgTxt(pAhora, 2)}/h${bandaAhora ? ` (${bandaAhora.desde}–${bandaAhora.hasta} °C)` : ''}` : `horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h, la producción cargada, hasta que llegue la temperatura`}) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(parM.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)} con el depósito lleno, y proporcionalmente menos con menos hielo; ahora ${kgTxt(mHay, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo». Mientras dice «Falta hielo» el depósito está en 0 (aunque ya esté fabricando). Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. ${reglaHueco} El margen crece con el tiempo desde el último aviso.` });
+        </div>`, { ancha: true, clase: 'card-stock', ayuda: `Ahora la máquina está <b>${a.falta ? 'con falta de hielo' : esc(C.ESTADO_PRODUCCION[a.estado] || 'sin dato').toLowerCase()}</b>. Es una estimación: hielo del último aviso + lo fabricado (${st.conTabla && Thora != null && tablaP.tanda ? `de a una tanda de ${kgTxt(tablaP.tanda.kg, 1)}, que cae al terminar; con ${numFmt.format(Thora)} °C cada tanda tarda ${numFmt.format(Math.round(tablaP.tanda.minutos(Thora) * 10) / 10)} min, ${kgTxt(pAhora, 1)}/h` : st.conTabla && Thora != null ? `cada hora, los kg/h del tramo de esa temperatura en la tabla de abajo; ahora ${kgTxt(pAhora, 2)}/h${bandaAhora ? ` (${bandaAhora.desde}–${bandaAhora.hasta} °C)` : ''}` : `horas en marcha × ${kgTxt(par.produccion_kg_h, 2)}/h, la producción cargada, hasta que llegue la temperatura`}) − lo vendido (pesado por la máquina) − lo derretido${conTemp ? ` (cada hora: ${kFmt(parM.derretimiento_kg_h_c)} kg × la temperatura de ${esc(lugar)} con el depósito lleno, y proporcionalmente menos con menos hielo; ahora ${kgTxt(mHay, 2)}/h)` : ''}. Solo se cuenta que fabrica mientras la máquina dice «Fabricando hielo». Cuando aparece «Falta hielo» el depósito está en 0; desde ahí suma cada tanda que termina, aunque el aviso siga prendido. Si ya tendría que haber más de dos tandas y el aviso no se apaga, el hielo no está cayendo: queda en 0. Cuando avisa «Depósito lleno» está al 100 % y, parada, empieza a contar el derretimiento. ${reglaHueco} El margen crece con el tiempo desde el último aviso.` });
     }
     // 1b) tandas lentas: cada tanda tiene hasta 30 min (13/12/2026)
     const ct = C.controlTandas(parM, st, vs, tablaP, t0, temp);

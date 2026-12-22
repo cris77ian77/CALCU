@@ -382,7 +382,7 @@ test('torta de costos: una sola porción, porciones en cero y vacía', async () 
   assert.ok(tres.includes('C · <b>50 %'));
   assert.ok(torta([{ nombre: 'A', valor: 0, txt: '', clase: 's1' }]).includes('vacio'));
 });
-test('stock (04/12): fabrica solo conectada, falta hielo = 0 mientras dure, lleno = 100 %', () => {
+test('stock: fabrica solo conectada, falta hielo = 0 al aparecer y desde ahí suma, lleno = 100 %', () => {
   const H = 3600000, t = AR('2026-12-04T06:00:00'), M = 'HIELO-X';
   const par = { capacidad_kg: 100, produccion_kg_h: 10, derretimiento_kg_h: 0, derretimiento_kg_h_c: null, ubicacion: null };
   const ev = (ms, codigo) => ({ maquina_id: M, ms, codigo });
@@ -394,17 +394,17 @@ test('stock (04/12): fabrica solo conectada, falta hielo = 0 mientras dure, llen
   assert.equal(Math.round(p.tot.marcha / 60000), 4 * 60 - 1 - 120);
   assert.equal(p.tot.sin_conexion, 2 * H);
   assert.equal(C.produccion(eventos, t, t + 4 * H, t + 4 * H).tot.sin_conexion, 0);
-  // falta hielo prendido 2 h aunque fabrica: queda en 0; después suma 10 kg/h; lleno = 100 aunque el modelo no llegue
+  // falta hielo prendido 2 h fabricando 10 kg/h: arranca en 0 y suma desde el aviso (22/12); lleno = 100 aunque el modelo no llegue
   const estados = [es(t, { falta_hielo: true, fabricando: true }), es(t + 2 * H, { fabricando: true }), es(t + 4 * H, { lleno: true }), es(t + 5 * H, { fabricando: true })];
   const st = C.stockHielo(par, eventos, [], t, t + 6 * H, t + 6 * H, null, null, { estados });
   const en = h => Math.round(C.stockEn(st.serieCompleta, t + h * H));
-  assert.equal(en(1), 0); assert.equal(en(2), 0); assert.equal(en(3), 10); assert.equal(en(4), 100); assert.equal(en(4.5), 100); assert.equal(en(5.5), 100);
+  assert.equal(en(0), 0); assert.equal(en(1), 10); assert.equal(en(2), 20); assert.equal(en(3), 30); assert.equal(en(4), 100); assert.equal(en(4.5), 100); assert.equal(en(5.5), 100);
   // aviso de lleno = 100 y, parada, se derrite (2 kg/h): a la hora 98
   const stD = C.stockHielo({ ...par, derretimiento_kg_h: 2 }, eventos, [], t, t + 5 * H, t + 5 * H, null, null, { estados: estados.slice(0, 3) });
   assert.equal(Math.round(C.stockEn(stD.serieCompleta, t + 4 * H)), 100); assert.equal(Math.round(stD.actual.kg), 98);
   // un corte corto (10 min) no suma mientras no responde, pero el stock se sigue sabiendo
   const st2 = C.stockHielo(par, eventos, [], t, t + 4 * H, t + 4 * H, null, null, { estados: estados.slice(0, 2), cortes: [{ desde_ms: t + 2.5 * H, hasta_ms: t + 2.5 * H + 10 * 60000 }] });
-  assert.equal(Math.round(st2.actual.kg), 18);
+  assert.equal(Math.round(st2.actual.kg), 38);
   // uno de más de 15 min: desde ahí no se sabe (13/12)
   const st2b = C.stockHielo(par, eventos, [], t, t + 4 * H, t + 4 * H, null, null, { estados: estados.slice(0, 2), cortes: [{ desde_ms: t + 2.5 * H, hasta_ms: t + 3.5 * H }] });
   assert.equal(st2b.actual.kg, null); assert.equal(st2b.actual.desconocido, true);
@@ -642,6 +642,38 @@ test('tabla de producción: un intervalo raro pesa poco, uno con hueco no entra 
   const doble = { ...cat, fecha_ms: sim.ventas[0].fecha_ms + 60000 };
   assert.equal(C.intervalosProduccion(par, sim.eventos, [...sim.ventas, doble], sim.ahora, sim.temp).length, 17);
 }));
+
+// ---------- «Falta hielo» (22/12): 0 al aparecer, suma tandas desde ahí ----------
+const casoFalta = ({ estados, eventos = [], ventas = [], horas = 3, kg = 6 }) => {
+  const H = 3600000, t = AR('2026-12-20T10:00:00');
+  const par = { capacidad_kg: 75, produccion_kg_h: 18, derretimiento_kg_h: 0, derretimiento_kg_h_c: null, ubicacion: null };
+  const es = ([min, o]) => ({ ms: t + min * 60000, encendida: true, fabricando: true, lleno: false, falta_hielo: false, ...o });
+  const st = C.stockHielo(par, [{ ms: t - H, codigo: '051' }, ...eventos.map(([min, codigo]) => ({ ms: t + min * 60000, codigo }))],
+    ventas.map(([min, k]) => ({ kg: k, kg_origen: 'maquina', fecha_ms: t + min * 60000 })), t - H, t + horas * H, t + horas * H, null, () => 20,
+    { estados: estados.map(es), tablaProduccion: { tanda: { kg, minutos: () => 20 } } });
+  return { st, en: min => C.stockEn(st.serieCompleta, t + min * 60000) };
+};
+test('falta hielo: suma las tandas con el aviso prendido y los 061 repetidos no vuelven a 0', () => {
+  // como la 07 el 20/12 a las 20:26: el aviso se repite a los 18 min y se apaga al caer la segunda tanda
+  const { st, en } = casoFalta({ eventos: [[0, '041'], [0, '061'], [21, '061']], estados: [[1, { falta_hielo: true }], [41, {}]], horas: 1 });
+  assert.equal(en(0.5), 0); assert.equal(en(20.5), 6); assert.equal(en(25), 6); assert.equal(en(42), 12);
+  assert.equal(st.correcciones.filter(c => c.tipo === 'vacio').length, 1);
+  assert.ok(st.actual.kg > 17.9);
+});
+test('falta hielo que no se apaga con más de 2 tandas: el hielo no está cayendo, queda en 0 hasta que se apague', () => {
+  const { st, en } = casoFalta({ eventos: [[0, '041'], [0, '061']], estados: [[1, { falta_hielo: true }], [301, {}]], horas: 6 });
+  assert.equal(en(45), 12); assert.equal(en(65), 0); assert.equal(en(299), 0);
+  assert.equal(Math.round(st.actual.kg), 12 + 6);
+});
+test('la venta que vacía el depósito, anotada una fracción de segundo después del aviso, no deja el balance en negativo', () => {
+  const { st } = casoFalta({ eventos: [[0, '041'], [0, '061'], [70, '061']], ventas: [[-30, 71], [0.136 / 60, 4]], estados: [[1, { falta_hielo: true }], [41, {}], [71, { falta_hielo: true }]], horas: 1.2 });
+  const v = st.correcciones.filter(c => c.tipo === 'vacio');
+  assert.equal(v.length, 2);
+  assert.ok(Math.abs(v[0].error) < 1e-6, 'primer aviso ' + v[0].error);
+  assert.ok(Math.abs(v[1].error - 18) < 1e-6, 'segundo aviso ' + v[1].error);     // 3 tandas desde el aviso, sin los 4 kg de la venta
+  const H = 3600000, t = AR('2026-12-20T10:00:00');
+  assert.equal(C.momentoVenta(t + 136, [t]), t); assert.equal(C.momentoVenta(t + 3000, [t]), t + 3000);
+});
 
 // Máquina por tandas (13/12): cada tanda hace siempre 6 kg y tarda 20 min a 20 °C + 0,2 min por grado; derrite 0,05 kg/h por °C.
 // Arranca cuando faltan 6 kg (se derritió o se vendió) y sigue tanda tras tanda hasta llenar. 10 días, con días y noches.
