@@ -257,28 +257,29 @@ test('stock de hielo: balance con los eventos reales del 01/12 y valores por def
     ev('13:42', '121', 'Protección por alta presión'), ev('14:27', '041', 'Fabricando hielo'), ev('16:39', '051', 'Depósito de hielo lleno'),
     ev('20:57', '041', 'Fabricando hielo'), ev('21:18', '051', 'Depósito de hielo lleno')];
   const par = C.parametrosStock({});
-  assert.deepEqual([par.capacidad_kg, par.produccion_kg_dia, par.derretimiento_kg_h, par.produccion_kg_h], [100, 450, 4, 18.75]);
+  assert.deepEqual([par.capacidad_kg, par.produccion_kg_dia, par.derretimiento_kg_h, par.produccion_kg_h, par.kg_tanda], [75, 450, 4, 18.75, 6.1]);
   assert.equal(par.fuente.capacidad_kg, 'por_defecto');
+  assert.equal(par.fuente.kg_tanda, 'por_defecto');
   assert.equal(C.parametrosStock({ stock: { capacidad_kg: 120, derretimiento_kg_h: '' } }).capacidad_kg, 120);
   const desde = AR('2026-12-01T00:00:00'), hasta = desde + C.DIA, ahora = AR('2026-12-01T22:18:00');
-  const venta5 = { kg: 5, kg_origen: 'maquina', fecha_ms: AR('2026-12-01T18:00:00'), bolsas: 1 };
-  const st = C.stockHielo(par, evs, [venta5, { kg: 3, kg_origen: 'catalogo', fecha_ms: AR('2026-12-01T18:30:00') }], desde, hasta, ahora);
+  const venta5 = { kg: 5, kg_origen: 'maquina', fecha_ms: AR('2026-12-01T18:00:00'), bolsas: 1, estado_pago: 'aprobado', prueba: false };
+  const st = C.stockHielo(par, evs, [venta5, { kg: 3, kg_origen: 'catalogo', fecha_ms: AR('2026-12-01T18:30:00'), estado_pago: 'aprobado', prueba: false }], desde, hasta, ahora);
   assert.equal(st.sinAncla, false);
   // 11:34 vacío · 2,1 h en marcha (+14,75 kg/h) · 0,75 h protección (−4 kg/h) · 2,2 h en marcha → 60,425 kg cuando la máquina avisa lleno
   const c1 = st.correcciones[0];
   assert.equal(c1.tipo, 'lleno'); assert.ok(Math.abs(c1.modelado - 60.425) < 1e-6, String(c1.modelado));
-  // lleno 16:39 → 20:57 (−17,2 kg) − 5 kg vendidos (los kilos de catálogo no cuentan) + 21 min en marcha (+5,1625) = 82,9625
-  assert.ok(Math.abs(st.correcciones[1].modelado - 82.9625) < 1e-6, String(st.correcciones[1].modelado));
-  // ahora: lleno a las 21:18 y 1 h parada → 96 kg (después del aviso de lleno, parada, corre el derretimiento)
-  assert.ok(Math.abs(st.actual.kg - 96) < 1e-6); assert.equal(st.ancla.tipo, 'lleno'); assert.equal(st.actual.estado, 'lleno');
-  assert.ok(Math.abs(C.stockEn(st.serie, AR('2026-12-01T21:48:00')) - 98) < 1e-6);
+  // lleno 16:39 (75 kg) → 20:57 (−17,2 kg) − 5 kg vendidos (los kilos de catálogo no cuentan) + 21 min en marcha (+5,1625) = 57,9625
+  assert.ok(Math.abs(st.correcciones[1].modelado - 57.9625) < 1e-6, String(st.correcciones[1].modelado));
+  // ahora: lleno a las 21:18 y 1 h parada → 71 kg (después del aviso de lleno, parada, corre el derretimiento)
+  assert.ok(Math.abs(st.actual.kg - 71) < 1e-6); assert.equal(st.ancla.tipo, 'lleno'); assert.equal(st.actual.estado, 'lleno');
+  assert.ok(Math.abs(C.stockEn(st.serie, AR('2026-12-01T21:48:00')) - 73) < 1e-6);
   assert.equal(st.serie[0].ms, AR('2026-12-01T11:34:00'));          // antes del primer aviso no hay estimación
   // el estado de la máquina también corrige: «falta hielo» leído a las 22:00 → 0 mientras siga prendido
   const st2 = C.stockHielo(par, evs, [], desde, hasta, ahora, { ms: AR('2026-12-01T22:00:00'), vacio: true });
   assert.equal(st2.actual.kg, 0); assert.equal(st2.ancla.origen, 'estado');
-  // producción según el llenado desde vacío: (100 kg + 4 kg/h × 5,05 h) ÷ 4,3 h en marcha
+  // producción según el llenado desde vacío: (75 kg + 4 kg/h × 5,05 h) ÷ 4,3 h en marcha
   const pd = C.produccionSegunDatos(par, evs, []);
-  assert.ok(Math.abs(pd.kgH - (100 + 4 * (5 + 3 / 60)) / 4.3) < 1e-6); assert.equal(pd.llenados, 1);
+  assert.ok(Math.abs(pd.kgH - (75 + 4 * (5 + 3 / 60)) / 4.3) < 1e-6); assert.equal(pd.llenados, 1);
   // sin avisos no hay modelo
   assert.equal(C.stockHielo(par, [ev('11:36', '041', 'Fabricando hielo')], [], desde, hasta, ahora).sinAncla, true);
 }));
@@ -451,9 +452,11 @@ test('stock: fabrica solo conectada, falta hielo = 0 al aparecer y desde ahí su
   // un corte corto (10 min) no suma mientras no responde, pero el stock se sigue sabiendo
   const st2 = C.stockHielo(par, eventos, [], t, t + 4 * H, t + 4 * H, null, null, { estados: estados.slice(0, 2), cortes: [{ desde_ms: t + 2.5 * H, hasta_ms: t + 2.5 * H + 10 * 60000 }] });
   assert.equal(Math.round(st2.actual.kg), 38);
-  // uno de más de 15 min: desde ahí no se sabe (13/12)
-  const st2b = C.stockHielo(par, eventos, [], t, t + 4 * H, t + 4 * H, null, null, { estados: estados.slice(0, 2), cortes: [{ desde_ms: t + 2.5 * H, hasta_ms: t + 3.5 * H }] });
+  // uno de más de 15 min: durante el corte no se sabe; al volver, estimación incierta
+  const st2b = C.stockHielo(par, eventos, [], t, t + 3 * H, t + 3 * H, null, null, { estados: estados.slice(0, 2), cortes: [{ desde_ms: t + 2.5 * H, hasta_ms: t + 3.5 * H }] });
   assert.equal(st2b.actual.kg, null); assert.equal(st2b.actual.desconocido, true);
+  const st2c = C.stockHielo(par, eventos, [], t, t + 4 * H, t + 4 * H, null, null, { estados: estados.slice(0, 2), cortes: [{ desde_ms: t + 2.5 * H, hasta_ms: t + 3.5 * H }] });
+  assert.equal(st2c.actual.incierto, true); assert.ok(st2c.actual.kg != null);
   // el estado leído ahora: falta hielo prendido = 0 (antes se ignoraba)
   const st3 = C.stockHielo(par, [ev(t, '051')], [], t, t + 3 * H, t + 3 * H, { ms: t + H, lleno: false, vacio: true });
   assert.equal(st3.actual.kg, 0); assert.equal(st3.actual.falta, true);
@@ -695,7 +698,7 @@ const casoFalta = ({ estados, eventos = [], ventas = [], horas = 3, kg = 6 }) =>
   const par = { capacidad_kg: 75, produccion_kg_h: 18, derretimiento_kg_h: 0, derretimiento_kg_h_c: null, ubicacion: null };
   const es = ([min, o]) => ({ ms: t + min * 60000, encendida: true, fabricando: true, lleno: false, falta_hielo: false, ...o });
   const st = C.stockHielo(par, [{ ms: t - H, codigo: '051' }, ...eventos.map(([min, codigo]) => ({ ms: t + min * 60000, codigo }))],
-    ventas.map(([min, k]) => ({ kg: k, kg_origen: 'maquina', fecha_ms: t + min * 60000 })), t - H, t + horas * H, t + horas * H, null, () => 20,
+    ventas.map(([min, k]) => ({ kg: k, kg_origen: 'maquina', fecha_ms: t + min * 60000, estado_pago: 'aprobado', prueba: false })), t - H, t + horas * H, t + horas * H, null, () => 20,
     { estados: estados.map(es), tablaProduccion: { tanda: { kg, minutos: () => 20 } } });
   return { st, en: min => C.stockEn(st.serieCompleta, t + min * 60000) };
 };
@@ -774,7 +777,8 @@ test('tandas: kg fijos por tanda, la duración cambia con la temperatura, el sto
   assert.ok(Math.abs(tf.tanda.kgDatos - 6) < 0.6, 'datos ' + tf.tanda.kgDatos);
   assert.equal(C.parametrosConTabla(parF, tf).kg_tanda, 5.5);
   assert.equal(C.parametrosConTabla(par, t).fuente.kg_tanda, 'datos');
-  assert.equal(C.parametrosStock({ stock: {} }).fuente.kg_tanda, 'sin_cargar');
+  assert.equal(C.parametrosStock({ stock: {} }).fuente.kg_tanda, 'por_defecto');
+  assert.equal(C.parametrosStock({ stock: {} }).kg_tanda, 6.1);
 });
 
 test('huecos: apagada o sin conexión más de 15 min; un corte con eventos de la máquina no cuenta', () => {
@@ -793,37 +797,47 @@ test('huecos: apagada o sin conexión más de 15 min; un corte con eventos de la
   assert.equal(C.cortesSinActividad([largo], [{ ms: t - M, codigo: '051' }], [{ fecha_ms: t + 60 * M, kg_origen: 'catalogo' }]).length, 1);
 });
 
-test('stock con hueco: sin dato desde que se apaga hasta el próximo aviso, sin medir el error ahí', () => {
+test('stock con hueco: sin dato durante el corte; al volver, estimación incierta si no hubo ventas sin registro', () => {
   const H = 3600000, M = 60000, t = AR('2026-12-07T06:00:00');
   const par = { capacidad_kg: 80, produccion_kg_h: 20, derretimiento_kg_h: 1, derretimiento_kg_h_c: null, ubicacion: null };
   const venta = ms => ({ kg: 4, kg_origen: 'maquina', fecha_ms: ms, estado_pago: 'aprobado', prueba: false });
   const eventos = [{ ms: t, codigo: '051' }, { ms: t + 6 * H, codigo: '051' }];
   const cortes = [{ desde_ms: t + 2 * H, hasta_ms: t + 4 * H }];
-  // en el medio del hueco la máquina no responde
+  // en el medio del hueco la máquina no responde: sigue sin dato
+  const stHueco = C.stockHielo(par, eventos.slice(0, 1), [venta(t + H)], t, t + 3 * H, t + 3 * H, null, null, { cortes });
+  assert.equal(stHueco.actual.kg, null); assert.equal(stHueco.actual.desconocido, true);
+  assert.equal(stHueco.actual.hueco.motivo, 'sin_conexion');
+  assert.equal(Math.round(C.stockEn(stHueco.serieCompleta, t + 2 * H - M)), 80 - 4 - 2);
+  assert.equal(C.stockEn(stHueco.serieCompleta, t + 2.5 * H), null);
+  // al volver, sin ventas que la máquina no pesó: estimación incierta (la venta pesada del corte sí se descuenta)
   const st = C.stockHielo(par, eventos.slice(0, 1), [venta(t + H), venta(t + 3 * H)], t, t + 5 * H, t + 5 * H, null, null, { cortes });
-  assert.equal(st.actual.kg, null); assert.equal(st.actual.desconocido, true);
-  assert.equal(st.actual.hueco.motivo, 'sin_conexion');
-  assert.equal(Math.round(C.stockEn(st.serieCompleta, t + 2 * H - M)), 80 - 4 - 2);
+  assert.equal(st.actual.desconocido, undefined); assert.equal(st.actual.incierto, true);
+  assert.ok(st.actual.kg != null && st.actual.kg < 80);
   assert.equal(C.stockEn(st.serieCompleta, t + 3 * H), null);
-  assert.equal(C.stockEn(st.serieCompleta, t + 4.5 * H), null);
-  assert.equal(st.balance, null);
-  assert.deepEqual(st.sinDato.map(u => [u.desde, u.hasta]), [[t + 2 * H, t + 5 * H]]);
+  assert.ok(C.stockEn(st.serieCompleta, t + 4.5 * H) != null);
+  // venta cobrada que la máquina no registró durante el corte: sigue sin dato hasta el aviso
+  const cat = { kg: 3, kg_origen: 'catalogo', fecha_ms: t + 3 * H, estado_pago: 'aprobado', prueba: false };
+  const stSin = C.stockHielo(par, eventos.slice(0, 1), [venta(t + H), cat], t, t + 5 * H, t + 5 * H, null, null, { cortes });
+  assert.equal(stSin.actual.kg, null); assert.equal(stSin.actual.desconocido, true);
   // vuelve a saberse con el próximo «lleno», y ese aviso no cuenta como error del modelo
   const st2 = C.stockHielo(par, eventos, [venta(t + H), venta(t + 3 * H)], t, t + 7 * H, t + 7 * H, null, null, { cortes });
   assert.equal(st2.correcciones.length, 0);
   assert.equal(Math.round(st2.actual.kg), 79);
+  assert.equal(st2.actual.incierto, false);
   assert.equal(st2.ancla.ms, t + 6 * H);
-  assert.deepEqual(st2.sinDato.map(u => [u.desde, u.hasta]), [[t + 2 * H, t + 6 * H]]);
-  // un aviso en el medio del hueco no alcanza
+  assert.deepEqual(st2.sinDato.map(u => [u.desde, u.hasta]), [[t + 2 * H, t + 4 * H]]);
+  // un aviso en el medio del hueco no alcanza: al volver, estimación incierta
   const st3 = C.stockHielo(par, [eventos[0], { ms: t + 3 * H, codigo: '051' }], [], t, t + 5 * H, t + 5 * H, null, null, { cortes });
-  assert.equal(st3.actual.kg, null);
+  assert.equal(st3.actual.incierto, true); assert.ok(st3.actual.kg != null);
   // si vuelve diciendo «Falta hielo», el depósito está en 0: eso sí se sabe
   const estados = [{ ms: t + 2 * H + M, encendida: true, falta_hielo: true, fabricando: false, lleno: false }];
   const st4 = C.stockHielo(par, eventos.slice(0, 1), [], t, t + 5 * H, t + 5 * H, null, null, { cortes, estados });
   assert.equal(st4.actual.kg, 0); assert.equal(st4.actual.falta, true);
-  // apagada (estado) más de 15 min: lo mismo
+  // apagada (estado) más de 15 min: durante el corte sin dato; al volver, estimación incierta
   const ap = [{ ms: t + H, encendida: false }, { ms: t + 1.5 * H, encendida: true, fabricando: false, lleno: false, falta_hielo: false }];
-  assert.equal(C.stockHielo(par, eventos.slice(0, 1), [], t, t + 2 * H, t + 2 * H, null, null, { estados: ap }).actual.kg, null);
+  assert.equal(C.stockHielo(par, eventos.slice(0, 1), [], t, t + 1.3 * H, t + 1.3 * H, null, null, { estados: ap }).actual.kg, null);
+  const stAp = C.stockHielo(par, eventos.slice(0, 1), [], t, t + 2 * H, t + 2 * H, null, null, { estados: ap });
+  assert.equal(stAp.actual.incierto, true); assert.ok(stAp.actual.kg != null);
 });
 
 test('derretimiento según el hielo que hay: lleno derrite lo cargado, a la mitad la mitad, vacío nada', () => {
@@ -866,24 +880,33 @@ test('temperatura horaria: el archivo histórico y el pronóstico se unen, y el 
   assert.equal(u.temp((h0 - 3600) * 1000), null);
 });
 
-test('tandas lentas: 30 min por tanda que hacía falta, más una de margen (13/12)', () => {
+test('tandas lentas: duración esperada según la temperatura, más una de margen', () => {
   const M = 60000, t = AR('2026-12-10T10:00:00'), par = { capacidad_kg: 75, derretimiento_kg_h: 0, derretimiento_kg_h_c: null, ubicacion: null };
-  const tabla = { tanda: { kg: 6, minutos: () => 18 } };
-  // lleno 75 → parada → vende 20 kg → fabrica 100 min → lleno: hacían falta 4 tandas (20 kg) → hasta 150 min: bien
+  const tabla = { tanda: { kg: 6, minutos: () => 18, minutos20: 18 } };
+  const temp = () => 20;
+  // faltaban 20 kg → 4 tandas; a 18 min, con una de margen: 90 min. 80 min está bien; 100 min, lenta
   const st = (marchaMin, kgArranque, abierta = false) => ({ sinAncla: false, serieCompleta: [{ ms: t - 60 * M, kg: kgArranque }, { ms: t + 1e9, kg: kgArranque }],
     tramos: [{ desde: t - 60 * M, hasta: t, estado: 'lleno' }, { desde: t, hasta: t + marchaMin * M, estado: 'marcha' }, ...(abierta ? [] : [{ desde: t + marchaMin * M, hasta: t + 1e9, estado: 'lleno' }])] });
-  let c = C.controlTandas(par, st(100, 55), [], tabla, t + 200 * M);
+  let c = C.controlTandas(par, st(80, 55), [], tabla, t + 200 * M, temp);
   assert.equal(c.corridas.length, 1); assert.equal(c.corridas[0].necesarias, 4); assert.equal(c.lentas.length, 0);
-  // casi lleno (faltaban 3 kg): 1 tanda + 1 de margen = 60 min. 34 min (dos tandas normales) está bien; 70 min, lenta
-  assert.equal(C.controlTandas(par, st(34, 72), [], tabla, t + 200 * M).lentas.length, 0);
-  c = C.controlTandas(par, st(70, 72), [], tabla, t + 200 * M);
+  assert.equal(C.controlTandas(par, st(100, 55), [], tabla, t + 200 * M, temp).lentas.length, 1);
+  // casi lleno (faltaban 3 kg): 1 tanda + 1 de margen = 36 min. 34 min está bien; 70 min, lenta
+  assert.equal(C.controlTandas(par, st(34, 72), [], tabla, t + 200 * M, temp).lentas.length, 0);
+  c = C.controlTandas(par, st(70, 72), [], tabla, t + 200 * M, temp);
   assert.equal(c.lentas.length, 1); assert.equal(c.lentas[0].termina, 'lleno');
   // sigue fabricando hace 61 min: lenta y abierta
-  c = C.controlTandas(par, st(61, 72, true), [], tabla, t + 61 * M);
+  c = C.controlTandas(par, st(61, 72, true), [], tabla, t + 61 * M, temp);
   assert.ok(c.actual && c.actual.abierta && c.actual.lenta);
   // una venta pesada en el medio suma tandas
   const v = { kg: 12, kg_origen: 'maquina', fecha_ms: t + 5 * M, estado_pago: 'aprobado', prueba: false };
-  assert.equal(C.controlTandas(par, st(70, 72), [v], tabla, t + 200 * M).lentas.length, 0);
+  assert.equal(C.controlTandas(par, st(70, 72), [v], tabla, t + 200 * M, temp).lentas.length, 0);
+  // una venta de prueba no suma tandas
+  const vp = { ...v, prueba: true };
+  assert.equal(C.controlTandas(par, st(70, 72), [vp], tabla, t + 200 * M, temp).lentas.length, 1);
   // sin tabla por tandas no se controla
-  assert.equal(C.controlTandas(par, st(70, 72), [], { tanda: null }, t + 200 * M).corridas.length, 0);
+  assert.equal(C.controlTandas(par, st(70, 72), [], { tanda: null }, t + 200 * M, temp).corridas.length, 0);
+  // sin temperatura, el respaldo sigue siendo 30 min
+  assert.equal(C.controlTandas(par, st(70, 72), [], tabla, t + 200 * M).lentas.length, 1);
+  assert.equal(C.minutosTandaEsperados(tabla, temp, t), 18);
+  assert.equal(C.minutosTandaEsperados({ tanda: { kg: 6 } }, null, t), 30);
 });

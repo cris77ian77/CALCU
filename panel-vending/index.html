@@ -106,6 +106,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .svg-fallos { max-width: 100%; }
 .svg .tend { stroke: var(--s2); stroke-width: 2; stroke-dasharray: 5 4; }
 .svg .lin { fill: none; stroke: var(--pr-lleno); stroke-width: 2; stroke-linejoin: round; }
+.svg .lin-incierta { fill: none; stroke: var(--pr-lleno); stroke-width: 2; stroke-linejoin: round; stroke-dasharray: 6 4; opacity: .8; }
 .svg .lin-temp { fill: none; stroke: var(--s2); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
 .svg .pt-temp { fill: var(--s2); }
 .svg .eje.temp { fill: var(--s2); }
@@ -123,6 +124,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .st-estado.lleno { background: #e4eefb; color: #1f6fd1; }
 .st-estado.falla { background: var(--critico-bg); color: var(--critico); }
 .st-estado.parada, .st-estado.sin_conexion, .st-estado.sin_dato { background: var(--neutro-bg); color: var(--tinta2); }
+.st-aviso-calibrar, .st-aviso-incierto { background: var(--aviso-bg); color: var(--aviso); border-radius: 8px; padding: 8px 10px; font-size: .84rem; margin: 0 0 10px; }
 .svg .mk { stroke: var(--sup); stroke-width: 2; cursor: pointer; } .svg .mk.lleno { fill: var(--pr-lleno); } .svg .mk.vacio { fill: var(--pr-falla); }
 .st-medidor { height: 14px; border-radius: 7px; background: var(--vacio-celda); overflow: hidden; margin: 6px 0 2px; }
 .st-medidor span { display: block; height: 100%; background: var(--pr-lleno); border-radius: 7px; }
@@ -432,6 +434,6 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <footer class="pie-app"><span>Vending Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
-<script type="module" src="./app.js?v=3.31.0"></script>
+<script type="module" src="./app.js?v=3.32.0"></script>
 </body>
 </html>

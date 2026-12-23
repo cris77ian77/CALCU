@@ -5,6 +5,18 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '23/12/2026', version: '3.32.0', partes: ['Panel'], titulo: 'Stock de hielo: valores de arranque, error con signo y mejor autonomía',
+    cambios: [
+      'Las máquinas sin variables propias arrancan con 75 kg de capacidad y 6,1 kg por tanda. El derretimiento fijo de 4 kg/h se deja igual: es el respaldo cuando no hay temperatura, no un dato de esta máquina. Lo ya cargado en cada máquina no se toca.',
+      'En Stock se avisa cuando la máquina todavía usa esos valores de arranque, sin calibrar.',
+      'Además del promedio de error, se ve si el modelo estima de más o de menos, por separado en «Depósito lleno» y en «Falta hielo», y cómo cambia ese error según las horas desde el aviso anterior.',
+      'Los kilos por tanda, el derretimiento y la duración se aprenden con los últimos 30 días (o desde la instalación). Cambiar el período del gráfico ya no cambia esos números ni el pasado.',
+      'Las ventas de prueba o no aprobadas no se descuentan del stock, igual que en cobros de prueba.',
+      'Si una falla corta corta la tanda y la máquina vuelve a fabricar en menos de 8 minutos, se sigue la misma tanda. Si la pausa es más larga, arranca de nuevo.',
+      'Una tanda lenta se marca según lo que debería tardar a esa temperatura, no con 30 min fijos. El margen ± sale de los errores reales; con pocos avisos se usa la cuenta de siempre.',
+      '«Si para de fabricar» y «Si sigue fabricando» usan el horario y el día de la semana, y el pronóstico de temperatura. Sin historial suficiente, el promedio de 7 días.',
+      'Después de un corte de más de 15 minutos, si no hubo ventas sin registro, al volver se muestra una estimación marcada como incierta hasta el próximo aviso de lleno o de falta de hielo.',
+    ] },
   { fecha: '22/12/2026', version: '3.31.0', partes: ['Panel'], respaldo: '20261222-1515-antes-de-3310-consumo-electrico', titulo: 'Costos: consumo eléctrico medido con el medidor',
     cambios: [
       'Cada lectura del medidor tiene una casilla para marcar que en los cortes de conexión la máquina estuvo apagada: esas horas cuentan como consumo cero. Sin marcarla, un período con muchos cortes no se usa, como hasta ahora.',
