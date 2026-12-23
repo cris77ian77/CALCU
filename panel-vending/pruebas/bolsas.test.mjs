@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as C from '../calculos.js';
 
 const AR = (txt) => Date.parse(txt + '-03:00');
-const v = (fecha, bolsas = 1) => ({ prueba: false, kg: 4, kg_origen: 'maquina', bolsas, fecha_ms: AR(fecha), maquina_id: 'M1' });
+const v = (fecha, bolsas = 1) => ({ prueba: false, estado_pago: 'aprobado', kg: 4, kg_origen: 'maquina', bolsas, fecha_ms: AR(fecha), maquina_id: 'M1' });
 
 test('autonomía: promedio de la semana y día pico, repartidos en las horas de venta', () => {
   const ahora = AR('2026-12-13T08:00:00');

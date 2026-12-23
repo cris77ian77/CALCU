@@ -145,7 +145,14 @@ export function nubeFallos(puntos, { vacio = 'Sin fallos para dibujar' } = {}) {
 export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], muestras = [], ticks = [], fmtY = v => v, alto = 240, ancho: W = 720, vacio = 'Sin datos', tope = true, temp = null }) {
   // un punto con kg null corta la línea (tramo sin dato): cada pedazo se dibuja aparte
   const tramos = [];
-  for (const p of serie) { if (p.kg == null) { if (tramos.length && tramos[tramos.length - 1].length) tramos.push([]); } else { if (!tramos.length) tramos.push([]); tramos[tramos.length - 1].push(p); } }
+  for (const p of serie) {
+    if (p.kg == null) { if (tramos.length && tramos[tramos.length - 1].length) tramos.push([]); }
+    else {
+      const last = tramos[tramos.length - 1];
+      if (!tramos.length || !last.length || !!last[0].incierto !== !!p.incierto) tramos.push([]);
+      tramos[tramos.length - 1].push(p);
+    }
+  }
   const pedazos = tramos.filter(t => t.length);
   if (!pedazos.length || hasta <= desde) return `<div class="vacio">${esc(vacio)}</div>`;
   const serieT = (temp || []).filter(p => p && p.T != null && Number.isFinite(p.T) && p.ms >= desde && p.ms <= hasta);
@@ -175,7 +182,7 @@ export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], mues
   for (const t of pedazos) {
     const d = t.map((p, i) => (i ? 'L' : 'M') + X(p.ms).toFixed(1) + ',' + Y(p.kg).toFixed(1)).join('');
     const ult = t[t.length - 1], pri = t[0];
-    s += `<path d="${d}L${X(ult.ms).toFixed(1)},${Y(0)}L${X(pri.ms).toFixed(1)},${Y(0)}Z" class="area"/><path d="${d}" class="lin"/>`;
+    s += `<path d="${d}L${X(ult.ms).toFixed(1)},${Y(0)}L${X(pri.ms).toFixed(1)},${Y(0)}Z" class="area"/><path d="${d}" class="${pri.incierto ? 'lin-incierta' : 'lin'}"/>`;
   }
   if (conTemp) {
     const cortes = [];

@@ -292,13 +292,16 @@ export function notaFaltanCostos(faltan) {
 // Derretimiento con temperatura (opcional): si está cargado «derretimiento por grado» (k) y hay temperatura de esa hora
 // en la ciudad de la máquina, lo que se derrite en la hora es k × temperatura. Si no, se usa el derretimiento fijo.
 // k se calibra fuera del panel (con Claude), con las reposiciones de la máquina.
-export const STOCK_DEFECTO = { capacidad_kg: 100, produccion_kg_dia: 450, derretimiento_kg_h: 4, derretimiento_kg_h_c: null, kg_tanda: null };
+// Valores de arranque (23/12/2026): 75 kg y 6,1 kg por tanda, de las máquinas ICE de Polair. El derretimiento fijo
+// sigue en 4 kg/h: es el respaldo de siempre cuando no hay temperatura ni k; no se escala con la capacidad porque
+// el derretimiento depende del aislamiento y del calor, no de llenar 75 o 100 kg. Cada máquina puede pisar estos valores.
+export const STOCK_DEFECTO = { capacidad_kg: 75, produccion_kg_dia: 450, derretimiento_kg_h: 4, derretimiento_kg_h_c: null, kg_tanda: 6.1 };
 export const VARIABLES_STOCK = [
-  ['capacidad_kg', 'Capacidad del depósito', 'kg', 'Cuánto hielo hay cuando la máquina avisa «Depósito lleno».'],
+  ['capacidad_kg', 'Capacidad del depósito', 'kg', 'Cuánto hielo hay cuando la máquina avisa «Depósito lleno». Por defecto 75 kg, hasta cargar el de esta máquina.'],
   ['produccion_kg_dia', 'Producción', 'kg cada 24 h', 'Referencia cargada para esta máquina. Sin mediciones se toma a 20 °C; con datos, el stock usa la tabla por temperatura de cada hora.'],
-  ['derretimiento_kg_h', 'Derretimiento fijo', 'kg por hora', 'Lo que se pierde por hora, en marcha o parada. Se usa cuando no hay derretimiento por grado o falta la temperatura.'],
+  ['derretimiento_kg_h', 'Derretimiento fijo', 'kg por hora', 'Lo que se pierde por hora, en marcha o parada. Se usa cuando no hay derretimiento por grado o falta la temperatura. Por defecto 4 kg/h (respaldo genérico, no sale de esta máquina).'],
   ['derretimiento_kg_h_c', 'Derretimiento por grado', 'kg por hora por °C', 'Con temperatura: lo que se derrite en cada hora con el depósito lleno = este valor × la temperatura de esa hora en la ciudad de la máquina. Con menos hielo se derrite proporcionalmente menos (con la mitad, la mitad).'],
-  ['kg_tanda', 'Kilos por tanda', 'kg', 'Lo que hace cada tanda (siempre lo mismo: la máquina usa la misma agua). Vacío: sale de los datos. Cargalo si pesaste una tanda o para usar el de otra máquina igual.'],
+  ['kg_tanda', 'Kilos por tanda', 'kg', 'Lo que hace cada tanda (siempre lo mismo: la máquina usa la misma agua). Por defecto 6,1 kg. Si hay tandas medidas, el stock aprende el de esta máquina. Cargalo si pesaste una tanda: ahí queda fijo.'],
 ];
 const numOk = v => v !== '' && v != null && Number.isFinite(Number(v)) && Number(v) >= 0;
 const coordOk = (v, lim) => v !== '' && v != null && Number.isFinite(Number(v)) && Math.abs(Number(v)) <= lim;
@@ -390,7 +393,30 @@ export function serieTempHoraria(temp, desde, hasta) {
   return out;
 }
 export const esKgMaquina = v => v.kg_origen === 'maquina' && v.kg > 0;
+/** Venta que saca hielo del depósito: pesada por la máquina y cobro comercial (no prueba, pago aprobado). */
+export const esVentaStock = v => esKgMaquina(v) && esComercial(v);
 const H = 3600000;
+/** Ventana fija para aprender kg por tanda, derretimiento y duración: 30 días, o desde la instalación si es más reciente.
+ *  Independiente del período que se mira en el gráfico (si no, al cambiar «Hoy» / «Este mes» cambiaban los parámetros). */
+export const VENTANA_APRENDIZAJE_DIAS = 30;
+export function ventanaAprendizaje(ahora = Date.now(), instalada_ms = null) {
+  const desde30 = ahora - VENTANA_APRENDIZAJE_DIAS * DIA;
+  return instalada_ms != null ? Math.max(desde30, instalada_ms) : desde30;
+}
+/** ¿La máquina sigue con valores de arranque, sin calibrar capacidad ni kilos por tanda? */
+export function stockSinCalibrar(params, tabla = null) {
+  const f = params?.fuente || {};
+  const cap = f.capacidad_kg === 'por_defecto';
+  const tandaCargada = f.kg_tanda === 'cargado';
+  const tandaDatos = tabla?.tanda?.fuente === 'datos' || f.kg_tanda === 'datos';
+  return { capacidad: cap, tanda: !tandaCargada && !tandaDatos, si: cap || (!tandaCargada && !tandaDatos) };
+}
+/** Pausa corta a mitad de tanda: si vuelve a fabricar antes de este tiempo, se conserva lo que ya había avanzado.
+ *  8 min: menos de media tanda típica (15–22 min) y por debajo del hueco de 15 min que deja el stock sin dato. */
+export const PAUSA_TANDA_CORTA_MS = 8 * 60000;
+export const MARGEN_MIN_AVISOS = 5;
+export const AUTONOMIA_MIN_VENTAS = 20;
+export const AUTONOMIA_DIAS_PERFIL = 28;
 
 /** Simula el stock del depósito. eventos y ventas: los de esa máquina (cuantos más hacia atrás, mejor).
  *  estado: { ms, lleno, vacio } leído de la máquina (opcional). Devuelve la serie de puntos dentro de [desde, min(hasta, ahora)],
@@ -606,9 +632,10 @@ export function intervalosProduccion(params, eventos, ventas, ahora = Date.now()
     for (let x = Math.floor(a.ms / H) * H + H; x < b.ms; x += H) cortes.add(x);
     const ps = [...cortes].sort((p, q) => p - q);
     const x = new Array(NB_PROD + 1).fill(0), tb = new Array(NB_PROD).fill(0);
-    let marcha = 0, sinT = false, tandas = 0, corrida = 0;
+    let marcha = 0, sinT = false, tandas = 0, corrida = 0, pausaDesde = null;
     const pasos = [];                                             // [ms, horas, °C] de cada pedazo que derrite (para el derretimiento según los kg)      // corrida: tandas de la marcha en curso (fracción)
     const minutos = typeof extra.minutosCiclo === 'function' ? extra.minutosCiclo : null;
+    const pausaCorta = extra.pausaTandaCortaMs ?? PAUSA_TANDA_CORTA_MS;
     for (let j = 0; j < ps.length - 1; j++) {
       const t = ps[j], dt = (ps[j + 1] - t) / H;
       while (jT + 1 < tramos.length && tramos[jT].hasta <= t) jT++;
@@ -620,8 +647,14 @@ export function intervalosProduccion(params, eventos, ventas, ahora = Date.now()
       const T = temp(t);
       if (T == null || !Number.isFinite(T)) { sinT = true; break; }
       const tr = tramos[jT];
-      if (tr && tr.desde <= t && t < tr.hasta && tr.estado === 'marcha') { const k = bandaIdx(T); x[k] += dt; tb[k] += T * dt; marcha += dt; if (minutos) corrida += dt * 60 / minutos(T); }
-      else if (corrida) { tandas += corrida; corrida = 0; }
+      if (tr && tr.desde <= t && t < tr.hasta && tr.estado === 'marcha') {
+        if (pausaDesde != null && t - pausaDesde > pausaCorta && corrida) { tandas += corrida; corrida = 0; }
+        pausaDesde = null;
+        const k = bandaIdx(T); x[k] += dt; tb[k] += T * dt; marcha += dt; if (minutos) corrida += dt * 60 / minutos(T);
+      } else if (corrida) {
+        if (pausaDesde == null) pausaDesde = t;
+        if (t - pausaDesde > pausaCorta) { tandas += corrida; corrida = 0; pausaDesde = null; }
+      }
       x[NB_PROD] -= Math.max(0, T) * dt; pasos.push(t, dt, Math.max(0, T));
     }
     if (sinT) continue;
@@ -660,9 +693,13 @@ function tablaPorTandas(params, eventos, ventas, ahora, temp, extra, ciclos, cur
   const kPrevia = kCargado ?? (params.derretimiento_kg_h > 0 ? params.derretimiento_kg_h / PROD_REF_C : 0);
   const filas = intervalosProduccion(params, eventos, ventas, ahora, temp, { ...extra, minutosCiclo: curva.minutos });
   // kilos por tanda cargados (pesados o copiados de otra máquina igual): quedan fijos y los datos solo calculan el derretimiento
-  const fijo = params.kg_tanda > 0 ? params.kg_tanda : null;
-  let libre = ajustarTandas(filas, cargado * curva.a / 60, kPrevia, o.previaTanda);   // lo que dicen los datos solos
-  let { sol, w } = fijo ? ajustarTandas(filas, fijo, kPrevia, 1e9) : libre;
+  // cargado a mano: queda fijo. El 6,1 kg de arranque solo sirve de previa; con datos se aprende el de esta máquina.
+  const fijo = params.fuente?.kg_tanda === 'cargado' && params.kg_tanda > 0 ? params.kg_tanda
+    : (!params.fuente && params.kg_tanda > 0 ? params.kg_tanda : null);
+  const mLibre = cargado * curva.a / 60;                           // previa de «lo que dicen los datos», sin pisar con lo cargado
+  const mUso = fijo ?? (params.kg_tanda > 0 ? params.kg_tanda : mLibre);
+  let libre = ajustarTandas(filas, mLibre, kPrevia, o.previaTanda);   // lo que dicen los datos solos
+  let { sol, w } = fijo ? ajustarTandas(filas, fijo, kPrevia, 1e9) : ajustarTandas(filas, mUso, kPrevia, o.previaTanda);
   // derretimiento según los kg que hay: el «grados·hora» de cada intervalo se pesa con el hielo de cada momento (hielo ÷ capacidad),
   // y ese hielo sale de simular el stock con lo aprendido. Dos vueltas alcanzan.
   if (o.derretimientoProporcional && filas.length && params.capacidad_kg > 0) {
@@ -673,11 +710,11 @@ function tablaPorTandas(params, eventos, ventas, ahora, temp, extra, ciclos, cur
         { ...extra, tablaProduccion: { tanda: { kg: sol[0], minutos: curva.minutos } } });
       if (st.sinAncla) break;
       pesarConStock(filas, st.serieCompleta, params.capacidad_kg);
-      libre = ajustarTandas(filas, cargado * curva.a / 60, kPrevia, o.previaTanda);
-      ({ sol, w } = fijo ? ajustarTandas(filas, fijo, kPrevia, 1e9) : libre);
+      libre = ajustarTandas(filas, mLibre, kPrevia, o.previaTanda);
+      ({ sol, w } = fijo ? ajustarTandas(filas, fijo, kPrevia, 1e9) : ajustarTandas(filas, mUso, kPrevia, o.previaTanda));
     }
   }
-  const mPrevia = fijo ?? cargado * curva.a / 60;
+  const mPrevia = mUso;
   const m = sol[0];
   if (!(m > 0)) return null;
   const pred = (f, s2) => s2[0] * f.tandas + s2[1] * f.x[nb];
@@ -834,7 +871,7 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   for (const t of prod.tramos) pts.push({ ms: t.desde, tipo: 'tramo', estado: t.estado });
   const vacios = avisos.filter(a => a.tipo === 'vacio').map(a => a.ms);
   for (const v of ventas) {
-    if (!esKgMaquina(v) || v.fecha_ms > ahora) continue;
+    if (!esVentaStock(v) || v.fecha_ms > ahora) continue;
     const ms = momentoVenta(v.fecha_ms, vacios);
     if (ms > ini.ms) pts.push({ ms, tipo: 'venta', kg: v.kg });
   }
@@ -849,11 +886,14 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   // s = stock mostrado (entre 0 y la capacidad) · libre = el mismo balance sin topes: con él se mide el error en cada aviso
   // (si no, al tocar el tope el modelo parecería acertar siempre)
   // sabe = false desde que empieza un hueco hasta el próximo aviso: ahí no hay stock (ni se mide el error).
-  let t = ini.ms, s = ini.kg, libre = ini.kg, est = 'sin_dato', ancla = ini, sabe = true, enHueco = false, hueco = null;
+  let t = ini.ms, s = ini.kg, libre = ini.kg, est = 'sin_dato', ancla = ini, sabe = true, enHueco = false, hueco = null, incierto = false;
+  let kgAntesHueco = null, pausaDesde = null, progPausa = 0;
+  const pausaCorta = extra.pausaTandaCortaMs ?? PAUSA_TANDA_CORTA_MS;
   let falta = (() => { let f = false; for (const e of hist) { if (e.ms > ini.ms) break; f = e.falta; } return f; })();
   const balNuevo = () => ({ producido: 0, derretido: 0, vendido: 0, horasMarcha: 0, ventas: 0 });
   let bal = balNuevo();
   const serie = [{ ms: t, kg: s }], correcciones = [], sinDato = [];
+  const pushKg = (ms, kg) => serie.push(incierto ? { ms, kg, incierto: true } : { ms, kg });
   const prop = extra.derretimientoProporcional ?? AJUSTE_PROD.derretimientoProporcional;
   const sobranteLleno = extra.sobranteLleno ?? AJUSTE_PROD.sobranteLleno;
   // con tandas: el hielo cae al terminar cada tanda (escalón de kg por tanda), no de a poco
@@ -862,7 +902,9 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   let trabada = false;                                             // «Falta hielo» que no se apaga aunque ya tendría que haber hielo
   const revisarFalta = () => { if (falta && (trabada || s > topeFalta + 1e-6)) { trabada = true; s = libre = 0; } };
   let prog = 0;                                                    // parte de la tanda en curso ya hecha (0 a 1)
-  const retomar = (ms, kg, a) => { sabe = true; s = libre = kg; ancla = a; bal = balNuevo(); serie.push({ ms, kg }); const u = sinDato[sinDato.length - 1]; if (u && u.hasta == null) u.hasta = ms; };
+  const retomar = (ms, kg, a) => { sabe = true; incierto = false; s = libre = kg; ancla = a; bal = balNuevo(); serie.push({ ms, kg }); const u = sinDato[sinDato.length - 1]; if (u && u.hasta == null) u.hasta = ms; };
+  const haySinRegistro = (a, b) => ventas.some(v => v.fecha_ms != null && v.fecha_ms >= a && v.fecha_ms < b && esComercial(v) && !esKgMaquina(v));
+  const ventasMaqEntre = (a, b) => ventas.filter(v => esVentaStock(v) && v.fecha_ms > a && v.fecha_ms <= b).reduce((acc, v) => acc + v.kg, 0);
   const avanzar = hasta2 => {
     if (hasta2 <= t) return;
     if (!sabe) { t = hasta2; return; }
@@ -878,8 +920,8 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
         const tope = Math.min(hasta2, t + (1 - prog) * dur), dt = (tope - t) / H, d = fundido(dt);
         bal.derretido += Math.min(d, s); bal.horasMarcha += dt;
         libre = Math.max(Math.min(libre, 0), libre - d);
-        s = Math.max(0, s - d); prog += (tope - t) / dur; t = tope; serie.push({ ms: t, kg: s });
-        if (prog >= 1 - 1e-9) { prog = 0; libre += tanda.kg; bal.producido += tanda.kg; s = Math.min(C, s + tanda.kg); revisarFalta(); serie.push({ ms: t, kg: s }); }
+        s = Math.max(0, s - d); prog += (tope - t) / dur; t = tope; pushKg(t, s);
+        if (prog >= 1 - 1e-9) { prog = 0; libre += tanda.kg; bal.producido += tanda.kg; s = Math.min(C, s + tanda.kg); revisarFalta(); pushKg(t, s); }
       }
       return;
     }
@@ -895,32 +937,56 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
     // sin hielo no hay nada que derretir: el derretimiento no lo lleva por debajo de 0 (las ventas sí, y eso es un error del modelo)
     libre = r >= 0 ? libre + r * dt : Math.max(Math.min(libre, 0), libre + r * dt);
     let nuevo = s + r * dt;
-    if (nuevo > C && r > 0) { serie.push({ ms: t + (C - s) / r * H, kg: C }); nuevo = C; }       // el modelo llega a lleno antes que la máquina
-    else if (nuevo < 0 && r < 0) { serie.push({ ms: t + (s / -r) * H, kg: 0 }); nuevo = 0; }
-    s = Math.min(C, Math.max(0, nuevo)); revisarFalta(); t = hasta2; serie.push({ ms: t, kg: s });
+    if (nuevo > C && r > 0) { pushKg(t + (C - s) / r * H, C); nuevo = C; }       // el modelo llega a lleno antes que la máquina
+    else if (nuevo < 0 && r < 0) { pushKg(t + (s / -r) * H, 0); nuevo = 0; }
+    s = Math.min(C, Math.max(0, nuevo)); revisarFalta(); t = hasta2; pushKg(t, s);
   };
   for (const p of pts) {
     avanzar(p.ms);
-    if (p.tipo === 'tramo') { if (p.estado === 'marcha' && est !== 'marcha') prog = 0; est = p.estado; }
+    if (p.tipo === 'tramo') {
+      if (p.estado === 'marcha' && est !== 'marcha') {
+        // falla o parada breve: se retoma la tanda donde quedó. Si la pausa fue larga, arranca de cero.
+        if (pausaDesde != null && p.ms - pausaDesde <= pausaCorta) prog = progPausa;
+        else prog = 0;
+        pausaDesde = null;
+      } else if (est === 'marcha' && p.estado !== 'marcha') {
+        pausaDesde = p.ms; progPausa = prog;
+      }
+      est = p.estado;
+    }
     else if (p.tipo === 'hueco') {
-      if (sabe) { serie.push({ ms: p.ms, kg: s }, { ms: p.ms, kg: null }); sinDato.push({ desde: p.ms, hasta: null, motivo: p.hu.motivo }); }
-      sabe = false; enHueco = true; hueco = p.hu;
+      if (sabe) { pushKg(p.ms, s); serie.push({ ms: p.ms, kg: null }); sinDato.push({ desde: p.ms, hasta: null, motivo: p.hu.motivo }); kgAntesHueco = s; }
+      sabe = false; enHueco = true; hueco = p.hu; prog = 0; pausaDesde = null;
     } else if (p.tipo === 'hueco_fin') {
       enHueco = false;
       // vuelve diciendo «Falta hielo»: el depósito está en 0, eso sí se sabe
       if (!sabe && falta) retomar(p.ms, 0, { ms: p.ms, kg: 0, tipo: 'vacio', origen: 'estado' });
+      // sin ventas que la máquina no pesó: se puede estimar, marcado como incierto, hasta el próximo aviso real
+      // si el hueco llega hasta ahora, la máquina sigue cortada: se deja sin dato
+      else if (!sabe && p.ms < ahora && kgAntesHueco != null && hueco && !haySinRegistro(hueco.desde, p.ms)) {
+        const dtH = (p.ms - hueco.desde) / H, M = derretimientoEn(params, temp, hueco.desde);
+        let kg = kgAntesHueco;
+        if (prop && C > 0) kg = kg * Math.exp(-M / C * dtH);
+        else kg = Math.max(0, kg - M * dtH);
+        kg = Math.max(0, kg - ventasMaqEntre(hueco.desde, p.ms));
+        sabe = true; incierto = true; s = libre = Math.min(C, kg); bal = balNuevo();
+        pushKg(p.ms, s);
+        const u = sinDato[sinDato.length - 1]; if (u && u.hasta == null) u.hasta = p.ms;
+      }
     } else if (p.tipo === 'falta') { falta = p.on; if (!falta) trabada = false; }     // el 0 lo pone el aviso (ancla), que llega junto
-    else if (p.tipo === 'venta') { if (!sabe) continue; s = Math.max(0, s - p.kg); libre -= p.kg; bal.vendido += p.kg; bal.ventas++; serie.push({ ms: p.ms, kg: s }); }
+    else if (p.tipo === 'venta') { if (!sabe) continue; s = Math.max(0, s - p.kg); libre -= p.kg; bal.vendido += p.kg; bal.ventas++; pushKg(p.ms, s); }
     else if (p.tipo === 'ancla') {
-      if (sabe && p.repetido) continue;           // sigue siendo la misma falta de hielo
+      if (sabe && !incierto && p.repetido) continue;           // sigue siendo la misma falta de hielo
       if (enHueco) continue;                      // un aviso en medio del hueco no alcanza: sigue sin saberse
       const a = { ms: p.ms, kg: p.kg, tipo: p.ancla, origen: p.origen };
       if (!sabe) { retomar(p.ms, p.kg, a); continue; }
+      const veniaIncierto = incierto;
+      incierto = false;
       // «Depósito lleno» llega al caer la tanda: si el modelo la tenía casi terminada, la cuenta antes de comparar
       if (tanda && p.ancla === 'lleno' && prog >= 0.3) { libre += tanda.kg; bal.producido += tanda.kg; s = Math.min(C, s + tanda.kg); prog = 0; }
       // con el sobrante, «lleno» es cualquier cosa entre lleno y lleno + una tanda: el error es lo que queda afuera de eso
       const errLleno = tanda && p.ancla === 'lleno' && sobranteLleno && libre > p.kg ? Math.max(0, libre - p.kg - tanda.kg) : libre - p.kg;
-      if (!(p.origen === 'estado' && Math.abs(libre - p.kg) < 1e-9)) correcciones.push({ ms: p.ms, tipo: p.ancla, origen: p.origen, modelado: libre, mostrado: Math.min(C, s), real: p.kg, error: errLleno, horas: (p.ms - ancla.ms) / H });
+      if (!veniaIncierto && !(p.origen === 'estado' && Math.abs(libre - p.kg) < 1e-9)) correcciones.push({ ms: p.ms, tipo: p.ancla, origen: p.origen, modelado: libre, mostrado: Math.min(C, s), real: p.kg, error: errLleno, horas: (p.ms - ancla.ms) / H });
       // sobrante del lleno: el sensor corta al pasar el nivel de lleno, pero la última tanda cae entera, así que el depósito
       // queda entre lleno y lleno + una tanda. Si el modelo venía por encima de lleno (sin tope), se le cree hasta una tanda.
       const sobra = tanda && p.ancla === 'lleno' && sobranteLleno ? Math.min(tanda.kg, Math.max(0, libre - p.kg)) : 0;
@@ -930,32 +996,98 @@ export function stockHielo(params, eventos, ventas, desde, hasta, ahora = Date.n
   }
   for (const u of sinDato) if (u.hasta == null) u.hasta = ahora;
   for (const p of serie) if (p.kg > C) p.kg = C;                  // el sobrante del lleno no se muestra: arriba de lleno es «lleno»
-  // margen aproximado: crece con lo fabricado y lo derretido desde el último aviso (las ventas se pesan, son exactas)
-  const margen = Math.min(C / 2, 0.15 * bal.producido + 0.3 * bal.derretido);
+  // margen: percentil 80 de los errores reales; si hay pocos avisos, la fórmula de siempre (crece con lo fabricado y lo derretido)
+  const margenFallback = Math.min(C / 2, 0.15 * bal.producido + 0.3 * bal.derretido);
+  const margen = margenDesdeErrores(correcciones, (ahora - ancla.ms) / H, margenFallback, C);
   const enPeriodo = serie.filter(p => p.ms >= desde && p.ms <= fin);
   const inicio = stockEn(serie, desde);
-  if (inicio != null && desde >= serie[0].ms) enPeriodo.unshift({ ms: desde, kg: inicio });
+  if (inicio != null && desde >= serie[0].ms) {
+    const p0 = [...serie].reverse().find(p => p.ms <= desde && p.kg != null);
+    enPeriodo.unshift(p0?.incierto ? { ms: desde, kg: inicio, incierto: true } : { ms: desde, kg: inicio });
+  }
   const alFin = fin < ahora ? stockEn(serie, fin) : null;
   if (alFin != null && enPeriodo.length) enPeriodo.push({ ms: fin, kg: alFin });
   const base = { ms: ahora, estado: est, falta, derretimiento_kg_h: derretimientoEn(params, temp, ahora) };
   return { params, sinAncla: false, serie: enPeriodo, serieCompleta: serie, tramos: prod.tramos,
-    correcciones: correcciones.filter(c => c.ms >= desde && c.ms <= fin),
-    actual: sabe ? { ...base, kg: Math.min(C, s), pct: C ? Math.min(1, s / C) : null, margen }
-      : { ...base, kg: null, pct: null, margen: null, desconocido: true, hueco },
+    correcciones: correcciones.filter(c => c.ms >= desde && c.ms <= fin), correccionesTodas: correcciones,
+    actual: sabe ? { ...base, kg: Math.min(C, s), pct: C ? Math.min(1, s / C) : null, margen, incierto }
+      : { ...base, kg: null, pct: null, margen: null, desconocido: true, hueco, incierto: false },
     ancla, balance: sabe ? bal : null, huecos, sinDato: sinDato.filter(u => u.hasta > desde && u.desde < fin),
-    conTemp, conTabla: !!(tabla && typeof temp === 'function') };
+    conTemp, conTabla: !!(tabla && typeof temp === 'function'), error: resumenErrorStock(correcciones) };
 }
-// ---------- tandas lentas (13/12/2026) ----------
-// Una tanda normal tarda 15 a 22 min. La máquina no avisa cada tanda: solo cuándo empieza a fabricar y cuándo se llena,
+/** Error con signo por tipo de aviso y por horas desde el aviso anterior. sesgo > 0: el modelo estimó de más. */
+export function resumenErrorStock(correcciones) {
+  const xs = (correcciones || []).filter(c => c && Number.isFinite(c.error));
+  const grupo = lista => {
+    if (!lista.length) return { n: 0, mae: null, sesgo: null };
+    return { n: lista.length, mae: lista.reduce((s, c) => s + Math.abs(c.error), 0) / lista.length,
+      sesgo: lista.reduce((s, c) => s + c.error, 0) / lista.length };
+  };
+  const cortesH = [2, 6, 12, 24, Infinity];
+  const porHoras = [];
+  let prev = 0;
+  for (const h of cortesH) {
+    const lista = xs.filter(c => (c.horas ?? 0) >= prev && (c.horas ?? 0) < h);
+    porHoras.push({ desdeH: prev, hastaH: h === Infinity ? null : h, ...grupo(lista) });
+    prev = h;
+  }
+  return { n: xs.length, mae: grupo(xs).mae, sesgo: grupo(xs).sesgo,
+    lleno: grupo(xs.filter(c => c.tipo === 'lleno')), vacio: grupo(xs.filter(c => c.tipo === 'vacio')), porHoras };
+}
+/** Margen ± a partir del percentil 80 de los errores absolutos. Con pocos avisos, la fórmula de respaldo. */
+export function margenDesdeErrores(correcciones, horasDesdeAncla, fallback, capacidad) {
+  const xs = (correcciones || []).filter(c => c && Number.isFinite(c.error));
+  if (xs.length < MARGEN_MIN_AVISOS) return fallback;
+  const h = horasDesdeAncla ?? 0;
+  const mismo = xs.filter(c => {
+    const ch = c.horas ?? 0;
+    if (h < 2) return ch < 2;
+    if (h < 6) return ch >= 2 && ch < 6;
+    if (h < 12) return ch >= 6 && ch < 12;
+    if (h < 24) return ch >= 12 && ch < 24;
+    return ch >= 24;
+  });
+  const usa = mismo.length >= 3 ? mismo : xs;
+  const p80 = percentil(usa.map(c => Math.abs(c.error)), 0.8);
+  if (p80 == null) return fallback;
+  return Math.min(capacidad / 2, Math.max(1, p80));
+}
+/** Derretimiento de una corrida, proporcional al hielo que había (igual que el modelo de stock). */
+export function derretidoCorrida(params, st, temp, desde, hasta) {
+  if (!(hasta > desde)) return 0;
+  const C = params.capacidad_kg, prop = AJUSTE_PROD.derretimientoProporcional;
+  let kg = 0;
+  for (let t = desde; t < hasta;) {
+    const fin = Math.min(hasta, Math.floor(t / H) * H + H);
+    const M = derretimientoEn(params, temp, t), dt = (fin - t) / H;
+    const s = stockEn(st?.serieCompleta || [], t);
+    const Me = prop && C > 0 && s != null ? M * Math.min(1, Math.max(0, s / C)) : M;
+    kg += Me * dt; t = fin;
+  }
+  return kg;
+}
+/** Minutos esperados de una tanda a la temperatura de ese momento. Sin temperatura: el respaldo de 30 min. */
+export function minutosTandaEsperados(tabla, temp, ms, respaldo = TANDA_LENTA_MIN) {
+  const T = typeof temp === 'function' ? temp(ms) : null;
+  if (tabla?.tanda?.minutos && T != null && Number.isFinite(T)) return tabla.tanda.minutos(T);
+  const b = bandaProduccion(tabla, T);
+  if (b?.minutos > 0) return b.minutos;
+  if (tabla?.tanda?.minutos20 > 0) return tabla.tanda.minutos20;
+  return respaldo;
+}
+
+// ---------- tandas lentas (13/12/2026, duración según temperatura 23/12/2026) ----------
+// Una tanda normal tarda 15 a 22 min, más con calor. La máquina no avisa cada tanda: solo cuándo empieza a fabricar y cuándo se llena,
 // así que se mira la corrida entera (de «Fabricando» hasta que para, con las protecciones del medio adentro). Con el hielo
-// que faltaba al arrancar, lo vendido y lo derretido se sabe cuántas tandas hacían falta; cada una tiene hasta 30 min y se
-// da una tanda de margen (a veces el depósito pide una más aunque no se haya vendido nada).
+// que faltaba al arrancar, lo vendido y lo derretido se sabe cuántas tandas hacían falta; cada una tiene la duración esperada
+// a esa temperatura, más una tanda de margen (a veces el depósito pide una más aunque no se haya vendido nada).
+// 30 min queda como respaldo si no hay temperatura ni recta aprendida.
 export const TANDA_LENTA_MIN = 30;
-export function controlTandas(params, st, ventas, tabla, ahora = Date.now(), temp = null, limiteMin = TANDA_LENTA_MIN) {
-  const out = { corridas: [], lentas: [], actual: null, limiteMin };
+export function controlTandas(params, st, ventas, tabla, ahora = Date.now(), temp = null, limiteMin = null) {
+  const out = { corridas: [], lentas: [], actual: null, limiteMin: limiteMin ?? TANDA_LENTA_MIN };
   if (!st || st.sinAncla || !tabla?.tanda || !(tabla.tanda.kg > 0) || !st.tramos) return out;
   const C = params.capacidad_kg, m = tabla.tanda.kg;
-  const vs = ventas.filter(v => esKgMaquina(v));
+  const vs = ventas.filter(v => esVentaStock(v));
   const tr = st.tramos;
   for (let i = 0; i < tr.length; i++) {
     if (tr[i].estado !== 'marcha' || (i > 0 && (tr[i - 1].estado === 'marcha' || tr[i - 1].estado === 'falla') && tr[i - 1].hasta >= tr[i].desde)) continue;
@@ -965,15 +1097,19 @@ export function controlTandas(params, st, ventas, tabla, ahora = Date.now(), tem
     const termina = abierta ? 'sigue' : (tr[j + 1]?.estado || 'fin');
     const s0 = stockEn(st.serieCompleta || [], desde);
     const vendido = vs.filter(v => v.fecha_ms > desde && v.fecha_ms <= hasta).reduce((t, v) => t + v.kg, 0);
-    const derretido = derretimientoEn(params, temp, desde) * (hasta - desde) / H;
+    const derretido = derretidoCorrida(params, st, temp, desde, hasta);
     const falta = (s0 == null ? C : Math.max(0, C - s0)) + vendido + derretido;
     const necesarias = Math.max(1, Math.ceil(falta / m - 0.15));
-    const minutos = (hasta - desde) / 60000, permitidos = (necesarias + 1) * limiteMin;
+    let sumaMin = 0, nMin = 0;
+    for (let x = desde; x < hasta; x += H) { sumaMin += minutosTandaEsperados(tabla, temp, x, limiteMin ?? TANDA_LENTA_MIN); nMin++; }
+    const lim = limiteMin ?? (nMin ? sumaMin / nMin : minutosTandaEsperados(tabla, temp, desde));
+    const minutos = (hasta - desde) / 60000, permitidos = (necesarias + 1) * lim;
     const c = { desde, hasta, abierta, termina, minutos, necesarias, permitidos, faltaKg: falta, sinDatoAlArrancar: s0 == null,
-      porTanda: minutos / necesarias, lenta: minutos > permitidos };
+      porTanda: minutos / necesarias, limiteMin: lim, lenta: minutos > permitidos };
     out.corridas.push(c);
     if (c.lenta) out.lentas.push(c);
     if (abierta) out.actual = c;
+    out.limiteMin = lim;
   }
   return out;
 }
@@ -998,7 +1134,7 @@ export function produccionSegunDatos(params, eventos, ventas, ahora = Date.now()
     .filter(c => c.marcha > 30 * 60000);
   if (!ll.length) return null;
   const xs = ll.map(c => {
-    const vend = ventas.filter(v => esKgMaquina(v) && v.fecha_ms >= c.desde && v.fecha_ms <= c.hasta).reduce((s, v) => s + v.kg, 0);
+    const vend = ventas.filter(v => esVentaStock(v) && v.fecha_ms >= c.desde && v.fecha_ms <= c.hasta).reduce((s, v) => s + v.kg, 0);
     return (params.capacidad_kg + vend + derretidoEntre(params, temp, c.desde, c.hasta)) / (c.marcha / H);
   });
   const kgH = xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -1006,9 +1142,64 @@ export function produccionSegunDatos(params, eventos, ventas, ahora = Date.now()
 }
 /** Ritmo de venta (kg y bolsas por hora y por día) de los últimos `dias` días. */
 export function ritmoHielo(ventas, ahora = Date.now(), dias = 7) {
-  const vs = ventas.filter(v => esKgMaquina(v) && v.fecha_ms > ahora - dias * DIA && v.fecha_ms <= ahora);
+  const vs = ventas.filter(v => esVentaStock(v) && v.fecha_ms > ahora - dias * DIA && v.fecha_ms <= ahora);
   const kg = vs.reduce((s, v) => s + v.kg, 0), bolsas = vs.reduce((s, v) => s + (v.bolsas || 0), 0);
   return { dias, ventas: vs.length, kg, kgH: kg / (dias * 24), kgDia: kg / dias, bolsasDia: bolsas / dias };
+}
+/** Perfil de venta (kg) por día de semana y hora. null si no hay suficientes ventas. */
+export function perfilVentaHielo(ventas, ahora = Date.now(), dias = AUTONOMIA_DIAS_PERFIL) {
+  const vs = ventas.filter(v => esVentaStock(v) && v.fecha_ms > ahora - dias * DIA && v.fecha_ms <= ahora);
+  if (vs.length < AUTONOMIA_MIN_VENTAS) return null;
+  const kg = Array.from({ length: 7 }, () => Array(24).fill(0)), n = Array.from({ length: 7 }, () => Array(24).fill(0));
+  const vistos = new Set();
+  for (const v of vs) {
+    const p = partesAR(v.fecha_ms), dow = p.dow, h = p.h;
+    kg[dow][h] += v.kg; n[dow][h]++;
+    vistos.add(claveDia(v.fecha_ms) + '|' + h);
+  }
+  // promedio por hora de ese día de semana: kilos de esa hora ÷ veces que esa hora existió en el historial
+  const diasHist = Math.max(1, Math.min(dias, (ahora - Math.min(...vs.map(v => v.fecha_ms))) / DIA));
+  const semanas = Math.max(1, diasHist / 7);
+  const perfil = kg.map(fila => fila.map(x => x / semanas));
+  return { perfil, ventas: vs.length, dias: diasHist };
+}
+/** Autonomía del hielo: horas hasta vacío si para de fabricar, y si sigue. Usa perfil por horario y día, y la temperatura
+ *  pronosticada. Sin historial suficiente, el promedio de 7 días. */
+export function autonomiaHielo({ kg, ventas, params, temp, ahora = Date.now(), fabricando = false, tabla = null, produccionKgH = null }) {
+  if (kg == null || !(kg >= 0) || !params) return null;
+  const rit = ritmoHielo(ventas, ahora, 7);
+  const perf = perfilVentaHielo(ventas, ahora);
+  const C = params.capacidad_kg;
+  const melt = (s, ms) => {
+    const M = derretimientoEn(params, temp, ms);
+    return AJUSTE_PROD.derretimientoProporcional && C > 0 ? M * Math.min(1, Math.max(0, s / C)) : M;
+  };
+  const prod = ms => {
+    if (!fabricando) return 0;
+    if (produccionKgH != null) return produccionKgH;
+    return produccionEn(tabla, temp, ms, params);
+  };
+  const ventaH = ms => {
+    if (!perf) return rit.kgH;
+    const p = partesAR(ms);
+    return perf.perfil[p.dow][p.h];
+  };
+  const simular = () => {
+    let s = kg, t = ahora;
+    if (s <= 0) return 0;
+    for (let i = 0; i < 14 * 24; i++) {
+      const fin = Math.floor(t / H) * H + H, dt = (fin - t) / H;
+      const neto = prod(t) - melt(s, t) - ventaH(t);
+      if (neto >= 0) { s = Math.min(C, s + neto * dt); t = fin; if (s >= C - 1e-6 && fabricando) return null; continue; }
+      const horas = s / -neto;
+      if (horas <= dt) return (t - ahora) / H + horas;
+      s += neto * dt; t = fin;
+      if (s <= 0) return (t - ahora) / H;
+    }
+    return s > 0 ? 14 * 24 : 0;
+  };
+  const horas = simular();
+  return { horas, fuente: perf ? 'perfil' : 'promedio7', kgH: rit.kgH, ventasPerfil: perf?.ventas ?? 0, fabricando };
 }
 
 /**
@@ -1021,7 +1212,7 @@ export function ritmoHielo(ventas, ahora = Date.now(), dias = 7) {
 export function autonomiaBolsas(ventas, bolsas, ahora = Date.now(), dias = 28) {
   if (bolsas == null || !Number.isFinite(Number(bolsas))) return null;
   bolsas = Math.max(0, Number(bolsas));
-  const vs = ventas.filter(v => !v.prueba && esKgMaquina(v) && Number(v.bolsas) > 0 && v.fecha_ms > ahora - dias * DIA && v.fecha_ms <= ahora);
+  const vs = ventas.filter(v => esComercial(v) && esKgMaquina(v) && Number(v.bolsas) > 0 && v.fecha_ms > ahora - dias * DIA && v.fecha_ms <= ahora);
   if (!vs.length) return { bolsas, dias, sinVentas: true };
   const primera = Math.min(...vs.map(v => v.fecha_ms));
   const semana = vs.filter(v => v.fecha_ms > ahora - 7 * DIA).reduce((s, v) => s + Number(v.bolsas), 0);
@@ -1698,7 +1889,7 @@ export const EVENTOS_NOTIF = [
   { k: 'maquina_conexion', txt: 'La máquina se queda sin conexión', ayuda: 'más de 15 min, y cuando vuelve', para: 'hielo' },
   { k: 'maquina_falla', txt: 'La máquina avisa una falla o una protección', para: 'hielo' },
   { k: 'stock_bajo', txt: 'Poco hielo en el depósito', ayuda: 'según la solapa Stock', para: 'hielo' },
-  { k: 'tanda_lenta', txt: 'Las tandas tardan más de 30 min', ayuda: 'posible falla: agua, condensador sucio o gas', para: 'hielo' },
+  { k: 'tanda_lenta', txt: 'Las tandas tardan más de lo esperado', ayuda: 'según la temperatura; posible falla: agua, condensador sucio o gas', para: 'hielo' },
   { k: 'bolsas_bajas', txt: 'Pocas bolsas en la máquina', ayuda: 'según el aviso de bolsas de la máquina (solapa Stock)', para: 'hielo' },
 ];
 export function eventosNotif(m) {
