@@ -13,7 +13,7 @@ import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 import { compactar } from './compacto.js';
 
-export const VERSION_PANEL = '3.32.0';
+export const VERSION_PANEL = '3.33.0';
 export const FECHA_PANEL = '23/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -34,7 +34,7 @@ const S = {
   eventos: new Map(), comandos: new Map(),   // máquinas de hielo: historial de la máquina y comandos enviados desde el panel
   estados: new Map(),                        // máquinas de hielo: cambios de estado que guarda el servidor (vending_estados)
   bolsas: new Map(),                         // máquinas de hielo: historia del contador de bolsas, un doc por día (vending_bolsas)
-  comandosQr: new Map(),                     // cambios de precios del QR de la Vending 1 (solo admin)
+  comandosQr: new Map(),                     // órdenes al QR: cambios de precios y pausar/reanudar ventas (solo admin)
   notasMaq: {},                              // notas y contactos internos por máquina (vending_maquinas_notas, solo admin)
   periodo: 'hoy', desdeTxt: '', hastaTxt: '', f: { sede: '', maquina: '', producto: '', medio: '' },
   elegida: null,            // null = todavía no eligió; '' = todas; id = una máquina
@@ -901,6 +901,63 @@ function filaPausaQr(m, fila) {
     + (p.desde ? ' <span class="muted">desde ' + C.fechaHoraTxt(p.desde) + '</span>' : '')
     + (p.cartel ? '<br><span class="muted">La pantalla muestra: «' + esc(p.cartel) + '»</span>' : ''));
 }
+// Ventas por QR en la solapa Estado: estado efectivo, causas y pausa manual (22/12/2026).
+// El panel solo deja la orden (vending_comandos_qr, accion pausa_qr); la aplica el servidor (polair_panel_sync, pausa_qr.cjs),
+// que cambia únicamente la pausa manual. Las señales de la máquina se muestran pero no se pueden editar desde acá.
+const puedePausarQr = () => !esSimple() && (S.rol === 'admin' || S.rol === 'demo');
+const ordenesPausaQr = id => [...S.comandosQr.values()].filter(c => c.accion === 'pausa_qr' && c.maquina_id === id).sort((a, b) => b.ms - a.ms);
+const enCursoPausaQr = c => !!c && (c.estado === 'pendiente' || c.estado === 'aplicando') && ahora() - c.ms < 5 * 60000;
+function tarjetaVentaQr(m, titulo) {
+  const v = C.ventaQr(m);
+  if (!v) return '';
+  const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
+  const ult = ordenesPausaQr(m.id)[0], enviando = enCursoPausaQr(ult), man = v.manual;
+  const chips = v.causas.length ? v.causas.map(c => `<span class="chip h-aviso">${esc(C.CAUSA_QR[c])}</span>`).join(' ') : '<span class="chip h-ok">Ventas activas</span>';
+  let h = `<dl class="dl">
+    ${fila('Ventas por QR', chips + (v.bloqueada && v.desde ? ` <span class="muted">frenadas desde ${C.fechaHoraTxt(v.desde)}</span>` : ''))}
+    ${v.manualHabilitada ? fila('Pausa manual', (man.activa ? '<b>Activa</b>' + (man.motivo ? ' · ' + esc(man.motivo) : '') : 'No')) : ''}
+    ${fila('Máquina', v.hielo.clave === 'ok' || v.hielo.clave === 'falta' || v.hielo.clave === 'detenida' ? esc(v.hielo.txt) : `<span class="muted">${esc(v.hielo.txt)}</span>`)}
+    ${v.manualHabilitada ? fila('Último cambio a mano', man.ms ? `${C.fechaHoraTxt(man.ms, true)} · ${man.activa ? 'pausó' : 'reanudó'} ${esc(man.por || 'sin dato')}` : '<span class="muted">Todavía ninguno</span>') : ''}
+    ${v.bloqueada && v.cartel ? fila('La pantalla muestra', '«' + esc(v.cartel) + '»') : ''}
+  </dl>`;
+  if (v.hielo.clave === 'no_conectado' || v.hielo.clave === 'sin_dato') h += `<p class="muted">No se sabe si hay hielo.${v.manualHabilitada ? ' El botón solo controla la pausa manual.' : ''}</p>`;
+  if (!v.manualHabilitada) return tarjeta('Ventas por QR' + titulo, h + '<p class="muted">La pausa manual todavía no está habilitada en esta máquina.</p>');
+  if (puedePausarQr()) {
+    h += `<div class="acc-maq"><button class="btn${man.activa ? ' primario' : ''}" data-pausa-qr="${esc(m.id)}" data-activa="${man.activa ? '0' : '1'}" ${enviando ? 'disabled' : ''}>${man.activa ? 'Reanudar ventas QR' : 'Pausar ventas QR'}</button></div>`;
+    if (enviando) h += `<p class="muted">${ult.activa ? 'Pausando' : 'Reanudando'}… ${ahora() - ult.ms > 2 * 60000 ? 'El servidor todavía no tomó la orden: el estado no cambió.' : 'El servidor lo aplica en unos 15 segundos.'}</p>`;
+    else if (ult && ahora() - ult.ms < C.DIA && ult.estado !== 'ok') h += `<p class="muted">Última orden (${ult.activa ? 'pausar' : 'reanudar'}, ${C.fechaHoraTxt(ult.ms, true)}): ${esc(ult.detalle || 'el servidor no la tomó, no se cambió nada')}</p>`;
+  }
+  return tarjeta('Ventas por QR' + titulo, h, { ayuda: 'La venta se frena si hay pausa manual, si falta hielo o si la máquina tiene la venta detenida. Son causas separadas: reanudar quita solo la pausa manual. Vale para compras nuevas; lo que ya está pagado se entrega igual.' });
+}
+function formPausaQr(id, activa) {
+  const m = S.maquinas[id], v = C.ventaQr(m);
+  if (!v || !v.manualHabilitada || !puedePausarQr()) return;
+  const deMaquina = v.causas.filter(c => c !== 'pausa_manual').map(c => C.CAUSA_QR[c].toLowerCase());
+  const texto = activa ? '<p>Se van a impedir las compras nuevas por QR en esta máquina hasta que las reanudes. Las compras ya pagadas se entregan igual, y monedas, billetes y tarjeta no cambian.</p>'
+    : deMaquina.length ? `<p>Se quita solo la pausa manual. <b>La venta por QR va a seguir frenada</b> porque la máquina informa: ${esc(deMaquina.join(' y '))}. Se habilita sola cuando la máquina vuelva a vender.</p>`
+      : v.hielo.clave === 'ok' ? '<p>Se quita la pausa manual y las compras por QR vuelven a estar disponibles.</p>'
+        : `<p>Se quita la pausa manual y se vuelve a vender por QR. <b>No se sabe si hay hielo</b> (${esc(v.hielo.txt.charAt(0).toLowerCase() + v.hielo.txt.slice(1))}).</p>`;
+  abrirModal(`<h2>${activa ? 'Pausar' : 'Reanudar'} ventas QR · ${esc(nombreMaq(id))}</h2>
+    <form id="form-pausa-qr" class="form" data-id="${esc(id)}" data-activa="${activa ? '1' : '0'}">
+      <div style="grid-column:1/-1">${texto}</div>
+      ${activa ? '<label style="grid-column:1/-1">Motivo (opcional)<input name="motivo" maxlength="120" autocomplete="off" placeholder="Limpieza, service, sin bolsas…"></label>' : ''}
+      <div class="acc"><button type="submit" class="btn primario">${activa ? 'Pausar ventas QR' : 'Reanudar ventas QR'}</button> <button type="button" class="btn" data-cerrar>Cancelar</button></div><p class="form-msg"></p></form>`);
+}
+async function enviarPausaQr(id, activa, motivo) {
+  if (!puedePausarQr()) throw new Error('Tu acceso no permite pausar ni reanudar las ventas.');
+  if (DEMO) {                                          // en la demo se ve el efecto, pero no se guarda nada
+    const p = S.maquinas[id].qr_pausa; p.control.pausaManual = { activa, motivo, updatedAt: ahora(), updatedBy: 'demo' };
+    if (!C.ventaQr(S.maquinas[id]).bloqueada) Object.assign(p, { titulo: '', detalle: '', desde_ms: null });
+    else { p.desde_ms = p.desde_ms || ahora(); [p.titulo, p.detalle] = activa ? ['Venta por QR pausada', 'Vuelva en otro momento'] : ['Falta hielo', 'Vuelva en 30 minutos']; }
+    avisar('Demo: el cambio se ve acá pero no se guarda.'); pedirRender(); return;
+  }
+  exigirNoSimple('pausa_qr');
+  const { collection, addDoc } = fb.fs;
+  await addDoc(collection(fb.db, 'vending_comandos_qr'), { maquina_id: id, accion: 'pausa_qr', activa, motivo,
+    quien: String(S.email || '').toLowerCase(), uid: S.uid, ms: ahora(), estado: 'pendiente' });
+  auditar('pausa_qr', { maquina_id: id, activa, motivo }).catch(() => {});
+  avisar((activa ? 'Pausa' : 'Reanudación') + ' enviada. Se aplica en unos 15 segundos.');
+}
 function chipPausaQr(m) {
   const p = C.pausaQr(m);
   return p && p.activa ? ' <span class="chip h-aviso">QR frenado</span>' : '';
@@ -1070,7 +1127,7 @@ function bloquePreciosQr(m) {
   let h = pq ? `<p class="muted">Precios guardados en Firebase QR · versión ${pq.version} · ${pesos(pq.valor_pulso)} por pulso. La pantalla los vuelve a leer antes de cada compra.</p>` : '';
   if (S.rol !== 'admin' && S.rol !== 'demo') return h;
   h += `<div class="acc-maq"><button class="btn primario" data-precios-qr="${esc(m.id)}" ${pq ? '' : 'disabled title="Todavía no se leyeron los precios de Firebase"'}>Cambiar precios del QR</button></div>`;
-  const cmds = [...S.comandosQr.values()].filter(c => c.maquina_id === m.id && !esPuesta(c.ms, m.id)).sort((a, b) => b.ms - a.ms).slice(0, 5);
+  const cmds = [...S.comandosQr.values()].filter(c => c.accion !== 'pausa_qr' && c.maquina_id === m.id && !esPuesta(c.ms, m.id)).sort((a, b) => b.ms - a.ms).slice(0, 5);
   const txt = p => C.PRODUCTOS_QR.map(([k, t]) => t + ' ' + pesos(p?.[k])).join(' · ');
   if (cmds.length) h += `<h3>Últimos cambios de precios</h3><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Precios pedidos</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c => {
     const demorado = c.estado === 'pendiente' && ahora() - c.ms > 2 * 60000 ? ' · el servidor todavía no la tomó' : '';
@@ -1513,6 +1570,7 @@ function vEstado() {
         ${filaContacto(m)}</dl>
       <button class="btn" data-actualizar="${esc(m.id)}">↻ Actualizar ahora</button>`,
       { ancha: true, ayuda: res.clave === 'sin' ? '<span data-dato>El servidor todavía no recibió el estado de esta máquina. Aparece solo cuando la máquina responde.</span>' : '' });
+    h += tarjetaVentaQr(m, titulo);
     // 1) Estado del equipo (como "Device Status")
     const filasEstado = ESTADO_APP_HIELO.map(([k, etq, [t1, c1, t0, c0]]) => {
       const v = val[k];
@@ -2921,7 +2979,7 @@ document.addEventListener('input', e => { const fq = e.target.closest?.('#form-p
 document.addEventListener('input', e => { const fn =e.target.name === 'whatsapp' && e.target.closest?.('#form-notif'); if (fn) S.notifBorr.set(fn.dataset.email, leerFormNotif(fn)); });
 document.addEventListener('submit', async e => {
   const f = e.target;
-  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr', 'form-notas-maq', 'form-fw-orden', 'form-clave-orden', 'form-clave-cambio'].includes(f.id)) return;
+  if (!['form-maquina', 'form-acceso', 'form-cierre', 'form-renombrar', 'form-costos', 'form-ajustes', 'form-stock', 'form-notif', 'form-precios-qr', 'form-notas-maq', 'form-fw-orden', 'form-clave-orden', 'form-clave-cambio', 'form-pausa-qr'].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector('.form-msg'), fd = new FormData(f);
   if (f.id === 'form-clave-orden' || f.id === 'form-clave-cambio') {
@@ -2932,6 +2990,16 @@ document.addEventListener('submit', async e => {
       else await cambiarClaveFabricante(fd.get('actual'), fd.get('nueva'), fd.get('repetida'));
       $('#modal').close();
     } catch (er) { msg.textContent = er.code === 'permission-denied' ? 'Tu acceso no permite enviar esa orden.' : (er.message || String(er)); }
+    finally { btn.disabled = false; }
+    return;
+  }
+  if (f.id === 'form-pausa-qr') {
+    const btn = f.querySelector('button[type=submit]');
+    try {
+      btn.disabled = true;
+      await enviarPausaQr(f.dataset.id, f.dataset.activa === '1', String(fd.get('motivo') || '').trim().slice(0, 120));
+      $('#modal').close();
+    } catch (er) { msg.textContent = er.code === 'permission-denied' ? 'Tu acceso no permite pausar ni reanudar las ventas.' : (er.message || String(er)); }
     finally { btn.disabled = false; }
     return;
   }
@@ -3194,6 +3262,7 @@ function alHacerClick(e) {
   if (b.dataset.costos) return formCostos(b.dataset.costos);
   if (b.dataset.ajustes) return formAjustes(b.dataset.ajustes);
   if (b.dataset.preciosQr) return formPreciosQr(b.dataset.preciosQr);
+  if (b.dataset.pausaQr) return formPausaQr(b.dataset.pausaQr, b.dataset.activa === '1');
   if (b.dataset.set) return accionSet(b.dataset.set);
   if (b.dataset.stock) return formStock(b.dataset.stock);
   if (b.dataset.notasMaq) return formNotasMaq(b.dataset.notasMaq);

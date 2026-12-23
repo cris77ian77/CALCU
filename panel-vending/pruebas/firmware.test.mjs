@@ -133,7 +133,7 @@ test('el programa de la máquina lo ve solo el fabricante', () => {
 test('el panel 3.24.0 usa la conexión real y esconde el programa fuera del fabricante', () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const reglas = readFileSync(new URL('../firestore.fragment.rules', import.meta.url), 'utf8');
-  assert.match(app, /VERSION_PANEL = '3\.32\.0'/);
+  assert.match(app, /VERSION_PANEL = '3\.33\.0'/);
   assert.match(app, /Fw\.pantallaDeMaquina\(m, Fw\.PANTALLAS, S\.fw\.equipos\)/);
   assert.match(app, /C\.textoConexionCobro\(/);
   assert.match(app, /Fw\.veProgramaMaquina\(\{ rol: S\.rol, simple: esSimple\(\), demo: DEMO, demoDueno: DEMO_DUENO \}\)/);

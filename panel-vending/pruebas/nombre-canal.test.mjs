@@ -48,7 +48,7 @@ test('la selección vieja (ph1) alcanza para nombrar el canal', () => {
 
 test('el panel 3.23.0 muestra el nombre en la venta, el select y los canales sin uso', () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  assert.match(app, /VERSION_PANEL = '3\.32\.0'/);
+  assert.match(app, /VERSION_PANEL = '3\.33\.0'/);
   assert.match(app, /import \{ nombreCanal \} from '\.\/nombre-canal\.js'/);
   assert.doesNotMatch(app, /simple && \/\^canal/);
   assert.match(app, /<select id="canal-/);

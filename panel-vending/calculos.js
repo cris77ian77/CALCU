@@ -1448,15 +1448,41 @@ export function tiempos(vs) {
 // (polair_panel_sync, pausa_qr.cjs) en vending_maquinas/{id}.qr_pausa a la vez que avisa al servidor de cobro.
 // motivo: falta_hielo | venta_detenida | vendiendo | estado_desconocido (placa sin conexión: no se frena).
 export function pausaQr(m) {
+  const v = ventaQr(m);
+  if (!v) return null;
+  if (v.bloqueada) {
+    const falta = v.causas.includes('falta_hielo'), maquina = falta || v.causas.includes('venta_detenida');
+    const deMaquina = 'la máquina tiene la venta detenida' + (falta ? ' por falta de hielo' : '');
+    return { activa: true, clave: 'frenada', desde: v.desde, cartel: v.cartel,
+      txt: 'Frenada: ' + (v.causas.includes('pausa_manual') ? 'pausa manual desde el panel' + (maquina ? ' y además ' + deMaquina : '') : deMaquina) };
+  }
+  if (v.hielo.clave !== 'ok') return { activa: false, clave: 'sin_dato', txt: 'Sin dato de la máquina: no se frena' };
+  return { activa: false, clave: 'habilitada', txt: 'Habilitada' };
+}
+// Estado de las ventas por QR (22/12/2026): ventaBloqueada = pausaManual OR faltaHielo OR ventaDetenida.
+// Lo calcula el servidor (pausa_qr.cjs); acá solo se lee la copia vending_maquinas/{id}.qr_pausa. Una señal en null no se
+// sabe: no frena, pero nunca se muestra como «hay hielo». Sin «control» (máquinas sin pausa manual) sale del motivo.
+export const CAUSA_QR = { pausa_manual: 'Pausa manual', falta_hielo: 'Falta hielo', venta_detenida: 'Venta detenida' };
+export function ventaQr(m) {
   const p = m && m.qr_pausa;
   if (!p || typeof p !== 'object') return null;
-  if (p.activa) {
-    const cartel = [p.titulo, p.detalle].filter(Boolean).join(' · ');
-    return { activa: true, clave: 'frenada', desde: p.desde_ms ?? null, cartel,
-      txt: 'Frenada: la máquina tiene la venta detenida' + (p.motivo === 'falta_hielo' ? ' por falta de hielo' : '') };
-  }
-  if (p.motivo === 'estado_desconocido') return { activa: false, clave: 'sin_dato', txt: 'Sin dato de la máquina: no se frena' };
-  return { activa: false, clave: 'habilitada', txt: 'Habilitada' };
+  const ctl = p.control || null, mq = ctl && ctl.maquina, pm = ctl && ctl.pausaManual;
+  const s = mq ? { faltaHielo: mq.faltaHielo ?? null, ventaDetenida: mq.ventaDetenida ?? null, origen: mq.origen || null }
+    : p.motivo === 'estado_desconocido' ? { faltaHielo: null, ventaDetenida: null, origen: 'pukuicloud' }
+      : { faltaHielo: p.motivo === 'falta_hielo', ventaDetenida: !!p.activa, origen: 'pukuicloud' };
+  const causas = [];
+  if (pm ? pm.activa === true : p.motivo === 'pausa_manual') causas.push('pausa_manual');
+  if (s.faltaHielo === true) causas.push('falta_hielo');
+  if (s.ventaDetenida === true) causas.push('venta_detenida');
+  const hielo = s.faltaHielo === true ? { clave: 'falta', txt: 'Falta hielo' + (s.ventaDetenida === true ? ' · venta detenida' : '') }
+    : s.ventaDetenida === true ? { clave: 'detenida', txt: 'Venta detenida' }
+      : !s.origen ? { clave: 'no_conectado', txt: 'Estado de hielo no conectado' }
+        : s.faltaHielo === null || s.ventaDetenida === null ? { clave: 'sin_dato', txt: 'Sin dato: la máquina está sin conexión' }
+          : { clave: 'ok', txt: 'La máquina no informa falta de hielo ni venta detenida' };
+  return { bloqueada: causas.length > 0, causas, desde: p.desde_ms ?? null, hielo, pantalla: p.pantalla || '',
+    etiqueta: causas.length ? CAUSA_QR[causas[0]] : 'Ventas activas',
+    cartel: [p.titulo, p.detalle].filter(Boolean).join(' · '), manualHabilitada: p.manual_habilitada === true,
+    manual: { activa: causas.includes('pausa_manual'), motivo: (pm && pm.motivo) || '', ms: (pm && pm.updatedAt) || null, por: (pm && pm.updatedBy) || '' } };
 }
 export function textoCobro(m, conQr) {
   const t = String((m && m.modelo) || '').trim();

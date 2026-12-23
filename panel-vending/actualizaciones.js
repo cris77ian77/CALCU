@@ -5,6 +5,15 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '23/12/2026', version: '3.33.0', partes: ['Panel', 'Sincronización', 'Reglas de acceso'], respaldo: '20261222-2354-antes-de-publicar-la-pausa-manual-de-ventas-qr', titulo: 'Ventas por QR: pausar y reanudar a mano desde la solapa Estado',
+    cambios: [
+      'En Estado hay una tarjeta «Ventas por QR» que dice si la venta está activa o frenada, por qué, desde cuándo y qué muestra la pantalla.',
+      'En la ICE-450-07 los administradores de Polair pueden pausar y reanudar las compras por QR, con un motivo opcional. Se aplica en unos 15 segundos y queda anotado quién lo hizo y cuándo.',
+      'La venta se frena si hay pausa manual, si falta hielo o si la máquina tiene la venta detenida. Son causas separadas: reanudar quita solo la pausa manual.',
+      'Vale para compras nuevas. Lo ya pagado se entrega igual, y monedas, billetes y tarjeta no cambian. Con pausa manual la pantalla muestra «Venta por QR pausada · Vuelva en otro momento».',
+      'El aviso de falta hielo ahora frena la venta aunque la máquina no informe venta detenida (en la 03 y la 07). Si la máquina está sin conexión no se frena sola, y el panel aclara que no se sabe si hay hielo.',
+      'Las señales de la máquina y el estado de la venta por QR ya no se pueden modificar desde una cuenta del panel: los escribe solo el servidor.',
+    ] },
   { fecha: '23/12/2026', version: '3.32.0', partes: ['Panel'], titulo: 'Stock de hielo: valores de arranque, error con signo y mejor autonomía',
     cambios: [
       'Las máquinas sin variables propias arrancan con 75 kg de capacidad y 6,1 kg por tanda. El derretimiento fijo de 4 kg/h se deja igual: es el respaldo cuando no hay temperatura, no un dato de esta máquina. Lo ya cargado en cada máquina no se toca.',
@@ -16,6 +25,11 @@ export const ACTUALIZACIONES = [
       'Una tanda lenta se marca según lo que debería tardar a esa temperatura, no con 30 min fijos. El margen ± sale de los errores reales; con pocos avisos se usa la cuenta de siempre.',
       '«Si para de fabricar» y «Si sigue fabricando» usan el horario y el día de la semana, y el pronóstico de temperatura. Sin historial suficiente, el promedio de 7 días.',
       'Después de un corte de más de 15 minutos, si no hubo ventas sin registro, al volver se muestra una estimación marcada como incierta hasta el próximo aviso de lleno o de falta de hielo.',
+    ] },
+  { fecha: '22/12/2026', hora: '17:11', partes: ['Cobro QR'], respaldo: '20261222-1707-antes-de-publicar-rechazo-sales_paused-en-cobro-qr', titulo: 'Cobro QR: rechaza las compras cuando la venta está frenada',
+    cambios: [
+      'Si la venta por QR de la 03 o la 07 está frenada, el servidor de cobro rechaza la compra antes de crear el QR. Hasta ahora solo se mostraba el cartel en la pantalla.',
+      'No cambian los pagos ya hechos, las entregas ni las devoluciones.',
     ] },
   { fecha: '22/12/2026', version: '3.31.0', partes: ['Panel'], respaldo: '20261222-1515-antes-de-3310-consumo-electrico', titulo: 'Costos: consumo eléctrico medido con el medidor',
     cambios: [
