@@ -30,6 +30,7 @@
   --s1: #2a78d6; --s2: #eb6834; --s3: #00b894; --hover: rgba(42,120,214,.08); --vacio-celda: #eef1f5;
   --bueno: #0b7a0b; --bueno-bg: #e3f5e3; --aviso: #8a5a00; --aviso-bg: #fff3d6; --serio: #b0461c; --serio-bg: #fde8df;
   --critico: #b42323; --critico-bg: #fde4e4; --neutro-bg: #eef1f5;
+  --bordo: #881337; --bordo-bg: #fce7ef; --pr-falla-venta: #881337;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -39,6 +40,7 @@
     --s1: #3987e5; --s2: #d95926; --s3: #00a888; --hover: rgba(57,135,229,.12); --vacio-celda: #1f232a;
     --bueno: #3fcf3f; --bueno-bg: #12301a; --aviso: #fab219; --aviso-bg: #3a2e0e; --serio: #ec835a; --serio-bg: #3a1f14;
     --critico: #ff7b7b; --critico-bg: #3d1717; --neutro-bg: #232830;
+    --bordo: #f0a3b8; --bordo-bg: #3f1220; --pr-falla-venta: #c43b5a;
   }
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -116,6 +118,10 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .card-stock .svg .bnd.marcha { fill: #1f9d4a; opacity: .18; }
 .card-stock .svg .bnd.lleno { fill: var(--pr-lleno); opacity: .16; }
 .card-stock .svg .bnd.parada { fill: #9aa3b2; opacity: .16; }
+.card-stock .svg .bnd.falla_venta { fill: var(--pr-falla-venta); opacity: .32; }
+.card-stock .svg .bnd.falla_venta_franja { fill: var(--pr-falla-venta); opacity: .95; }
+.card-stock .prod-ley i.falla_venta { background: var(--pr-falla-venta); }
+.st-estado.falla_venta { background: var(--bordo-bg); color: var(--bordo); }
 .card-stock .prod-ley i.marcha { background: #1f9d4a; }
 .card-stock .prod-ley i.reposo { background: var(--pr-lleno); }
 .st-estado-fila { margin: 0 0 10px; font-size: .86rem; }
@@ -220,6 +226,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 14px 14px 60px; }
 .h-ok, .cmd-ok { background: var(--bueno-bg); color: var(--bueno); }
 .h-aviso, .cmd-enviando, .cmd-pendiente { background: var(--aviso-bg); color: var(--aviso); }
 .h-falla, .cmd-error, .cmd-sin_respuesta { background: var(--serio-bg); color: var(--serio); }
+.h-venta { background: var(--bordo-bg); color: var(--bordo); }
 .h-sin, .h-info, .cmd-vencido, .cmd-rechazado { background: var(--neutro-bg); color: var(--tinta2); }
 /* OTA de las pantallas (17/12/2026) */
 .fw-ficha, .fw-version { border: 1px solid var(--borde, #e3e6ea); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
@@ -434,6 +441,6 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <footer class="pie-app"><span>Vending Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
-<script type="module" src="./app.js?v=3.33.0"></script>
+<script type="module" src="./app.js?v=3.34.0"></script>
 </body>
 </html>

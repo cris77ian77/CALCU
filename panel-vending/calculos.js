@@ -77,17 +77,153 @@ export const MEDIOS = { debito: 'Débito', credito: 'Crédito', prepaga: 'Prepag
 // Máquinas de hielo en bolsa conectadas por el servidor polair-hielo (broker PukuiCloud): cobran ellas mismas
 // (monedas, billetes y tarjeta) y registran cada venta con los kilos que pesó la balanza.
 export const esHielo = m => !!m && m.tipo === 'hielo';
-export const NIVEL_EVENTO = { falla: 'Falla', aviso: 'Aviso', info: 'Información' };
+export const NIVEL_EVENTO = { falla: 'Falla', aviso: 'Aviso', info: 'Información', venta: 'Falla venta' };
+
+// Fallas del sistema de ventas: la máquina puede seguir fabricando hielo, pero no puede vender.
+// 171 balanza (S17) · 071 bolsas (S7) · 081 aire de empaque (S8).
+// 021 (venta detenida) acompaña a 061 (falta de hielo) y no es una falla propia del sistema de ventas.
+export const FALLAS_VENTA = [
+  { codigo: '171', campo: 'falla_balanza', senal: 'S17', txt: 'Falla de la balanza' },
+  { codigo: '071', campo: 'falta_bolsas', senal: 'S7', txt: 'Faltan bolsas o falla de bolsa' },
+  { codigo: '081', campo: 'falta_aire_empaque', senal: 'S8', txt: 'Falta presión de aire (empaque)' },
+];
+const FALLA_VENTA_COD = Object.fromEntries(FALLAS_VENTA.map(f => [f.codigo, f]));
+const FALLA_VENTA_CAMPO = Object.fromEntries(FALLAS_VENTA.map(f => [f.campo, f]));
+export const codigoEvento = e => String(e?.codigo ?? e ?? '').trim();
+export const esFallaVenta = e => !!FALLA_VENTA_COD[codigoEvento(e)];
+export const txtFallaVenta = clave => FALLA_VENTA_CAMPO[clave]?.txt || FALLA_VENTA_COD[clave]?.txt || String(clave || '');
+/** Texto del evento: el que trajo el servidor, o el nombre conocido del código si llegó vacío. */
+export function txtEvento(e) {
+  const t = String(e?.txt ?? '').trim();
+  if (t) return t;
+  const f = FALLA_VENTA_COD[codigoEvento(e)];
+  if (f) return f.txt;
+  const c = codigoEvento(e);
+  return c ? 'Código ' + c : '';
+}
+const bitOn = v => v === true || v === 1 || v === '1';
+const boolDefinido = v => v === true || v === false;
+/** Fallas de venta prendidas en un cambio de estado. Los documentos viejos pueden no traer los booleanos. */
+export function fallasVentaDeEstado(e) {
+  if (!e) return [];
+  return FALLAS_VENTA.filter(f => e[f.campo] === true).map(f => f.campo);
+}
+/** Fallas de venta según el estado actual de la máquina (S7, S8, S17). */
+export function fallasVentaDeValores(valores) {
+  if (!valores) return [];
+  return FALLAS_VENTA.filter(f => valores[f.senal] != null && bitOn(valores[f.senal])).map(f => f.campo);
+}
+function flagsActuales(extra = {}) {
+  const act = extra.estadoActual || extra.estado || null;
+  const out = {};
+  let hay = false;
+  if (act) {
+    for (const f of FALLAS_VENTA) {
+      if (boolDefinido(act[f.campo])) { out[f.campo] = act[f.campo]; hay = true; }
+    }
+    const val = act.valores || extra.valores || null;
+    if (val) {
+      const haySenal = FALLAS_VENTA.some(f => val[f.senal] != null);
+      for (const f of FALLAS_VENTA) {
+        if (out[f.campo] != null) continue;
+        if (val[f.senal] != null) { out[f.campo] = bitOn(val[f.senal]); hay = true; }
+        else if (haySenal) { out[f.campo] = false; hay = true; }
+      }
+    }
+  } else if (extra.valores) {
+    const haySenal = FALLAS_VENTA.some(f => extra.valores[f.senal] != null);
+    for (const f of FALLAS_VENTA) {
+      if (extra.valores[f.senal] != null) { out[f.campo] = bitOn(extra.valores[f.senal]); hay = true; }
+      else if (haySenal) { out[f.campo] = false; hay = true; }
+    }
+  }
+  return hay ? out : null;
+}
+const txtDeFallas = fallas => (fallas || []).map(txtFallaVenta).join(' · ');
+const mismasFallas = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** Tramos en los que estuvo activa alguna falla de venta, recortados a [desde, min(hasta, ahora)].
+ *  extra.estados: vending_estados (falla_balanza, falta_bolsas, falta_aire_empaque; pueden faltar en docs viejos)
+ *  extra.estadoActual: { ms, valores } de m.hielo, para saber si sigue activa hasta ahora
+ *  Si no hay estado posterior con esos booleanos, se usa el evento 171/071/081 y el estado actual. */
+export function tramosFallaVenta(eventos, desde, hasta, ahora = Date.now(), extra = {}) {
+  const fin = Math.min(hasta, ahora);
+  if (!(fin > desde)) return [];
+  const actuales = flagsActuales(extra);
+  const msActual = extra.estadoActual?.ms ?? extra.estado?.ms ?? ahora;
+  const porCampo = {};
+  for (const f of FALLAS_VENTA) porCampo[f.campo] = tramosDeFallaVenta(f, eventos, extra.estados, actuales, msActual, desde, fin, ahora);
+  const cortes = new Set([desde, fin]);
+  for (const lista of Object.values(porCampo)) for (const t of lista) { cortes.add(t.desde); cortes.add(t.hasta); }
+  const xs = [...cortes].filter(ms => ms >= desde && ms <= fin).sort((a, b) => a - b);
+  const tramos = [];
+  for (let i = 0; i < xs.length - 1; i++) {
+    const a = xs[i], b = xs[i + 1];
+    if (!(b > a)) continue;
+    const fallas = FALLAS_VENTA.filter(f => porCampo[f.campo].some(t => t.desde <= a && t.hasta >= b)).map(f => f.campo);
+    if (!fallas.length) continue;
+    const u = tramos[tramos.length - 1];
+    if (u && u.hasta === a && mismasFallas(u.fallas, fallas)) u.hasta = b;
+    else tramos.push({ desde: a, hasta: b, fallas, txt: txtDeFallas(fallas) });
+  }
+  return tramos;
+}
+function tramosDeFallaVenta(f, eventos, estados, actuales, msActual, desde, fin, ahora) {
+  const defs = (estados || []).filter(e => e && e.ms != null && !esReconexion(e) && boolDefinido(e[f.campo]))
+    .map(e => ({ ms: e.ms, on: e[f.campo] === true })).sort((a, b) => a.ms - b.ms);
+  const evs = (eventos || []).filter(e => e && e.ms != null && codigoEvento(e) === f.codigo).map(e => e.ms).sort((a, b) => a - b);
+  const actualOn = actuales ? actuales[f.campo] : null;
+  const out = [];
+  const poner = (a, b) => {
+    const d = Math.max(a, desde), h = Math.min(b, fin);
+    if (h > d) out.push({ desde: d, hasta: h });
+  };
+  if (defs.length) {
+    let on = false, ini = null;
+    for (const p of defs) {
+      if (p.ms > fin) break;
+      if (p.on && !on) { on = true; ini = p.ms; }
+      else if (!p.on && on) { poner(ini, p.ms); on = false; ini = null; }
+    }
+    // eventos posteriores al último estado con booleano: arrancan la falla si el estado todavía no la cerró
+    const ultimo = [...defs].reverse().find(p => p.ms <= Math.max(fin, ahora)) || defs[defs.length - 1];
+    for (const ms of evs) {
+      if (ms <= ultimo.ms) continue;
+      if (!on) { on = true; ini = ms; }
+    }
+    if (on) {
+      if (actualOn === false) poner(ini, Math.max(ini, Math.min(msActual, ahora)));
+      else poner(ini, ahora);
+    } else if (actualOn === true) {
+      poner(Math.min(msActual, ahora), ahora);
+    }
+    return out;
+  }
+  // sin estados con booleanos: el evento arranca la falla; el estado actual dice si sigue hasta ahora
+  if (actualOn === true) {
+    const ultimoEv = [...evs].reverse().find(ms => ms <= ahora);
+    poner(ultimoEv != null ? ultimoEv : Math.min(msActual, ahora), ahora);
+    return out;
+  }
+  if (actualOn == null && evs.length) {
+    const ultimoEv = [...evs].reverse().find(ms => ms <= ahora);
+    if (ultimoEv != null) poner(ultimoEv, ahora);
+  }
+  return out;
+}
+/** Tramo de falla de venta que cubre ese instante, o null. */
+export const fallaVentaEn = (tramos, ms) => (tramos || []).find(t => ms >= t.desde && ms < t.hasta) || null;
 
 // ---------- producción de hielo (marcha y parada) a partir del historial de la máquina ----------
 // La máquina anota cuándo arranca a fabricar (041) y por qué para: depósito lleno (051) o una falla o protección.
-// Los demás eventos (venta, falta de hielo, bolsas, bloqueo) no cambian si fabrica o no.
+// Los demás eventos (venta, falta de hielo, bolsas, bloqueo, fallas de venta 071/081/171) no cambian si fabrica o no.
+// 081 es falta de aire de empaque: no es una falla de fabricación.
 // Además del historial (que solo anota cuando algo se prende), el servidor guarda cada cambio del estado que la máquina
 // manda cada minuto (vending_estados: encendida, fabricando, lleno, falta_hielo): con eso se sabe cuándo terminó cada cosa.
 // Y mientras la máquina no responde al servidor (desenchufada o sin internet) no se cuenta que fabrica: «sin conexión».
 export const ESTADO_PRODUCCION = { marcha: 'En marcha', lleno: 'Parada · depósito lleno', falla: 'Parada · falla, protección o apagada',
   parada: 'Parada · sin fabricar', sin_conexion: 'Sin conexión · no se cuenta', sin_dato: 'Sin dato' };
-const CODIGOS_PRODUCCION = { '041': 'marcha', '051': 'lleno', '081': 'falla', '091': 'falla', '101': 'falla', '111': 'falla', '121': 'falla', '131': 'falla', '010': 'falla' };
+const CODIGOS_PRODUCCION = { '041': 'marcha', '051': 'lleno', '091': 'falla', '101': 'falla', '111': 'falla', '121': 'falla', '131': 'falla', '010': 'falla' };
 export const estadoProduccionDeEvento = codigo => CODIGOS_PRODUCCION[String(codigo ?? '').trim()] || null;
 /** Estado de producción según un cambio de estado guardado por el servidor (vending_estados). */
 export const estadoProduccionDeEstado = e => e.encendida === false ? 'falla' : e.fabricando ? 'marcha' : e.lleno ? 'lleno' : 'parada';
@@ -376,7 +512,7 @@ export function horaDelDia(ms) {
 export function puntosFallosHorario(eventos, temp) {
   return (eventos || []).filter(e => e && e.nivel === 'falla' && e.ms != null).map(e => {
     const T = typeof temp === 'function' ? temp(e.ms) : null;
-    return { ms: e.ms, hora: horaDelDia(e.ms), T: T != null && Number.isFinite(T) ? T : null, txt: e.txt || '', codigo: e.codigo || '' };
+    return { ms: e.ms, hora: horaDelDia(e.ms), T: T != null && Number.isFinite(T) ? T : null, txt: txtEvento(e), codigo: e.codigo || '' };
   });
 }
 /** Temperatura hora por hora en [desde, hasta]. Cada punto es el valor de esa hora; un hueco no se rellena. */

@@ -5,6 +5,12 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '24/12/2026', version: '3.34.0', partes: ['Panel'], titulo: 'Fallas del sistema de ventas en bordó',
+    cambios: [
+      'En Eventos, la falla de la balanza (171), la falta de bolsas (071) y la falta de aire de empaque (081) se marcan en bordó como «Falla venta». Si el 171 llega sin texto, se lee «Falla de la balanza».',
+      '«Venta detenida» (021) sigue acompañando a «Falta hielo» y no se pinta como falla de venta.',
+      'En Stock, una franja bordó marca el tiempo en que no se podía vender, aunque la máquina siguiera fabricando. El cálculo de kilos no toma esas fallas como parada de fabricación.',
+    ] },
   { fecha: '23/12/2026', version: '3.33.0', partes: ['Panel', 'Sincronización', 'Reglas de acceso'], respaldo: '20261222-2354-antes-de-publicar-la-pausa-manual-de-ventas-qr', titulo: 'Ventas por QR: pausar y reanudar a mano desde la solapa Estado',
     cambios: [
       'En Estado hay una tarjeta «Ventas por QR» que dice si la venta está activa o frenada, por qué, desde cuándo y qué muestra la pantalla.',

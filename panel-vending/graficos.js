@@ -173,7 +173,12 @@ export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], mues
     Yt = v => mt + (H - mt - mb) * (1 - (v - tMin) / (tMax - tMin));
   }
   let s = `<svg viewBox="0 0 ${W} ${H}" class="svg" role="img">`;
-  for (const b of bandas) if (b.hasta > desde && b.desde < hasta) s += `<rect x="${X(b.desde)}" y="${mt}" width="${Math.max(0.5, X(b.hasta) - X(b.desde))}" height="${H - mt - mb}" class="bnd ${b.clase}"/>`;
+  for (const b of bandas) if (b.hasta > desde && b.desde < hasta) {
+    const x = X(b.desde), w = Math.max(0.5, X(b.hasta) - X(b.desde));
+    s += `<rect x="${x}" y="${mt}" width="${w}" height="${H - mt - mb}" class="bnd ${b.clase}"/>`;
+    // franja superior: la falla de venta se lee aunque el fondo siga mostrando si fabrica o no
+    if (b.clase === 'falla_venta') s += `<rect x="${x}" y="${mt}" width="${Math.max(w, 3)}" height="10" class="bnd falla_venta_franja"/>`;
+  }
   for (let v = 0; v <= top + 1e-9; v += paso) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="${v ? 'grid' : 'base'}"/><text x="${ml - 6}" y="${Y(v) + 4}" class="eje" text-anchor="end">${esc(fmtY(v))}</text>`;
   if (conTemp) {
     for (let v = tMin; v <= tMax + 1e-9; v += pasoT) s += `<text x="${W - mr + 6}" y="${Yt(v) + 4}" class="eje temp" text-anchor="start">${esc(Math.round(v) + '°')}</text>`;
