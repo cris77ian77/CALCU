@@ -143,7 +143,7 @@ test('la línea de stock dibuja punteado el tramo incierto', () => {
 
 test('el panel 3.32.0 muestra el aviso de valores de arranque y la estimación incierta', () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  assert.match(app, /VERSION_PANEL = '3\.33\.0'/);
+  assert.match(app, /VERSION_PANEL = '3\.34\.0'/);
   assert.match(app, /stockSinCalibrar/);
   assert.match(app, /st-aviso-calibrar/);
   assert.match(app, /st-aviso-incierto/);

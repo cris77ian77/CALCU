@@ -225,8 +225,9 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
   ventas.push(cobroQR(maq, 'SINREG', ahora - 3 * 3600000, 2500, true));
   // historial: fabricación diaria, falta de hielo en las tardes de calor, bolsas y alguna falla
   const ev = (ms, codigo, txt, nivel) => eventos.push({ id: maq.id + '_' + ms + '_' + codigo, maquina_id: maq.id, ms, codigo, txt, nivel, origen: 'demo' });
-  const snap = (ms, estAhora, kg) => estadosProd.push({ id: maq.id + '_' + ms + '_estado', maquina_id: maq.id, ms, origen: 'estado',
-    encendida: true, fabricando: estAhora === 'marcha', lleno: estAhora === 'lleno', falta_hielo: kg < 5, venta_detenida: false });
+  const snap = (ms, estAhora, kg, extra = {}) => estadosProd.push({ id: maq.id + '_' + ms + '_estado' + (extra.falla_balanza || extra.falta_bolsas || extra.falta_aire_empaque ? '_venta' : ''), maquina_id: maq.id, ms, origen: 'estado',
+    encendida: true, fabricando: estAhora === 'marcha', lleno: estAhora === 'lleno', falta_hielo: kg < 5, venta_detenida: false,
+    falla_balanza: false, falta_bolsas: false, falta_aire_empaque: false, ...extra });
   // producción simulada con el depósito de verdad (100 kg): fabrica ~27 kg/h (menos con calor), se derriten 0,15 kg/h por °C,
   // las ventas sacan los kilos pesados. Avisa «lleno» al llegar a 100 kg, vuelve a fabricar cuando baja 12 kg,
   // y avisa «falta hielo» si las ventas lo vacían. Alguna protección por alta presión en las tardes de calor.
@@ -262,9 +263,29 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
   hl.activos = est === 'marcha' ? ['Fabricando hielo'] : est === 'lleno' ? ['Depósito de hielo lleno'] : [];
   if (est === 'falla') hl.alertas = [{ key: 'S12', label: 'Error de alta presión', tipo: 'falla' }];
   snap(ahora, est === 'falla' ? 'parada' : est, s);
+  // falla de venta de muestra: la balanza se cae 2 h y la máquina sigue fabricando
+  const fallaBal = inicioDia(ahora) - DIA + 15 * 3600000;
+  if (fallaBal + 2 * 3600000 < ahora) {
+    ev(fallaBal, '171', '', 'falla');
+    snap(fallaBal, est === 'falla' ? 'parada' : est, s, { falla_balanza: true });
+    snap(fallaBal + 2 * 3600000, est === 'falla' ? 'parada' : est, s, { falla_balanza: false });
+    ev(fallaBal + 2 * 3600000, '170', 'Falla de la balanza (se normalizó)', 'info');
+  }
+  const faltasBolsas = [];
   for (let d = Math.ceil((ahora - maq.instalada_ms) / DIA); d >= 0; d--) {
     const dia = inicioDia(ahora) - d * DIA;
-    if (d % 9 === 4 && dia + 11 * 3600000 < ahora) ev(dia + 11 * 3600000, '071', 'Faltan bolsas o falla de bolsa', 'aviso');
+    if (d % 9 === 4 && dia + 11 * 3600000 < ahora) {
+      ev(dia + 11 * 3600000, '071', 'Faltan bolsas o falla de bolsa', 'aviso');
+      snap(dia + 11 * 3600000, 'marcha', s, { falta_bolsas: true });
+      snap(dia + 12 * 3600000, 'marcha', s, { falta_bolsas: false });
+      faltasBolsas.push([dia + 11 * 3600000, dia + 12 * 3600000]);
+    }
+  }
+  // los cambios de fabricación del medio no apagan la falla de venta: se mantiene hasta el cierre
+  const enTramo = (ms, a, b) => ms >= a && ms < b;
+  for (const e of estadosProd) {
+    if (fallaBal + 2 * 3600000 < ahora && enTramo(e.ms, fallaBal, fallaBal + 2 * 3600000)) e.falla_balanza = true;
+    if (faltasBolsas.some(([a, b]) => enTramo(e.ms, a, b))) e.falta_bolsas = true;
   }
   const comandos = [
     { id: 'demo-cmd-1', maquina_id: maq.id, accion: 'control', dato: '4', quien: 'tecnico@muestra.com', ms: ahora - 2 * DIA, estado: 'ok', detalle: 'La máquina confirmó' },
