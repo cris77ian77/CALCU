@@ -249,8 +249,10 @@ test('consolidar: importe distinto o fuera de tiempo no se empareja; cobro sin r
   assert.deepEqual(r2.ventas.map(v => v.id).sort(), ['MP1', 'R1']);
 });
 
-// Estas cuentas a mano son con derretimiento fijo por hora (como era hasta el 13/12); el proporcional a los kg se prueba aparte
-const conDerretimientoFijo = fn => () => { const v = C.AJUSTE_PROD.derretimientoProporcional; C.AJUSTE_PROD.derretimientoProporcional = false; try { fn(); } finally { C.AJUSTE_PROD.derretimientoProporcional = v; } };
+// Estas cuentas a mano son con derretimiento fijo por hora (como era hasta el 13/12) e igual fabricando que parada; el proporcional a los kg
+// y el de la marcha se prueban aparte
+const conAjuste = (cambios, fn) => () => { const antes = { ...C.AJUSTE_PROD }; Object.assign(C.AJUSTE_PROD, cambios); try { fn(); } finally { Object.assign(C.AJUSTE_PROD, antes); } };
+const conDerretimientoFijo = fn => conAjuste({ derretimientoProporcional: false, derretimientoMarcha: 1 }, fn);
 test('stock de hielo: balance con los eventos reales del 01/12 y valores por defecto', conDerretimientoFijo(() => {
   const ev = (h, codigo, txt) => ({ ms: AR('2026-12-01T' + h + ':00'), codigo, txt });
   const evs = [ev('11:34', '021', 'Venta detenida'), ev('11:34', '061', 'Falta hielo'), ev('11:36', '041', 'Fabricando hielo'),
@@ -637,7 +639,8 @@ function simulada({ ciclos = 14, P = 20, k = 0.05, T = 18, C0 = 80 } = {}) {
 }
 
 // La simulada de arriba fabrica de corrido (sin tandas): estas dos pruebas usan la tabla por tramos
-const sinTandas = fn => () => { const v = C.AJUSTE_PROD.minCiclos; C.AJUSTE_PROD.minCiclos = 1e9; try { fn(); } finally { C.AJUSTE_PROD.minCiclos = v; } };
+// (y derrite lo mismo fabricando que parada)
+const sinTandas = fn => conAjuste({ minCiclos: 1e9, derretimientoMarcha: 1 }, fn);
 test('tabla de producción: aprende los kg/h y el derretimiento con los intervalos entre avisos', sinTandas(() => {
   const sim = simulada({ ciclos: 28 });
   // cargada un 17 % por debajo de la real (400 kg/día = 16,7 kg/h a 20 °C) y sin derretimiento por grado cargado
@@ -709,23 +712,60 @@ test('falta hielo: suma las tandas con el aviso prendido y los 061 repetidos no 
   assert.equal(st.correcciones.filter(c => c.tipo === 'vacio').length, 1);
   assert.ok(st.actual.kg > 17.9);
 });
-test('falta hielo que no se apaga con más de 2 tandas: el hielo no está cayendo, queda en 0 hasta que se apague', () => {
+test('falta hielo que no se apaga con más de 4 tandas: el hielo no está cayendo, queda en 0 hasta que se apague', () => {
   const { st, en } = casoFalta({ eventos: [[0, '041'], [0, '061']], estados: [[1, { falta_hielo: true }], [301, {}]], horas: 6 });
-  assert.equal(en(45), 12); assert.equal(en(65), 0); assert.equal(en(299), 0);
+  assert.equal(en(45), 12); assert.equal(en(65), 18); assert.equal(en(85), 24); assert.equal(en(105), 0); assert.equal(en(299), 0);
   assert.equal(Math.round(st.actual.kg), 12 + 6);
 });
 test('la venta que vacía el depósito, anotada una fracción de segundo después del aviso, no deja el balance en negativo', () => {
-  const { st } = casoFalta({ eventos: [[0, '041'], [0, '061'], [70, '061']], ventas: [[-30, 71], [0.136 / 60, 4]], estados: [[1, { falta_hielo: true }], [41, {}], [71, { falta_hielo: true }]], horas: 1.2 });
+  const { st } = casoFalta({ eventos: [[0, '041'], [0, '061'], [70, '061']], ventas: [[-30, 71], [0.136 / 60, 4], [65, 4]], estados: [[1, { falta_hielo: true }], [41, {}], [71, { falta_hielo: true }]], horas: 1.2 });
   const v = st.correcciones.filter(c => c.tipo === 'vacio');
   assert.equal(v.length, 2);
   assert.ok(Math.abs(v[0].error) < 1e-6, 'primer aviso ' + v[0].error);
-  assert.ok(Math.abs(v[1].error - 18) < 1e-6, 'segundo aviso ' + v[1].error);     // 3 tandas desde el aviso, sin los 4 kg de la venta
+  assert.ok(Math.abs(v[1].error - 14) < 1e-6, 'segundo aviso ' + v[1].error);     // 3 tandas desde el aviso menos los 4 kg de las 11:05; los 4 del primer aviso no cuentan
   const H = 3600000, t = AR('2026-12-20T10:00:00');
   assert.equal(C.momentoVenta(t + 136, [t]), t); assert.equal(C.momentoVenta(t + 3000, [t]), t + 3000);
 });
 
-// Máquina por tandas (13/12): cada tanda hace siempre 6 kg y tarda 20 min a 20 °C + 0,2 min por grado; derrite 0,05 kg/h por °C.
-// Arranca cuando faltan 6 kg (se derritió o se vendió) y sigue tanda tras tanda hasta llenar. 10 días, con días y noches.
+test('falta hielo que se repite sin ventas: el hielo que cayó sigue contando (la 07 el 25/12 a las 13:26)', () => {
+  // el aviso se apaga a los 41 min y la máquina manda otro 061 en ese momento; recién después se vende
+  const base = { eventos: [[0, '041'], [0, '061'], [41.1, '061']], estados: [[1, { falta_hielo: true }], [41, {}]], horas: 1.4 };
+  const sin = casoFalta({ ...base, ventas: [[2, 4], [70, 8]] });        // la de los 2 min sale del resto que quedaba
+  assert.equal(sin.en(42), 12); assert.equal(sin.st.correcciones.filter(c => c.tipo === 'vacio').length, 1);
+  assert.equal(sin.en(69), 18); assert.equal(sin.en(71), 10);
+  // con una venta de por medio el aviso sí es nuevo: vuelve a 0
+  const con = casoFalta({ ...base, ventas: [[25, 4]] });
+  assert.equal(con.en(42), 0); assert.equal(con.st.correcciones.filter(c => c.tipo === 'vacio').length, 2);
+  // un cobro sin peso también cuenta como venta: ante la duda se le cree a la máquina
+  const H = 3600000, t = AR('2026-12-20T10:00:00'), av = v => C.avisosDeposito({ capacidad_kg: 75 }, [{ ms: t, codigo: '061' }, { ms: t + H, codigo: '061' }], t + 2 * H, null, { ventas: v }).avisos.map(a => !!a.repetido);
+  assert.deepEqual(av([]), [false, true]);
+  assert.deepEqual(av([{ fecha_ms: t + H / 2, estado_pago: 'aprobado', prueba: false }]), [false, false]);
+  // si se llenó en el medio, el siguiente «Falta hielo» es otro
+  assert.deepEqual(C.avisosDeposito({ capacidad_kg: 75 }, [{ ms: t, codigo: '061' }, { ms: t + H, codigo: '051' }, { ms: t + 2 * H, codigo: '061' }], t + 3 * H, null, { ventas: [] }).avisos.map(a => !!a.repetido), [false, false, false]);
+});
+
+test('derretimiento: fabricando se derrite 3 veces más que parada, solo con temperatura', () => {
+  const H = 3600000, t = AR('2026-12-20T10:00:00'), T = () => 25;
+  const par = C.parametrosStock({ stock: { capacidad_kg: 75, derretimiento_kg_h: 1, derretimiento_kg_h_c: 0.04, ciudad: 'Rosario', lat: -32.95, lon: -60.66 } });
+  assert.equal(C.AJUSTE_PROD.derretimientoMarcha, 3);
+  assert.ok(Math.abs(C.derretimientoEn(par, T, t) - 1) < 1e-9); assert.ok(Math.abs(C.derretimientoEn(par, T, t, true) - 3) < 1e-9);
+  assert.equal(C.derretimientoEn(par, null, t, true), 1);              // el fijo es un respaldo: no se multiplica
+  assert.equal(C.derretimientoEn(par, () => null, t, true), 1);
+  // 1 h desde lleno sin que caiga ninguna tanda (tarda 2 h): fabricando se va el triple que parada
+  const tabla = { tanda: { kg: 6, minutos: () => 120 } }, base = { ms: t, encendida: true, fabricando: false, lleno: true, falta_hielo: false };
+  const kg = fabricando => C.stockHielo(par, [{ ms: t, codigo: '051' }, ...(fabricando ? [{ ms: t + 1, codigo: '041' }] : [])], [], t, t + H, t + H, null, T, { estados: fabricando ? [base, { ...base, ms: t + 1, fabricando: true, lleno: false }] : [base], tablaProduccion: tabla });
+  const parada = kg(false), marcha = kg(true);
+  assert.ok(Math.abs(parada.actual.kg - 75 * Math.exp(-1 / 75)) < 0.01, 'parada ' + parada.actual.kg);
+  assert.ok(Math.abs(marcha.actual.kg - 75 * Math.exp(-3 / 75)) < 0.05, 'fabricando ' + marcha.actual.kg);
+  assert.ok(Math.abs(marcha.actual.derretimiento_kg_h - 3) < 1e-9); assert.ok(Math.abs(parada.actual.derretimiento_kg_h - 1) < 1e-9);
+  // el control de tandas usa el mismo: una protección en medio de la corrida cuenta como parada
+  const st = { serieCompleta: [{ ms: t, kg: 75 }], tramos: [{ desde: t, hasta: t + H / 2, estado: 'marcha' }, { desde: t + H / 2, hasta: t + H, estado: 'falla' }] };
+  assert.ok(Math.abs(C.derretidoCorrida(par, st, T, t, t + H) - 2) < 1e-9);
+});
+
+// Máquina por tandas (13/12): cada tanda hace siempre 6 kg y tarda 20 min a 20 °C + 0,2 min por grado; derrite 0,05 kg/h por °C parada
+// y el triple fabricando.
+// Arranca cuando faltan 5 kg (se derritió o se vendió; mientras hace la tanda se va cerca de 1 kg más) y sigue tanda tras tanda hasta llenar. 10 días, con días y noches.
 function porTandas({ dias = 10, kg = 6, k = 0.05, Cap = 80 } = {}) {
   const M = 60000, H = 3600000, t0 = Date.UTC(2026, 11, 1, 3, 0, 0);
   const temp = ms => 20 + 9 * Math.sin(2 * Math.PI * Math.floor((ms - t0) / H) / 24);
@@ -734,9 +774,9 @@ function porTandas({ dias = 10, kg = 6, k = 0.05, Cap = 80 } = {}) {
   let S = Cap, marcha = false, falta = 0;
   for (let t = t0; t < t0 + dias * 24 * H; t += M) {
     const T = temp(t);
-    S -= k * T / 60;
+    S -= k * T * (marcha ? C.AJUSTE_PROD.derretimientoMarcha : 1) / 60;
     if (!marcha && (t - t0) % (9 * H) === 5 * H) { S -= 12; ventas.push({ kg: 12, kg_origen: 'maquina', fecha_ms: t, estado_pago: 'aprobado', prueba: false }); }
-    if (!marcha && S <= Cap - kg) { marcha = true; falta = minutos(T); eventos.push({ ms: t, codigo: '041' }); }
+    if (!marcha && S <= Cap - kg + 1) { marcha = true; falta = minutos(T); eventos.push({ ms: t, codigo: '041' }); }
     else if (marcha) {
       falta -= 1;
       if (falta <= 0) { S += kg; if (S >= Cap - 1) { marcha = false; S = Math.min(S, Cap); eventos.push({ ms: t + M, codigo: '051' }); } else falta = minutos(T); }

@@ -5,6 +5,19 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '27/12/2026', version: '3.35.0', partes: ['Panel', 'Avisos'], respaldo: '20261227-2214-antes-de-stock-3350-falta-hielo-y-derretimiento', titulo: 'Stock de hielo: «Falta hielo» no borra hielo que sigue estando y se derrite más mientras fabrica',
+    cambios: [
+      'Si la máquina repite «Falta hielo» sin que se haya vendido nada, el hielo que ya cayó sigue contando. Antes volvía a 0 y después aparecían ventas «sin hielo».',
+      'Con «Falta hielo» encendido se aceptan hasta 4 tandas antes de suponer que el hielo no está cayendo. Antes eran 2 y la 07 llegó a necesitar 3,4.',
+      'El derretimiento es distinto con la máquina parada que fabricando: fabricando se derrite 3 veces más. Lo que se aprende de los datos es el de la máquina parada.',
+      'Medido con los avisos reales de la 07 del 6 al 27/12: el error promedio baja de 4,6 a 3,2 kg. Los avisos de «Poco hielo» casi no cambian.',
+      'El stock de los días anteriores se vuelve a dibujar con el cálculo nuevo.',
+    ] },
+  { fecha: '27/12/2026', hora: '21:57', partes: ['Avisos'], respaldo: '20261227-2150-antes-de-avisos-con-stock-3320', titulo: 'Los avisos por mail usan el mismo cálculo de stock que el panel',
+    cambios: [
+      'El aviso de «Poco hielo» sale del mismo cálculo que la solapa Stock y aprende con 30 días de historia.',
+      'Si el stock es una estimación incierta, después de un corte, el mail lo aclara.',
+    ] },
   { fecha: '24/12/2026', version: '3.34.0', partes: ['Panel'], titulo: 'Fallas del sistema de ventas en bordó',
     cambios: [
       'En Eventos, la falla de la balanza (171), la falta de bolsas (071) y la falta de aire de empaque (081) se marcan en bordó como «Falla venta». Si el 171 llega sin texto, se lee «Falla de la balanza».',

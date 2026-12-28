@@ -155,7 +155,7 @@ test('el gráfico de stock dibuja la franja bordó y el panel 3.34.0 la nombra',
   assert.match(html, /falla_venta_franja/);
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(app, /VERSION_PANEL = '3\.34\.0'/);
+  assert.match(app, /VERSION_PANEL = '3\.35\.0'/);
   assert.match(app, /Falla venta|falla de venta|h-venta/);
   assert.match(app, /tramosFallaVenta/);
   assert.match(app, /Falla de venta \(balanza, bolsas o aire de empaque\)/);
