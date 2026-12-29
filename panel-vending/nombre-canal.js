@@ -1,6 +1,7 @@
 // Nombre de producto de un canal de la máquina de hielo.
 // canales[]: { canal, seleccion, cantidad (kg), precio, peso_ad }
-// seleccion 0 = sin uso, 1 = bolsa, 2 = granel.
+// seleccion 1 = bolsa, 2 = granel. Con 0 la placa vende a granel si el canal tiene un producto cargado: los 3 y 4 de las
+// ICE-450 (5 y 7 kg) vienen así y la máquina los vende (28/12/2026). Los que nadie cargó traen 0,10 kg y $1: esos están sin uso.
 // No inventa kilos ni el tipo: si falta uno de los dos, no arma el nombre.
 
 function numeroCanal(canal) {
@@ -39,6 +40,13 @@ function nombreDe(kg, tipo) {
   return kilos + ' kg ' + sufijo;
 }
 
+// Tipo de venta de un canal: 1 = bolsa, 2 = granel, 0 = sin uso.
+export function tipoCanal(c) {
+  const sel = Number(c?.seleccion), n = x => Number(String(x ?? '').trim().replace(',', '.'));
+  if (sel > 0) return sel;
+  return c && c.seleccion != null && n(c.cantidad) >= 0.5 && n(c.precio) > 1 ? 2 : 0;
+}
+
 function canalesDe(maquina) {
   const cf = maquina?.hielo?.config;
   if (!cf || !Array.isArray(cf.canales)) return [];
@@ -72,10 +80,32 @@ export function nombreCanal(maquina, canal, origen) {
     if (hist) return hist;
   }
   const c = n == null ? null : canalDe(maquina, n);
-  if (tecnico && c && Number(c.seleccion) === 0) return 'Canal ' + n + ' · sin uso';
-  if (c && Number(c.seleccion) > 0) {
-    const nom = nombreDe(c.cantidad, Number(c.seleccion));
+  if (tecnico && c && c.seleccion != null && tipoCanal(c) === 0) return 'Canal ' + n + ' · sin uso';
+  if (c && tipoCanal(c) > 0) {
+    const nom = nombreDe(c.cantidad, tipoCanal(c));
     if (nom) return tecnico ? nom + ' (canal ' + n + ')' : nom;
   }
   return n == null ? '' : 'Canal ' + n;
+}
+
+// Kilos del producto vendido: la balanza puede anotar 2,96 y el producto es el de 3 kg.
+function kilosProducto(maquina, v) {
+  const kg = Number(v?.kg);
+  if (v?.kg == null || !Number.isFinite(kg)) return null;
+  if (v.kg_origen === 'maquina' && v.canal != null) {
+    const c = canalDe(maquina, numeroCanal(v.canal)), nom = Number(String(c?.cantidad ?? '').replace(',', '.'));
+    if (c && tipoCanal(c) > 0 && nom > 0 && Math.abs(kg - nom) <= nom * 0.12) return nom;
+  }
+  return kg >= 1 && Math.abs(kg - Math.round(kg)) <= 0.35 ? Math.round(kg) : kg;
+}
+
+// Un solo nombre por producto, cobre como cobre: el QR lo anota «4 kg · En bolsa» y la máquina «Hielo en bolsa · Canal 2».
+// Si la venta no dice bolsa o granel, se toma del canal de esa máquina con los mismos kilos. Sin datos, queda el nombre que trajo.
+export function nombreProducto(maquina, v) {
+  if (!v) return '';
+  const kg = kilosProducto(maquina, v);
+  let tipo = v.tipo_venta;
+  if (!sufijoTipo(tipo)) tipo = /granel/i.test(v.producto_detalle || '') ? 'granel' : /bolsa/i.test(v.producto_detalle || '') ? 'bolsa' : null;
+  if (!tipo && kg != null) tipo = tipoCanal(canalesDe(maquina).find(c => tipoCanal(c) > 0 && Number(String(c.cantidad).replace(',', '.')) === kg)) || null;
+  return nombreDe(kg == null ? null : String(Math.round(kg * 100) / 100), tipo) || [v.producto, v.producto_detalle].filter(Boolean).join(' · ') || 'Sin dato';
 }

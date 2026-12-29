@@ -44,8 +44,8 @@ export const SECCIONES = {
     'Stock: variables del modelo, derretimiento, márgenes, producción por temperatura, cuánto se equivocó el modelo y la comparación con la producción fija',
     'Costos',
     'Ventas: tiempos de pulsos, cobros de prueba y exportación interna',
-    'Horarios: ventas según la temperatura y ventas estimadas perdidas por desconexión',
-    'Cierres, facturas de las ventas por QR, ficha técnica de la máquina, versiones, notificaciones y accesos',
+    'Horarios: ventas según la temperatura',
+    'Facturas de las ventas por QR, ficha técnica de la máquina, versiones, notificaciones y accesos',
   ],
 };
 

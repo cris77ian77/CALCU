@@ -5,6 +5,19 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '29/12/2026', version: '3.36.0', partes: ['Panel', 'Avisos'], respaldo: '20261229-0009-antes-de-correcciones-3360', titulo: 'Correcciones: productos con un solo nombre, fallas por color y aviso de bolsas para menos de 24 h',
+    cambios: [
+      'Cada producto tiene un solo nombre («4 kg embolsado»), lo cobre el QR o lo anote la máquina: ranking, filtros, tablas y exportación.',
+      'Los canales 3 y 4 (5 y 7 kg a granel) ya no figuran «sin uso»: están en Hielo remoto, en Ajustes y en Cambiar ajustes.',
+      'Las ventas en monedas de una máquina con QR dicen «sin pago QR» y en Ventas se ven juntas, con la hora y el ritmo.',
+      'Estado del equipo muestra lo que está encendido y las bolsas; el resto queda en un desplegable. Ajustes de funcionamiento se ve completo. Los datos de puesta en marcha se abren con un botón.',
+      'Un reinicio que la máquina no contestó se da por confirmado si después se reconectó o volvió sin la falla.',
+      'Cada tipo de falla tiene su color en Eventos, Producción, Stock y Máquinas, y en «Fallos según horario y temperatura» se eligen por tipo. «Baja presión» ahora dice «Baja presión de agua».',
+      'Stock: textos más claros de cuánto dura el hielo, y de dónde sale cada medición de «Producción según la temperatura». Costos: además del kilo, la bolsa de 4 kg.',
+      'Horarios: el mapa de calor se puede ver día por día. En ventas según la temperatura, al pasar por el gráfico se ve cuánto da la tendencia.',
+      'Se sacaron «Ventas que se pudieron perder por desconexión» y la solapa Cierres.',
+      'Avisos: el de bolsas sale cuando alcanzan para menos de 24 h, aparte del de cantidad mínima. Si alguien lo tilda más tarde, le llega igual.',
+    ] },
   { fecha: '27/12/2026', version: '3.35.0', partes: ['Panel', 'Avisos'], respaldo: '20261227-2214-antes-de-stock-3350-falta-hielo-y-derretimiento', titulo: 'Stock de hielo: «Falta hielo» no borra hielo que sigue estando y se derrite más mientras fabrica',
     cambios: [
       'Si la máquina repite «Falta hielo» sin que se haya vendido nada, el hielo que ya cayó sigue contando. Antes volvía a 0 y después aparecían ventas «sin hielo».',

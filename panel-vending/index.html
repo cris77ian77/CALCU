@@ -296,6 +296,24 @@ details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { 
 .prod-barra s.parada, .prod-ley i.parada { background: #9aa3b2; }
 .prod-barra s.sin_conexion, .prod-ley i.sin_conexion { background: repeating-linear-gradient(135deg, #6b7280 0 3px, transparent 3px 6px); border: 1px solid #6b7280; }
 .prod-kpi.parada { border-left-color: #9aa3b2; } .prod-kpi.sin_conexion { border-left-color: #6b7280; border-left-style: dashed; }
+/* fallas: un color por tipo. Medidos para distinguirse entre sí y del naranja, el azul y el fondo, en claro y en oscuro */
+:root { --f-alta: #d93636; --f-agua: #2e8d6f; --f-carga: #5f1db2; --f-fabricacion: #b77fb4; --f-balanza: #a9007d; --f-bolsas: #7c3a21; --f-otra: #5b6472; }
+@media (prefers-color-scheme: dark) { :root { --f-alta: #d93636; --f-agua: #05816c; --f-carga: #988af2; --f-fabricacion: #e566b6; --f-balanza: #a33ea2; --f-bolsas: #5cb176; --f-otra: #8e96a6; } }
+.f-alta { --fc: var(--f-alta); } .f-agua { --fc: var(--f-agua); } .f-carga { --fc: var(--f-carga); } .f-fabricacion { --fc: var(--f-fabricacion); } .f-balanza { --fc: var(--f-balanza); } .f-bolsas { --fc: var(--f-bolsas); } .f-otra { --fc: var(--f-otra); }
+.pf { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; background: var(--fc); }
+.prod-barra s.falla[class*=" f-"], .prod-ley i.falla[class*=" f-"], .prod-barra s.franja, .card-stock .prod-ley i.falla_venta[class*=" f-"] { background: var(--fc); }
+.prod-barra s.franja { top: auto; height: 7px; border-top: 2px solid var(--sup); }
+.prod-ley i.franja { height: 5px; vertical-align: 1px; background: var(--fc); }
+.prod-ley i.vacio-pt { border-radius: 50%; background: var(--pr-falla); }
+.svg .pt.falla[class*=" f-"] { fill: var(--fc); }
+.card-stock .svg .bnd.falla[class*=" f-"] { fill: var(--fc); opacity: .42; }
+.card-stock .svg .bnd.falla_venta[class*=" f-"] { fill: var(--fc); opacity: .2; } .card-stock .svg .bnd.falla_venta_franja[class*=" f-"] { fill: var(--fc); opacity: .95; }
+.fallas-sel { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; } .fallas-sel button.on .pf { outline: 2px solid #fff; }
+.svg .pt-zona { fill: transparent; } .svg .pt-g { cursor: pointer; } .svg .pt-g:hover .pt { stroke: var(--tinta); }
+.svg .tend-pt { fill: var(--s2); stroke: var(--sup); stroke-width: 2; opacity: 0; pointer-events: none; } .svg .tend-zona:hover .tend-pt { opacity: 1; }
+.calor.calor-dias { grid-template-columns: 66px repeat(24, minmax(0, 1fr)) 34px; font-size: .7rem; } .calor-dias .cel { aspect-ratio: auto; height: 18px; }
+.calor-dias .tot { text-align: right; font-variant-numeric: tabular-nums; color: var(--tinta2); align-self: center; } .calor-dias .et { white-space: nowrap; } .calor-dias .et.marca { font-weight: 700; color: var(--tinta); pointer-events: auto; }
+details.puesta-ver > summary { display: inline-block; list-style: none; } details.puesta-ver > summary::-webkit-details-marker { display: none; } details.puesta-ver[open] > summary { margin-bottom: 10px; }
 .svg .bnd.sin_conexion { fill: #6b7280; opacity: .16; }
 .svg .bnd.sin_stock { fill: #6b7280; opacity: .22; } .prod-ley i.sin_stock { background: repeating-linear-gradient(45deg, #6b7280 0 2px, transparent 2px 5px); border: 1px solid #6b7280; }
 .prod-barra .ahora { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--tinta); }
@@ -326,6 +344,7 @@ details.canales { margin: 8px 0; font-size: .84rem; } details.canales summary { 
 @media (max-width: 420px) {
   .calor { grid-template-columns: 22px repeat(24, minmax(0, 1fr)); gap: 1px; font-size: .55rem; }
   .calor .hr-fino { font-size: 0; }
+  .calor.calor-dias { grid-template-columns: 50px repeat(24, minmax(0, 1fr)) 22px; font-size: .56rem; }
 }
 dialog#modal { border: 0; border-radius: 14px; padding: 0; width: min(920px, 96vw); max-height: 88vh; background: var(--sup); color: var(--tinta); }
 dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
@@ -414,7 +433,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <button data-tab="costos" id="tab-costos" hidden>Costos</button>
     <button data-tab="ventas">Ventas</button>
     <button data-tab="horarios">Horarios</button>
-    <button data-tab="cierres">Cierres</button>
+    <button data-tab="cierres" hidden>Cierres</button>
     <button data-tab="facturas" id="tab-facturas" hidden>Facturas</button>
     <button data-tab="maquinas">Máquinas</button>
     <button data-tab="notificaciones">Notificaciones</button>
@@ -441,6 +460,6 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <footer class="pie-app"><span>Vending Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
-<script type="module" src="./app.js?v=3.35.0"></script>
+<script type="module" src="./app.js?v=3.36.0"></script>
 </body>
 </html>

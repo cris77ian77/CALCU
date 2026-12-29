@@ -44,9 +44,10 @@ export function generarDemo(ahora = Date.now()) {
         valores: { S1: 1, S2: 0, S3: 0, S4: 1, S5: 0, S6: 1, S7: 0, S8: 0, S9: 0, S10: 0, S11: 0, S12: 0, S13: 0, S14: 0, S15: 0, S16: 1, S17: 0 },
         config: { formato: 'ice', raw: 'MUESTRA', reloj: '', luz_on: '19:00', luz_off: '07:00', ph0: 1, retardo_bolsa: 380, sellado: 42, bolsas: 37,
           pulso_moneda: '100.00', pulso_billete: '1000.00', tarjeta_ic: '0.00', vuelto: '100.00',
-          canales: [[2, 2000, 2740, 1], [4, 3000, 5480, 1], [5, 4000, 6850, 1], [7, 5000, 9590, 2]].map(([kg, precio, ad, sel], i) => ({ canal: i + 1, seleccion: sel, peso_ad: ad, precio: precio.toFixed(2), cantidad: kg.toFixed(2) }))
-            .concat(Array.from({ length: 8 }, (_, i) => ({ canal: i + 5, seleccion: 0, peso_ad: 0, precio: '0.00', cantidad: '0.00' }))),
-          ph1: [1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0], ph2: 1 }, config_ms: ahora - 3 * 3600000 } },
+          // como las ICE-450 de verdad: los canales a granel 3 y 4 vienen con selección 0, y del 5 al 12 los valores de fábrica
+          canales: [[2, 2000, 2740, 1], [4, 3000, 5480, 1], [5, 4000, 6850, 0], [7, 5000, 9590, 0]].map(([kg, precio, ad, sel], i) => ({ canal: i + 1, seleccion: sel, peso_ad: ad, precio: precio.toFixed(2), cantidad: kg.toFixed(2) }))
+            .concat(Array.from({ length: 8 }, (_, i) => ({ canal: i + 5, seleccion: 0, peso_ad: 1370, precio: '1.00', cantidad: '0.10' }))),
+          ph1: [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ph2: 1 }, config_ms: ahora - 3 * 3600000 } },
   };
   const temps = {};
   for (let d = dias; d >= 0; d--) {
@@ -187,8 +188,8 @@ function cobroQR(maq, vid, ms, monto, bolsa) {
   const id = 'MP-' + vid;
   return { id: maq.id + '_' + id, maquina_id: maq.id, venta_id: id, order_id: 'ORDDEMO' + vid, pago_id: 'PAGODEMO' + vid, medio: 'qr', cuotas: null,
     comision: Math.round(monto * 0.0099), neto: monto - Math.round(monto * 0.0099),
-    producto_id: bolsa ? '1' : '2', producto: bolsa ? 'Hielo en bolsa' : 'Hielo a granel', producto_detalle: 'Canal ' + (bolsa ? 1 : 2),
-    precio: monto, monto, kg: bolsa ? 3 : 10, kg_origen: 'catalogo', bolsas: bolsa ? 1 : 0, bolsas_origen: 'catalogo', tipo_venta: bolsa ? 'bolsa' : 'granel',
+    producto_id: bolsa ? '2' : '4', producto: bolsa ? '4 kg' : '7 kg', producto_detalle: bolsa ? 'En bolsa' : 'A granel',
+    precio: monto, monto, kg: bolsa ? 4 : 7, kg_origen: 'catalogo', bolsas: bolsa ? 1 : 0, bolsas_origen: 'catalogo', tipo_venta: bolsa ? 'bolsa' : 'granel',
     prueba: false, estado_pago: 'aprobado', estado_entrega: 'pulsos_confirmados', creado_ms: ms - 20000, pagado_ms: ms, resultado_ms: ms + 6000, fecha_ms: ms,
     devuelto: 0, devoluciones: [], origen: 'firebase_qr', sin_dato: [],
     pasos: [{ tipo: 'orden_creada', ms: ms - 20000 }, { tipo: 'pagado', ms }, { tipo: 'entregado', ms: ms + 6000 }] };
@@ -206,23 +207,23 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
       const ms = t + Math.floor(r() * 3600000);
       if (ms > ahora - 60000) continue;
       const bolsa = r() < 0.8;
-      const kg = bolsa ? Math.round((2.9 + r() * 0.25) * 100) / 100 : Math.round((9.7 + r() * 0.6) * 100) / 100;
-      const monto = bolsa ? 2500 : 6000;
+      const kg = bolsa ? Math.round((3.9 + r() * 0.25) * 100) / 100 : Math.round((6.8 + r() * 0.4) * 100) / 100;
+      const monto = bolsa ? 3000 : 5000;
       const elegido = elegir(r, [['monedas', 15], ['billetes', 55], ['tarjeta_ic', 10], ['qr', 20]]);
       // Cobro por QR de Mercado Pago: la máquina lo recibe como pulsos de monedas y lo anota como venta en monedas
       const medio = elegido === 'qr' ? 'monedas' : elegido;
       const vid = ms.toString(36).toUpperCase() + '-D' + (++n);
       if (elegido === 'qr') ventas.push(cobroQR(maq, vid, ms - 15000 - Math.floor(r() * 30000), monto, bolsa));
       ventas.push({ id: maq.id + '_' + vid, maquina_id: maq.id, venta_id: vid, order_id: null, pago_id: null, medio, cuotas: null, comision: null, neto: null,
-        producto_id: bolsa ? '1' : '2', producto: bolsa ? 'Hielo en bolsa' : 'Hielo a granel', producto_detalle: 'Canal ' + (bolsa ? 1 : 2),
-        canal: bolsa ? '1' : '2', precio: monto, monto, kg, kg_origen: 'maquina', bolsas: bolsa ? 1 : 0, bolsas_origen: 'maquina', tipo_venta: bolsa ? 'bolsa' : 'granel',
+        producto_id: bolsa ? '2' : '4', producto: bolsa ? 'Hielo en bolsa' : 'Hielo a granel', producto_detalle: 'Canal ' + (bolsa ? 2 : 4),
+        canal: bolsa ? '2' : '4', precio: monto, monto, kg, kg_origen: 'maquina', bolsas: bolsa ? 1 : 0, bolsas_origen: 'maquina', tipo_venta: bolsa ? 'bolsa' : 'granel',
         prueba: false, estado_pago: 'aprobado', estado_entrega: 'no_corresponde', entrega_fisica: 'medida', creado_ms: ms, pagado_ms: ms, fecha_ms: ms,
         devuelto: 0, devoluciones: [], origen: 'pukuicloud', equipo: maq.mcn, sin_dato: medio === 'tarjeta_ic' ? ['comision_y_neto'] : [],
         pasos: [{ tipo: 'venta_maquina', ms, txt: 'Venta registrada por la máquina' }] });
     }
   }
   // un cobro por QR de hace 3 horas que la máquina no anotó: el panel lo marca para revisar
-  ventas.push(cobroQR(maq, 'SINREG', ahora - 3 * 3600000, 2500, true));
+  ventas.push(cobroQR(maq, 'SINREG', ahora - 3 * 3600000, 3000, true));
   // historial: fabricación diaria, falta de hielo en las tardes de calor, bolsas y alguna falla
   const ev = (ms, codigo, txt, nivel) => eventos.push({ id: maq.id + '_' + ms + '_' + codigo, maquina_id: maq.id, ms, codigo, txt, nivel, origen: 'demo' });
   const snap = (ms, estAhora, kg, extra = {}) => estadosProd.push({ id: maq.id + '_' + ms + '_estado' + (extra.falla_balanza || extra.falta_bolsas || extra.falta_aire_empaque ? '_venta' : ''), maquina_id: maq.id, ms, origen: 'estado',
@@ -233,7 +234,7 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
   // y avisa «falta hielo» si las ventas lo vacían. Alguna protección por alta presión en las tardes de calor.
   const CAP = 100, K_DERR = 0.15, PASO = 2 * 60000;
   const vk = ventas.filter(v => v.kg_origen === 'maquina').sort((a, b) => a.fecha_ms - b.fecha_ms);
-  let s = 0, est = 'marcha', vuelve = 0, iv = 0, vacioAvisado = true, aguaHecha = false;
+  let s = 0, est = 'marcha', vuelve = 0, iv = 0, vacioAvisado = true, aguaHecha = false, paradas = 0;
   const t0 = maq.instalada_ms + 6 * 3600000, falloAgua = ahora - 12 * DIA + 3 * 3600000;
   ev(t0 - 120000, '061', 'Falta hielo', 'aviso'); ev(t0, '041', 'Fabricando hielo', 'info');
   snap(t0, 'marcha', 0);
@@ -248,7 +249,7 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
     else if (est === 'lleno' && s <= CAP - 12) { est = 'marcha'; ev(t, '041', 'Fabricando hielo', 'info'); snap(t, est, s); }
     else if (est === 'falla' && t >= vuelve) { est = 'marcha'; ev(t, '041', 'Fabricando hielo', 'info'); snap(t, est, s); }
     else if (est === 'marcha' && !aguaHecha && t >= falloAgua) { aguaHecha = true; est = 'falla'; vuelve = t + 30 * 60000; ev(t, '101', 'Demora en la carga de agua', 'falla'); snap(t, est, s); snap(t + 60000, 'parada', s); ev(vuelve, '100', 'Demora en la carga de agua (se normalizó)', 'info'); }
-    else if (est === 'marcha' && hora >= 13 && hora < 19 && r() < (0.002 + calor * 0.004)) { est = 'falla'; vuelve = t + (25 + r() * 40) * 60000; ev(t, '121', 'Protección por alta presión', 'falla'); snap(t, est, s); snap(t + 60000, 'parada', s); }
+    else if (est === 'marcha' && hora >= 13 && hora < 19 && r() < (0.002 + calor * 0.004)) { est = 'falla'; vuelve = t + (25 + r() * 40) * 60000; const tipo = ++paradas % 5 === 2 ? ['131', 'Protección por baja presión'] : paradas % 7 === 3 ? ['091', 'Falla de fabricación'] : ['121', 'Protección por alta presión']; ev(t, ...tipo, 'falla'); snap(t, est, s); snap(t + 60000, 'parada', s); }
   }
   // el estado que muestra la pestaña Estado sale de cómo terminó la simulación
   const hl = maq.hielo, vacioAhora = s < 5;
@@ -293,5 +294,11 @@ function demoHielo(r, maq, ahora, temps, tempHora) {
     { id: 'demo-cmd-3', maquina_id: maq.id, accion: 'actualizar', quien: 'encargado@muestra.com', ms: ahora - 3600000, estado: 'ok', detalle: 'Datos actualizados' },
     { id: 'demo-cmd-4', maquina_id: maq.id, accion: 'remoto', canal: 1, quien: 'tecnico@muestra.com', ms: ahora - 20 * 60000, estado: 'ok', detalle: 'La máquina confirmó' },
   ];
+  // reinicio que la placa no llegó a contestar: se reconectó y volvió sin la falla de la balanza
+  if (fallaBal + 2 * 3600000 < ahora) {
+    const ms = fallaBal + 2 * 3600000;
+    comandos.push({ id: 'demo-cmd-5', maquina_id: maq.id, accion: 'control', dato: '3', quien: 'tecnico@muestra.com', ms: ms - 70000, estado: 'sin_respuesta', detalle: 'La máquina no confirmó en 20 s' });
+    estadosProd.push({ id: maq.id + '_' + (ms - 10000) + '_reconexion', maquina_id: maq.id, ms: ms - 10000, origen: 'reconexion', sin_respuesta_ms: 55000 });
+  }
   return { ventas, eventos, comandos, estados: estadosProd };
 }

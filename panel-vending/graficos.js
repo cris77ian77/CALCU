@@ -82,23 +82,34 @@ export function torta(partes, { centro = '', subcentro = '', vacio = 'Sin datos 
 
 // Mapa de calor día × hora (secuencial de un solo tono).
 const PASOS = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
-export function calor(grid, dias, { fmtTip }) {
+// porDia: una fila por día del período (etiqueta más ancha, celdas bajas y el total del día a la derecha). prefijo: el de data-det.
+export function calor(grid, dias, { fmtTip, porDia = false, prefijo = 'calor', titulos = [] }) {
   const max = Math.max(1, ...grid.flat().map(c => c.ventas));
-  let s = '<div class="calor-box"><div class="calor"><span></span>';
+  let s = `<div class="calor-box"><div class="calor${porDia ? ' calor-dias' : ''}"><span></span>`;
   for (let h = 0; h < 24; h++) s += `<span class="hr${h % 6 ? ' hr-fino' : ''}">${h % 3 === 0 ? h : ''}</span>`;
+  if (porDia) s += '<span class="hr tot">Total</span>';
   grid.forEach((fila, d) => {
-    s += `<span class="et">${dias[d]}</span>`;
+    s += `<span class="et${titulos[d] ? ' marca' : ''}"${titulos[d] ? ` data-tip="${esc(titulos[d])}"` : ''}>${esc(dias[d])}</span>`;
     fila.forEach((c, h) => {
       const bg = c.ventas ? PASOS[Math.min(PASOS.length - 1, Math.floor(c.ventas / max * (PASOS.length - 1) + 0.0001))] : 'var(--vacio-celda)';
-      s += `<span class="cel" style="background:${bg}" data-tip="${esc(fmtTip(d, h, c))}"${c.ventas ? ` data-det="calor:${d}:${h}"` : ''}></span>`;
+      s += `<span class="cel" style="background:${bg}" data-tip="${esc(fmtTip(d, h, c))}"${c.ventas ? ` data-det="${prefijo}:${d}:${h}"` : ''}></span>`;
     });
+    if (porDia) s += `<span class="tot">${fila.reduce((t, c) => t + c.ventas, 0) || '—'}</span>`;
   });
   s += '</div><div class="escala"><span class="muted">Menos</span>' + PASOS.map(p => `<i style="background:${p}"></i>`).join('') + '<span class="muted">Más</span></div></div>';
   return s;
 }
 
-// Dispersión: temperatura máxima del día (x) contra ventas del día (y).
-export function dispersion(puntos, { fmtTip }) {
+// Recta de tendencia (mínimos cuadrados) de los puntos { x, y }: { a, b, en(x) }. null si no hay cómo calcularla.
+export function tendencia(puntos) {
+  const n = puntos.length; if (n < 3) return null;
+  const mx = puntos.reduce((s, p) => s + p.x, 0) / n, my = puntos.reduce((s, p) => s + p.y, 0) / n;
+  const sxx = puntos.reduce((s, p) => s + (p.x - mx) ** 2, 0); if (!(sxx > 0)) return null;
+  const b = puntos.reduce((s, p) => s + (p.x - mx) * (p.y - my), 0) / sxx, a = my - b * mx;
+  return { a, b, en: x => Math.max(0, a + b * x) };
+}
+// Dispersión: temperatura máxima del día (x) contra ventas del día (y). fmtTend(x, y): lo que da la recta a esa temperatura.
+export function dispersion(puntos, { fmtTip, fmtTend }) {
   if (puntos.length < 3) return '<div class="vacio">Faltan días con temperatura para comparar</div>';
   const W = 720, H = 240, ml = 44, mr = 12, mt = 10, mb = 34;
   const xs = puntos.map(p => p.x), ys = puntos.map(p => p.y);
@@ -109,11 +120,14 @@ export function dispersion(puntos, { fmtTip }) {
   for (let v = 0; v <= top + 1e-9; v += paso) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="${v ? 'grid' : 'base'}"/><text x="${ml - 6}" y="${Y(v) + 4}" class="eje" text-anchor="end">${v}</text>`;
   for (let t = Math.ceil(x0 / 2) * 2; t <= x1; t += 2) s += `<text x="${X(t)}" y="${H - 16}" class="eje" text-anchor="middle">${t}°</text>`;
   s += `<text x="${(ml + W - mr) / 2}" y="${H - 2}" class="eje" text-anchor="middle">Temperatura máxima del día (°C)</text>`;
-  // tendencia lineal simple
-  const n = puntos.length, mx = xs.reduce((a, b) => a + b) / n, my = ys.reduce((a, b) => a + b) / n;
-  const sxy = puntos.reduce((s2, p) => s2 + (p.x - mx) * (p.y - my), 0), sxx = puntos.reduce((s2, p) => s2 + (p.x - mx) ** 2, 0);
-  if (sxx > 0) { const b = sxy / sxx, a = my - b * mx; s += `<line x1="${X(x0)}" y1="${Y(Math.max(0, a + b * x0))}" x2="${X(x1)}" y2="${Y(Math.max(0, a + b * x1))}" class="tend"/>`; }
-  for (const p of puntos) s += `<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="5" class="pt" data-tip="${esc(fmtTip(p))}"${p.det ? ` data-det="${esc(p.det)}"` : ''}/>`;
+  const t = tendencia(puntos);
+  if (t) {
+    s += `<line x1="${X(x0)}" y1="${Y(t.en(x0))}" x2="${X(x1)}" y2="${Y(t.en(x1))}" class="tend"/>`;
+    // en cualquier parte del gráfico: cuánto da la recta a esa temperatura
+    if (fmtTend) for (let x = x0; x < x1; x++) s += `<g class="tend-zona"><rect x="${X(x)}" y="${mt}" width="${X(x + 1) - X(x)}" height="${H - mt - mb}" class="hit" data-tip="${esc(fmtTend(x + 0.5, t.en(x + 0.5)))}"/><circle cx="${X(x + 0.5)}" cy="${Y(t.en(x + 0.5))}" r="4" class="tend-pt"/></g>`;
+  }
+  // el punto lleva alrededor una zona invisible más grande: con 5 px costaba acertarle
+  for (const p of puntos) { const at = `data-tip="${esc(fmtTip(p, t ? t.en(p.x) : null))}"${p.det ? ` data-det="${esc(p.det)}"` : ''}`; s += `<g class="pt-g" ${at}><circle cx="${X(p.x)}" cy="${Y(p.y)}" r="13" class="pt-zona"/><circle cx="${X(p.x)}" cy="${Y(p.y)}" r="5" class="pt"/></g>`; }
   return s + '</svg>';
 }
 
@@ -135,7 +149,7 @@ export function nubeFallos(puntos, { vacio = 'Sin fallos para dibujar' } = {}) {
   for (let v = tMin; v <= tMax + 1e-9; v += paso) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="${v === tMin ? 'base' : 'grid'}"/><text x="${ml - 6}" y="${Y(v) + 4}" class="eje" text-anchor="end">${Math.round(v)}°</text>`;
   for (let h = 0; h <= 24; h += 3) s += `<text x="${X(h)}" y="${H - 16}" class="eje" text-anchor="middle">${h}</text>`;
   s += `<text x="${(ml + W - mr) / 2}" y="${H - 2}" class="eje" text-anchor="middle">Hora del día</text>`;
-  for (const p of ps) s += `<circle cx="${X(p.hora).toFixed(1)}" cy="${Y(p.T).toFixed(1)}" r="5.5" class="pt falla" data-tip="${esc(p.tip || '')}"/>`;
+  for (const p of ps) s += `<circle cx="${X(p.hora).toFixed(1)}" cy="${Y(p.T).toFixed(1)}" r="5.5" class="pt falla${p.tipo ? ' f-' + p.tipo : ''}" data-tip="${esc(p.tip || '')}"/>`;
   return s + '</svg>';
 }
 
@@ -177,7 +191,7 @@ export function linea({ serie, desde, hasta, max, bandas = [], marcas = [], mues
     const x = X(b.desde), w = Math.max(0.5, X(b.hasta) - X(b.desde));
     s += `<rect x="${x}" y="${mt}" width="${w}" height="${H - mt - mb}" class="bnd ${b.clase}"/>`;
     // franja superior: la falla de venta se lee aunque el fondo siga mostrando si fabrica o no
-    if (b.clase === 'falla_venta') s += `<rect x="${x}" y="${mt}" width="${Math.max(w, 3)}" height="10" class="bnd falla_venta_franja"/>`;
+    if (/^falla_venta/.test(b.clase)) s += `<rect x="${x}" y="${mt}" width="${Math.max(w, 3)}" height="10" class="bnd falla_venta_franja${b.clase.slice(11)}"/>`;
   }
   for (let v = 0; v <= top + 1e-9; v += paso) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="${v ? 'grid' : 'base'}"/><text x="${ml - 6}" y="${Y(v) + 4}" class="eje" text-anchor="end">${esc(fmtY(v))}</text>`;
   if (conTemp) {

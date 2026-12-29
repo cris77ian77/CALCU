@@ -63,10 +63,13 @@ export function periodo(nombre, ahora, desdeTxt, hastaTxt) {
 // ---------- reglas de ventas ----------
 export const esComercial = v => !v.prueba && v.estado_pago === 'aprobado';
 export const enRango = (ms, a, b) => ms != null && ms >= a && ms < b;
+/** Producto de la venta para agrupar y filtrar: el nombre único que le pone el panel (kilos + bolsa o granel, sin importar
+ *  si lo anotó el QR o la máquina). Sin ese nombre, el identificador que trajo el registro. */
+export const claveProducto = v => v.producto_nombre || String(v.producto_id) + '|' + v.producto;
 export function pasaFiltros(v, f, maquinas) {
   if (f.maquina && v.maquina_id !== f.maquina) return false;
   if (f.sede && (maquinas[v.maquina_id]?.sede || 'Sin sede') !== f.sede) return false;
-  if (f.producto && String(v.producto_id) + '|' + v.producto !== f.producto) return false;
+  if (f.producto && claveProducto(v) !== f.producto) return false;
   if (f.medio && v.medio !== f.medio) return false;
   return true;
 }
@@ -92,9 +95,28 @@ const FALLA_VENTA_CAMPO = Object.fromEntries(FALLAS_VENTA.map(f => [f.campo, f])
 export const codigoEvento = e => String(e?.codigo ?? e ?? '').trim();
 export const esFallaVenta = e => !!FALLA_VENTA_COD[codigoEvento(e)];
 export const txtFallaVenta = clave => FALLA_VENTA_CAMPO[clave]?.txt || FALLA_VENTA_COD[clave]?.txt || String(clave || '');
+/** La placa dice «baja presión» a secas: es la presión del agua de red, no la del gas (28/12/2026, Cristian). */
+export const nombreClaro = txt => String(txt ?? '').trim().replace(/(protección por |error de )?baja presión(?! de agua)/i, 'Baja presión de agua');
+
+// Tipos de falla, cada uno con su color (variables --f-<k> en index.html). Los colores se midieron para que se
+// distingan entre sí y del naranja (en marcha) y el azul (lleno), también sin distinguir bien el rojo del verde.
+export const TIPOS_FALLA = [
+  { k: 'alta', txt: 'Alta presión', codigos: ['121'] },
+  { k: 'agua', txt: 'Baja presión de agua', codigos: ['131'] },
+  { k: 'carga', txt: 'Carga o nivel de agua', codigos: ['101', '111'] },
+  { k: 'fabricacion', txt: 'Falla de fabricación', codigos: ['091'] },
+  { k: 'balanza', txt: 'Balanza', codigos: ['171'] },
+  { k: 'bolsas', txt: 'Faltan bolsas o falla de bolsa', codigos: ['071'] },
+  { k: 'otra', txt: 'Apagada u otra falla', codigos: ['081', '010'] },
+];
+const TIPO_POR_CODIGO = Object.fromEntries(TIPOS_FALLA.flatMap(t => t.codigos.map(c => [c, t.k])));
+export const tipoFalla = e => TIPO_POR_CODIGO[codigoEvento(e)] || 'otra';
+export const txtTipoFalla = k => TIPOS_FALLA.find(t => t.k === k)?.txt || 'Otra falla';
+/** Tipo de falla de un tramo sin venta. Con dos fallas juntas manda la primera de FALLAS_VENTA (la balanza). */
+export const tipoDeTramoVenta = t => tipoFalla(FALLAS_VENTA.find(f => (t?.fallas || []).includes(f.campo))?.codigo);
 /** Texto del evento: el que trajo el servidor, o el nombre conocido del código si llegó vacío. */
 export function txtEvento(e) {
-  const t = String(e?.txt ?? '').trim();
+  const t = nombreClaro(e?.txt);
   if (t) return t;
   const f = FALLA_VENTA_COD[codigoEvento(e)];
   if (f) return f.txt;
@@ -263,18 +285,18 @@ export function produccion(eventos, desde, hasta, ahora = Date.now(), extra = {}
   const fin = Math.min(hasta, ahora);
   const tot = totVacio();
   if (fin <= desde) return { tramos: [], tot, ciclos: [], reposiciones: [], llenadoMedioMs: null, reposicionMediaMs: null, pctMarcha: null, actual: null };
-  const cambios = [...eventos.map(e => ({ ms: e.ms, estado: estadoProduccionDeEvento(e.codigo), txt: e.txt })),
-    ...(extra.estados || []).filter(e => !esReconexion(e)).map(e => ({ ms: e.ms, estado: estadoProduccionDeEstado(e), txt: txtEstado(e) }))]
+  const cambios = [...eventos.map(e => ({ ms: e.ms, estado: estadoProduccionDeEvento(e.codigo), txt: nombreClaro(e.txt), codigo: codigoEvento(e) })),
+    ...(extra.estados || []).filter(e => !esReconexion(e)).map(e => ({ ms: e.ms, estado: estadoProduccionDeEstado(e), txt: txtEstado(e), codigo: e.encendida === false ? '010' : '' }))]
     .filter(c => c.estado && c.ms != null).sort((a, b) => a.ms - b.ms);
-  let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', ini = desde;
+  let estado = 'sin_dato', motivo = 'Sin eventos de la máquina antes de este momento', codigo = '', ini = desde;
   for (const c of cambios) {
     if (c.ms > desde) break;
     const sig = estadoTrasCambio(estado, c.estado);
     if (sig === estado && estado === 'falla' && c.estado === 'parada') continue;   // el «sin fabricar» posterior no borra la falla
-    estado = sig; motivo = c.txt;
+    estado = sig; motivo = c.txt; codigo = c.codigo;
   }
   let tramos = [];
-  const cerrar = h => { if (h > ini) tramos.push({ desde: ini, hasta: h, estado, motivo }); };
+  const cerrar = h => { if (h > ini) tramos.push({ desde: ini, hasta: h, estado, motivo, ...(estado === 'falla' ? { falla: tipoFalla(codigo) } : {}) }); };
   for (const c of cambios) {
     if (c.ms <= desde) continue;
     if (c.ms >= fin) break;
@@ -283,7 +305,8 @@ export function produccion(eventos, desde, hasta, ahora = Date.now(), extra = {}
     if (sig === estado && estado !== 'falla') continue;
     if (sig === estado && estado === 'falla' && c.estado === 'parada') continue;
     cerrar(c.ms);
-    estado = sig; motivo = c.estado === 'parada' && sig === 'falla' ? motivo : c.txt; ini = c.ms;
+    if (!(c.estado === 'parada' && sig === 'falla')) { motivo = c.txt; codigo = c.codigo; }
+    estado = sig; ini = c.ms;
   }
   cerrar(fin);
   tramos = conCortes(tramos, extra.cortes, ahora);
@@ -404,7 +427,11 @@ export function costosHielo(m, ventas, eventos, desde, hasta, ahora = Date.now()
   const costoElec = kwh != null && precio ? kwh * precio : null, costoBolsas = bolsaPrecio != null ? bolsas * bolsaPrecio : null;
   const ingreso = bruto - devuelto - comision;
   const costo = (costoElec ?? 0) + (costoBolsas ?? 0), completo = costoElec != null && costoBolsas != null;
-  return { modelo: mod, horas: { marcha: hM, parada: hS, sinDato: hSin }, kwh, precio, bolsaPrecio, costoElec, costoBolsas, costo, completo,
+  // la bolsa de 4 kg (la más vendida): lo cobrado de verdad por cada una, la electricidad de esos 4 kg y la bolsa
+  const b4 = vs.filter(v => v.tipo_venta === 'bolsa' && Math.abs((v.kg || 0) - 4) < 0.3), cobrado4 = b4.reduce((s, v) => s + (v.monto || 0) - (v.devuelto || 0) - (v.comision || 0), 0);
+  const elec4 = costoElec != null && kg ? costoElec / kg * 4 : null;
+  const porBolsa4 = b4.length ? { ventas: b4.length, precio: cobrado4 / b4.length, elec: elec4, bolsa: bolsaPrecio, costo: (elec4 ?? 0) + (bolsaPrecio ?? 0), ganancia: cobrado4 / b4.length - (elec4 ?? 0) - (bolsaPrecio ?? 0) } : null;
+  return { porBolsa4, modelo: mod, horas: { marcha: hM, parada: hS, sinDato: hSin }, kwh, precio, bolsaPrecio, costoElec, costoBolsas, costo, completo,
     ventas: vs.length, bruto, devuelto, comision, ingreso, kg, bolsas, ganancia: ingreso - costo, margen: ingreso ? (ingreso - costo) / ingreso : null,
     porKg: kg ? { costo: costo / kg, elec: costoElec != null ? costoElec / kg : null, precio: ingreso / kg, ganancia: (ingreso - costo) / kg } : null };
 }
@@ -513,9 +540,9 @@ export function horaDelDia(ms) {
 }
 /** Un punto por fallo: horario del día y temperatura de esa hora. Sin temperatura no se inventa el valor. */
 export function puntosFallosHorario(eventos, temp) {
-  return (eventos || []).filter(e => e && e.nivel === 'falla' && e.ms != null).map(e => {
+  return (eventos || []).filter(e => e && (e.nivel === 'falla' || esFallaVenta(e)) && e.ms != null).map(e => {
     const T = typeof temp === 'function' ? temp(e.ms) : null;
-    return { ms: e.ms, hora: horaDelDia(e.ms), T: T != null && Number.isFinite(T) ? T : null, txt: txtEvento(e), codigo: e.codigo || '' };
+    return { ms: e.ms, hora: horaDelDia(e.ms), T: T != null && Number.isFinite(T) ? T : null, txt: txtEvento(e), codigo: e.codigo || '', tipo: tipoFalla(e) };
   });
 }
 /** Temperatura hora por hora en [desde, hasta]. Cada punto es el valor de esa hora; un hueco no se rellena. */
@@ -726,7 +753,7 @@ export function ciclosProduccion(eventos, temp, extra = {}, ahora = Date.now()) 
   // duración de una tanda: la mediana de las más cortas (la mayoría de las reposiciones son de una sola tanda)
   const ord = crudos.map(c => c.dur).sort((x, y) => x - y);
   const base = ord[Math.floor(ord.length / 2)] <= 1.5 * ord[0] ? ord[Math.floor(ord.length / 2)] : ord[Math.floor(ord.length / 4)];
-  return crudos.map(c => { const n = Math.max(1, Math.round(c.dur / base)); return { ms: c.ms, min: c.dur / n, tandas: n, T: c.T }; })
+  return crudos.map(c => { const n = Math.max(1, Math.round(c.dur / base)); return { ms: c.ms, min: c.dur / n, tandas: n, T: c.T, dur: c.dur }; })
     .filter(c => c.tandas <= 3 && c.min > 0.6 * base && c.min < 1.6 * base);
 }
 /** Recta de la duración de la tanda según la temperatura (minutos = a + b·(T − 20)), robusta a los ciclos raros.
@@ -837,7 +864,7 @@ export function tablaProduccion(params, eventos, ventas, ahora = Date.now(), tem
   // con suficientes tandas medidas: kg por tanda (fijo) ÷ duración de la tanda a cada temperatura
   const ciclos = ciclosProduccion(eventos, temp, extra, ahora), curva = curvaCiclos(ciclos);
   if (curva) { const t = tablaPorTandas(params, eventos, ventas, ahora, temp, extra, ciclos, curva); if (t) return t; }
-  return { ...tablaPorTramos(params, eventos, ventas, ahora, temp, extra), tanda: null, ciclos: ciclos.length };
+  return { ...tablaPorTramos(params, eventos, ventas, ahora, temp, extra), tanda: null, ciclos: ciclos.length, listaCiclos: ciclos };
 }
 /** Producción por tandas: se aprenden solo dos números, los kg de cada tanda y el derretimiento por grado. La duración de la tanda a
  *  cada temperatura sale de los ciclos medidos (recta). Los kg/h de cada tramo = kg por tanda × 60 ÷ minutos de la tanda. */
@@ -892,7 +919,7 @@ function tablaPorTandas(params, eventos, ventas, ahora, temp, extra, ciclos, cur
     errorMedio: buenos.length ? buenos.reduce((t, e) => t + Math.abs(e), 0) / buenos.length : null,
     k: kFuente === 'datos' ? kDatos : kCargado, kDatos, kCargado, kFuente, conTemp: true,
     tanda: { kg: m, fuente: fijo ? 'cargado' : 'datos', kgDatos: libre.sol[0] > 0 ? libre.sol[0] : null, minutos20: curva.a, porGrado: curva.b, minutos: curva.minutos, kgPrevia: mPrevia },
-    ciclos: ciclos.length };
+    ciclos: ciclos.length, listaCiclos: ciclos };
 }
 /** Rehace la columna de grados·hora de cada intervalo pesando cada pedazo con el hielo de ese momento ÷ capacidad. */
 function pesarConStock(filas, serie, cap) {
@@ -1570,6 +1597,28 @@ export function mapaCalor(vs) {                       // [dow][hora] -> { ventas
   for (const v of vs) { const p = partesAR(v.fecha_ms); const c = g[p.dow][p.h]; c.ventas++; c.monto = r2(c.monto + v.monto); c.lista.push(v); }
   return g;
 }
+/** Mapa de calor de cada día del período: { dias: [ms], grid: [día][hora] -> { ventas, monto, lista } }. Los días sin ventas también van. */
+export function mapaCalorDias(vs, desde, hasta) {
+  const dias = []; for (let d = inicioDia(desde); d < hasta; d += DIA) dias.push(d);
+  const pos = new Map(dias.map((d, i) => [d, i]));
+  const grid = dias.map(() => Array.from({ length: 24 }, () => ({ ventas: 0, monto: 0, lista: [] })));
+  for (const v of vs) { const i = pos.get(inicioDia(v.fecha_ms)); if (i == null) continue; const c = grid[i][partesAR(v.fecha_ms).h]; c.ventas++; c.monto = r2(c.monto + v.monto); c.lista.push(v); }
+  return { dias, grid };
+}
+// Feriados nacionales de fecha fija (los que se trasladan cambian cada año y no se marcan).
+const FERIADOS_FIJOS = { '1/1': 'Año Nuevo', '24/3': 'Día de la Memoria', '2/4': 'Malvinas', '1/5': 'Día del Trabajador', '25/5': 'Revolución de Mayo',
+  '20/6': 'Día de la Bandera', '9/7': 'Independencia', '8/12': 'Inmaculada Concepción', '25/12': 'Navidad' };
+export const feriadoFijo = ms => { const p = partesAR(ms); return FERIADOS_FIJOS[p.d + '/' + p.m] || ''; };
+/** Ventas que la máquina anotó como monedas sin un cobro QR cerca, juntadas en tandas (menos de `hueco` entre una y otra).
+ *  La más nueva primero: { desde, hasta, n, monto, cadaMs, lista } */
+export function rachasMonedas(ventas, hueco = 5 * 60000) {
+  const out = [];
+  for (const v of ventas.filter(v => esComercial(v) && v.origen === 'pukuicloud' && v.medio === 'monedas').sort((a, b) => a.fecha_ms - b.fecha_ms)) {
+    const u = out[out.length - 1];
+    if (u && v.maquina_id === u.lista[0].maquina_id && v.fecha_ms - u.hasta <= hueco) { u.hasta = v.fecha_ms; u.lista.push(v); } else out.push({ desde: v.fecha_ms, hasta: v.fecha_ms, lista: [v] });
+  }
+  return out.map(r => ({ ...r, n: r.lista.length, monto: r2(r.lista.reduce((s, v) => s + v.monto, 0)), cadaMs: r.lista.length > 1 ? (r.hasta - r.desde) / (r.lista.length - 1) : null })).reverse();
+}
 export function horasPico(vs) {
   const h = Array.from({ length: 24 }, (_, i) => ({ hora: i, ventas: 0, monto: 0 }));
   for (const v of vs) { const x = h[partesAR(v.fecha_ms).h]; x.ventas++; x.monto = r2(x.monto + v.monto); }
@@ -1730,6 +1779,27 @@ export function msDe(x) {
 
 // ---------- reconexiones de la placa (aviso "online" a la nube de Pukui, guardado en vending_estados) ----------
 export const esReconexion = e => !!e && e.origen === 'reconexion';
+// Reiniciar corta la placa: muchas veces no llega a contestar la orden, pero el resultado se ve. Se mira lo que pasó
+// después: si la placa se reconectó, si volvió a fabricar y si la falla de antes ya no está (28/12/2026).
+export const REINICIO_MS = 5 * 60000, REINICIO_ESTADO_MS = 10 * 60000;
+/** Orden de reinicio (3 = sistema de venta, 6 = fabricación) que la máquina no confirmó: { ok, txt } según lo que pasó, o null si no se puede saber. */
+export function efectoReinicio(c, estados) {
+  if (!c || c.accion !== 'control' || !['3', '6'].includes(String(c.dato)) || c.estado !== 'sin_respuesta') return null;
+  const es = (estados || []).filter(e => e.maquina_id === c.maquina_id && e.ms != null).sort((a, b) => a.ms - b.ms);
+  const rec = es.find(e => esReconexion(e) && e.ms > c.ms && e.ms <= c.ms + REINICIO_MS);
+  const lect = es.filter(e => !esReconexion(e)), antes = lect.filter(e => e.ms <= c.ms).pop();
+  const desde = rec ? rec.ms : c.ms;
+  const despues = lect.filter(e => e.ms > desde && e.ms <= c.ms + REINICIO_ESTADO_MS);
+  const fallasAntes = fallasVentaDeEstado(antes), ult = despues[despues.length - 1];
+  const siguen = ult ? fallasAntes.filter(f => ult[f] !== false) : [], libres = ult ? fallasAntes.filter(f => ult[f] === false) : [];
+  const volvioAFabricar = !!antes && !antes.fabricando && despues.some(e => e.fabricando);
+  const nom = l => l.map(f => txtFallaVenta(f).toLowerCase()).join(' y ');
+  if (rec && siguen.length) return { ok: true, sigue: true, txt: 'Se reinició, pero sigue con ' + nom(siguen) };
+  if (libres.length && !siguen.length) return { ok: true, txt: (rec ? 'Se reinició y volvió sin ' : 'Quedó sin ') + nom(libres) };
+  if (rec) return { ok: true, txt: 'Se reinició y volvió a conectarse' + (volvioAFabricar ? ', fabricando' : '') };
+  if (String(c.dato) === '6' && volvioAFabricar) return { ok: true, txt: 'Volvió a fabricar' };
+  return null;
+}
 /** Reconexiones de una máquina, la más nueva primero, con cuántas hubo en 24 h y en 7 días.
  *  umbralMs: a partir de cuánto tiempo sin mensajes el panel marca "sin conexión" (corte largo). */
 export function resumenReconexiones(estados, maquina_id, ahora, umbralMs = 5 * 60000) {
@@ -2075,7 +2145,7 @@ export const EVENTOS_NOTIF = [
   { k: 'maquina_falla', txt: 'La máquina avisa una falla o una protección', para: 'hielo' },
   { k: 'stock_bajo', txt: 'Poco hielo en el depósito', ayuda: 'según la solapa Stock', para: 'hielo' },
   { k: 'tanda_lenta', txt: 'Las tandas tardan más de lo esperado', ayuda: 'según la temperatura; posible falla: agua, condensador sucio o gas', para: 'hielo' },
-  { k: 'bolsas_bajas', txt: 'Pocas bolsas en la máquina', ayuda: 'según el aviso de bolsas de la máquina (solapa Stock)', para: 'hielo' },
+  { k: 'bolsas_bajas', txt: 'Bolsas para menos de 24 h', ayuda: 'cuando alcanzan para menos de 24 h, y también si quedan menos que el mínimo cargado (solapa Stock)', para: 'hielo' },
 ];
 export function eventosNotif(m) {
   return EVENTOS_NOTIF.filter(e => e.para === 'todas' || (e.para === 'cobro' && tieneCobroAparte(m)) || (e.para === 'qr' && cobraConQr(m)) || (e.para === 'hielo' && esHielo(m)));
