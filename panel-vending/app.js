@@ -13,7 +13,7 @@ import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 import { compactar } from './compacto.js';
 
-export const VERSION_PANEL = '3.36.0';
+export const VERSION_PANEL = '3.37.0';
 export const FECHA_PANEL = '29/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
@@ -304,10 +304,10 @@ function suscribirNotasMaq() {
 // Órdenes de precios del QR (Vending 1) de los últimos 30 días, con el resultado que anota el servidor.
 function suscribirComandosQr() {
   const { collection, query, where, onSnapshot } = fb.fs;
-  S.desuscribir.push(onSnapshot(query(collection(fb.db, 'vending_comandos_qr'), where('ms', '>=', ahora() - 30 * C.DIA)), snap => {
+  for (const col of ['vending_comandos_qr', 'vending_comandos_point']) S.desuscribir.push(onSnapshot(query(collection(fb.db, col), where('ms', '>=', ahora() - 30 * C.DIA)), snap => {
     snap.docChanges().forEach(ch => { if (ch.type === 'removed') S.comandosQr.delete(ch.doc.id); else S.comandosQr.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); });
     pedirRender();
-  }, e => console.warn('comandos QR', e.code)));
+  }, e => console.warn(col, e.code)));
 }
 // OTA de las pantallas (17/12/2026): catálogo, fichas y órdenes los escribe el servidor polair_firmware;
 // el admin solo crea o cancela órdenes y pide altas o retiros. La hora de cada orden la pone Firestore (request.time).
@@ -624,7 +624,7 @@ function filtros() { return { ...S.f, maquina: S.elegida || '' }; }
 // Cada cobro aprobado se empareja con una venta en monedas del mismo importe y se cuenta una sola vez.
 let cachePartidas = null;
 function ventasPartidas() {
-  return cachePartidas ??= C.partirPorInstalacion(C.consolidarMaquinas([...S.ventas.values()], ahora()).ventas.map(v => ({ ...v, producto_nombre: nombreProducto(S.maquinas[v.maquina_id], v) })), S.maquinas, v => v.fecha_ms);
+  return cachePartidas ??= C.partirPorInstalacion(C.consolidarMaquinas([...S.ventas.values()].map(C.ventaPoint), ahora()).ventas.map(v => ({ ...v, producto_nombre: nombreProducto(S.maquinas[v.maquina_id], v) })), S.maquinas, v => v.fecha_ms);
 }
 // «Monedas» en una máquina que cobra con QR = crédito por pulsos sin ningún pago QR cerca: se aclara para no confundirlo con un QR.
 const medioTxt = v => (C.MEDIOS[v.medio] || 'Sin dato') + (v.medio === 'monedas' && v.origen === 'pukuicloud' && C.cobraConQr(S.maquinas[v.maquina_id]) ? ' (sin pago QR)' : '');
@@ -659,7 +659,8 @@ function eventosDe(id) { return [...S.eventos.values()].filter(e => e.maquina_id
 function estadosDe(id) { return [...S.estados.values()].filter(e => e.maquina_id === id && !esPuesta(e.ms, id)); }
 function tramosOperacion(id, pred) {
   const m = S.maquinas[id] || { id };
-  return [...S.tramos.values()].filter(t => t.maquina_id === id && pred(m, t)).map(t => C.tramoEnOperacion(t, corteDe(id))).filter(Boolean);
+  // con cobro Point Smart propio, los cortes del kiosco anterior no son de esta máquina
+  return [...S.tramos.values()].filter(t => t.maquina_id === id && pred(m, t) && (!C.cobroPoint(m) || C.tramoDeMaquina(m, t))).map(t => C.tramoEnOperacion(t, corteDe(id))).filter(Boolean);
 }
 function maquinasVisibles() { return Object.values(S.maquinas).filter(m => enSeleccion(m.id)).sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id)); }
 const nombreMaq = id => S.maquinas[id]?.nombre || id;
@@ -699,7 +700,7 @@ function tramosDe(id) { return tramosOperacion(id, (m, t) => C.esHieloPropia(m) 
 function tramosTodosDe(id) { return tramosOperacion(id, () => true); }
 function det(titulo, lista) { const k = 'd' + S.detalles.size; S.detalles.set(k, { titulo, lista }); return k; }
 function monitoreoDesde(m) {
-  const base = m.tec?.monitoreo_desde_ms ?? null;
+  const base = C.tecCobro(m)?.monitoreo_desde_ms ?? null;
   const inst = C.instalacionDe(m);
   if (base == null) return inst;
   if (inst == null) return base;
@@ -902,7 +903,7 @@ function conexionCobro(m, tec) {
   return C.textoConexionCobro(f && f.ultima_conexion_ms, tec || null, ahora());
 }
 function chipConexion(m) {
-  const r = conexionCobro(m, m.tec);
+  const r = conexionCobro(m, C.tecCobro(m));
   if (r.origen === 'actividad') return chipActividad(r);
   return chipEstadoCx(r);
 }
@@ -911,10 +912,10 @@ const chipActividad = act => act ? `<span class="chip c-sin_datos" title="Este s
 const chipEstadoCx = c => `<span class="chip c-${c.clave}">${c.clave === 'en_linea' ? '●' : c.clave === 'fuera' ? '○' : '–'} ${esc(c.txt)}</span>`;
 // Venta por QR frenada (máquina con la venta detenida): fila de la tarjeta «Pantalla QR» y aviso en Inicio.
 function filaPausaQr(m, fila) {
-  const p = C.pausaQr(m);
+  const p = C.pausaQr(m), rotulo = C.ventaQr(m)?.todas ? 'Venta por QR y tarjeta' : 'Venta por QR';
   if (!p) return '';
-  if (!p.activa) return fila('Venta por QR', p.clave === 'sin_dato' ? '<span class="muted">' + esc(p.txt) + '</span>' : '<span class="chip h-ok">Habilitada</span>');
-  return fila('Venta por QR', '<span class="chip h-aviso">' + esc(p.txt) + '</span>'
+  if (!p.activa) return fila(rotulo, p.clave === 'sin_dato' ? '<span class="muted">' + esc(p.txt) + '</span>' : '<span class="chip h-ok">Habilitada</span>');
+  return fila(rotulo, '<span class="chip h-aviso">' + esc(p.txt) + '</span>'
     + (p.desde ? ' <span class="muted">desde ' + C.fechaHoraTxt(p.desde) + '</span>' : '')
     + (p.cartel ? '<br><span class="muted">La pantalla muestra: «' + esc(p.cartel) + '»</span>' : ''));
 }
@@ -922,62 +923,73 @@ function filaPausaQr(m, fila) {
 // El panel solo deja la orden (vending_comandos_qr, accion pausa_qr); la aplica el servidor (polair_panel_sync, pausa_qr.cjs),
 // que cambia únicamente la pausa manual. Las señales de la máquina se muestran pero no se pueden editar desde acá.
 const puedePausarQr = () => !esSimple() && (S.rol === 'admin' || S.rol === 'demo');
-const ordenesPausaQr = id => [...S.comandosQr.values()].filter(c => c.accion === 'pausa_qr' && c.maquina_id === id).sort((a, b) => b.ms - a.ms);
+const ordenesPausaQr = id => [...S.comandosQr.values()].filter(c => (c.accion === 'pausa_qr' || c.accion === 'pausa_ventas') && c.maquina_id === id).sort((a, b) => b.ms - a.ms);
 const enCursoPausaQr = c => !!c && (c.estado === 'pendiente' || c.estado === 'aplicando') && ahora() - c.ms < 5 * 60000;
 function tarjetaVentaQr(m, titulo) {
   const v = C.ventaQr(m);
   if (!v) return '';
+  return tarjeta(v.titulo + titulo, contenidoVentaQr(m, v), { ayuda: !v.manualHabilitada ? '' : v.todas
+    ? 'La venta se frena si hay pausa manual, si falta hielo, si la máquina tiene la venta detenida o si no está disponible (apagada, bloqueada o sin conexión). Son causas separadas: reanudar quita solo la pausa manual. Vale para compras nuevas; lo que ya empezó sigue igual.'
+    : 'La venta se frena si hay pausa manual, si falta hielo o si la máquina tiene la venta detenida. Son causas separadas: reanudar quita solo la pausa manual. Vale para compras nuevas; lo que ya está pagado se entrega igual.' });
+}
+function contenidoVentaQr(m, v) {
   const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
   const ult = ordenesPausaQr(m.id)[0], enviando = enCursoPausaQr(ult), man = v.manual;
   const chips = v.causas.length ? v.causas.map(c => `<span class="chip h-aviso">${esc(C.CAUSA_QR[c])}</span>`).join(' ') : '<span class="chip h-ok">Ventas activas</span>';
   let h = `<dl class="dl">
-    ${fila('Ventas por QR', chips + (v.bloqueada && v.desde ? ` <span class="muted">frenadas desde ${C.fechaHoraTxt(v.desde)}</span>` : ''))}
+    ${fila(v.titulo, chips + (v.bloqueada && v.desde ? ` <span class="muted">frenadas desde ${C.fechaHoraTxt(v.desde)}</span>` : ''))}
     ${v.manualHabilitada ? fila('Pausa manual', (man.activa ? '<b>Activa</b>' + (man.motivo ? ' · ' + esc(man.motivo) : '') : 'No')) : ''}
     ${fila('Máquina', v.hielo.clave === 'ok' || v.hielo.clave === 'falta' || v.hielo.clave === 'detenida' ? esc(v.hielo.txt) : `<span class="muted">${esc(v.hielo.txt)}</span>`)}
     ${v.manualHabilitada ? fila('Último cambio a mano', man.ms ? `${C.fechaHoraTxt(man.ms, true)} · ${man.activa ? 'pausó' : 'reanudó'} ${esc(man.por || 'sin dato')}` : '<span class="muted">Todavía ninguno</span>') : ''}
     ${v.bloqueada && v.cartel ? fila('La pantalla muestra', '«' + esc(v.cartel) + '»') : ''}
   </dl>`;
   if (v.hielo.clave === 'no_conectado' || v.hielo.clave === 'sin_dato') h += `<p class="muted">No se sabe si hay hielo.${v.manualHabilitada ? ' El botón solo controla la pausa manual.' : ''}</p>`;
-  if (!v.manualHabilitada) return tarjeta('Ventas por QR' + titulo, h + '<p class="muted">La pausa manual todavía no está habilitada en esta máquina.</p>');
+  if (!v.manualHabilitada) return h + '<p class="muted">La pausa manual todavía no está habilitada en esta máquina.</p>';
   if (puedePausarQr()) {
-    h += `<div class="acc-maq"><button class="btn${man.activa ? ' primario' : ''}" data-pausa-qr="${esc(m.id)}" data-activa="${man.activa ? '0' : '1'}" ${enviando ? 'disabled' : ''}>${man.activa ? 'Reanudar ventas QR' : 'Pausar ventas QR'}</button></div>`;
+    h += `<div class="acc-maq"><button class="btn${man.activa ? ' primario' : ''}" data-pausa-qr="${esc(m.id)}" data-activa="${man.activa ? '0' : '1'}" ${enviando ? 'disabled' : ''}>${man.activa ? 'Reanudar' : 'Pausar'} ${v.ventas}</button></div>`;
     if (enviando) h += `<p class="muted">${ult.activa ? 'Pausando' : 'Reanudando'}… ${ahora() - ult.ms > 2 * 60000 ? 'El servidor todavía no tomó la orden: el estado no cambió.' : 'El servidor lo aplica en unos 15 segundos.'}</p>`;
     else if (ult && ahora() - ult.ms < C.DIA && ult.estado !== 'ok') h += `<p class="muted">Última orden (${ult.activa ? 'pausar' : 'reanudar'}, ${C.fechaHoraTxt(ult.ms, true)}): ${esc(ult.detalle || 'el servidor no la tomó, no se cambió nada')}</p>`;
   }
-  return tarjeta('Ventas por QR' + titulo, h, { ayuda: 'La venta se frena si hay pausa manual, si falta hielo o si la máquina tiene la venta detenida. Son causas separadas: reanudar quita solo la pausa manual. Vale para compras nuevas; lo que ya está pagado se entrega igual.' });
+  return h;
 }
 function formPausaQr(id, activa) {
   const m = S.maquinas[id], v = C.ventaQr(m);
   if (!v || !v.manualHabilitada || !puedePausarQr()) return;
   const deMaquina = v.causas.filter(c => c !== 'pausa_manual').map(c => C.CAUSA_QR[c].toLowerCase());
-  const texto = activa ? '<p>Se van a impedir las compras nuevas por QR en esta máquina hasta que las reanudes. Las compras ya pagadas se entregan igual, y monedas, billetes y tarjeta no cambian.</p>'
+  const minus = t => t.charAt(0).toLowerCase() + t.slice(1);
+  const textoTodas = activa ? '<p>Se van a impedir las compras nuevas desde la pantalla, por QR y con tarjeta, hasta que las reanudes. Lo que ya se empezó a cobrar o a entregar sigue igual. Monedas y billetes no cambian.</p>'
+    : deMaquina.length ? `<p>Se quita solo la pausa manual. <b>La venta va a seguir frenada:</b> ${esc(minus(v.hielo.txt))}. Se habilita sola cuando la máquina vuelva a vender.</p>`
+      : '<p>Se quita la pausa manual y se vuelve a vender desde la pantalla.</p>';
+  const texto = v.todas ? textoTodas : activa ? '<p>Se van a impedir las compras nuevas por QR en esta máquina hasta que las reanudes. Las compras ya pagadas se entregan igual, y monedas, billetes y tarjeta no cambian.</p>'
     : deMaquina.length ? `<p>Se quita solo la pausa manual. <b>La venta por QR va a seguir frenada</b> porque la máquina informa: ${esc(deMaquina.join(' y '))}. Se habilita sola cuando la máquina vuelva a vender.</p>`
       : v.hielo.clave === 'ok' ? '<p>Se quita la pausa manual y las compras por QR vuelven a estar disponibles.</p>'
         : `<p>Se quita la pausa manual y se vuelve a vender por QR. <b>No se sabe si hay hielo</b> (${esc(v.hielo.txt.charAt(0).toLowerCase() + v.hielo.txt.slice(1))}).</p>`;
-  abrirModal(`<h2>${activa ? 'Pausar' : 'Reanudar'} ventas QR · ${esc(nombreMaq(id))}</h2>
+  abrirModal(`<h2>${activa ? 'Pausar' : 'Reanudar'} ${v.ventas} · ${esc(nombreMaq(id))}</h2>
     <form id="form-pausa-qr" class="form" data-id="${esc(id)}" data-activa="${activa ? '1' : '0'}">
       <div style="grid-column:1/-1">${texto}</div>
       ${activa ? '<label style="grid-column:1/-1">Motivo (opcional)<input name="motivo" maxlength="120" autocomplete="off" placeholder="Limpieza, service, sin bolsas…"></label>' : ''}
-      <div class="acc"><button type="submit" class="btn primario">${activa ? 'Pausar ventas QR' : 'Reanudar ventas QR'}</button> <button type="button" class="btn" data-cerrar>Cancelar</button></div><p class="form-msg"></p></form>`);
+      <div class="acc"><button type="submit" class="btn primario">${activa ? 'Pausar' : 'Reanudar'} ${v.ventas}</button> <button type="button" class="btn" data-cerrar>Cancelar</button></div><p class="form-msg"></p></form>`);
 }
 async function enviarPausaQr(id, activa, motivo) {
   if (!puedePausarQr()) throw new Error('Tu acceso no permite pausar ni reanudar las ventas.');
   if (DEMO) {                                          // en la demo se ve el efecto, pero no se guarda nada
     const p = S.maquinas[id].qr_pausa; p.control.pausaManual = { activa, motivo, updatedAt: ahora(), updatedBy: 'demo' };
     if (!C.ventaQr(S.maquinas[id]).bloqueada) Object.assign(p, { titulo: '', detalle: '', desde_ms: null });
-    else { p.desde_ms = p.desde_ms || ahora(); [p.titulo, p.detalle] = activa ? ['Venta por QR pausada', 'Vuelva en otro momento'] : ['Falta hielo', 'Vuelva en 30 minutos']; }
+    else { p.desde_ms = p.desde_ms || ahora(); [p.titulo, p.detalle] = activa ? [C.ventaQr(S.maquinas[id]).todas ? 'Ventas pausadas' : 'Venta por QR pausada', 'Vuelva en otro momento'] : ['Falta hielo', 'Vuelva en 30 minutos']; }
     avisar('Demo: el cambio se ve acá pero no se guarda.'); pedirRender(); return;
   }
   exigirNoSimple('pausa_qr');
   const { collection, addDoc } = fb.fs;
-  await addDoc(collection(fb.db, 'vending_comandos_qr'), { maquina_id: id, accion: 'pausa_qr', activa, motivo,
+  // la 06 (Point Smart) tiene su propia lista de órdenes: la atiende polair_point_06_panel, no el servicio de la 03 y la 07
+  const point = C.ventaQr(S.maquinas[id])?.todas === true;
+  await addDoc(collection(fb.db, point ? 'vending_comandos_point' : 'vending_comandos_qr'), { maquina_id: id, accion: point ? 'pausa_ventas' : 'pausa_qr', activa, motivo,
     quien: String(S.email || '').toLowerCase(), uid: S.uid, ms: ahora(), estado: 'pendiente' });
   auditar('pausa_qr', { maquina_id: id, activa, motivo }).catch(() => {});
   avisar((activa ? 'Pausa' : 'Reanudación') + ' enviada. Se aplica en unos 15 segundos.');
 }
 function chipPausaQr(m) {
   const p = C.pausaQr(m);
-  return p && p.activa ? ' <span class="chip h-aviso">QR frenado</span>' : '';
+  return p && p.activa ? ` <span class="chip h-aviso">${C.ventaQr(m).todas ? 'Ventas frenadas' : 'QR frenado'}</span>` : '';
 }
 function chipCobroQr(m, qr) {
   const r = conexionCobro(m, qr);
@@ -1028,7 +1040,7 @@ function filaContacto(m) {
       : (qr ? filaActividadCobro(`Última actividad del cobro (${esc(etiquetaCobro(m, qr))})`, r.origen === 'actividad' ? r : null, 'La pantalla QR no informa su conexión: es la última vez que hizo algo.') : '');
     return filaQr + filaContactoMaquina(m);
   }
-  const t = m.tec || {}, r = conexionCobro(m, t), q = C.esHielo(m) ? ' del cobro' : '';
+  const t = C.tecCobro(m) || {}, r = conexionCobro(m, t), q = C.esHielo(m) ? ' del cobro' : '';
   if (r.origen === 'esp32') return filaConexionEsp32('Última conexión' + q, r, C.ultimaActividad(m, ahora())) + (C.esHielo(m) ? filaContactoMaquina(m) : '');
   const fila = r.origen === 'actividad'
     ? filaActividadCobro('Última actividad' + q, r, 'El sistema de cobro no informa su conexión: es la última vez que hizo algo.')
@@ -1054,6 +1066,46 @@ function htmlProgramaFicha(m) {
   const p = programaVisible(m);
   if (!p) return '';
   return `<dt>Programa de la máquina</dt><dd><b>${esc(p.programa || 'Sin dato')}</b>${p.ver ? ' ' + esc(p.ver) : ''}${p.nota ? ` <span class="muted">(${esc(p.nota)})</span>` : ''}</dd>`;
+}
+// Ficha de una máquina con cobro Point Smart propio (la 06): pantalla, OTA, pagos, disponibilidad, entregas y facturas.
+function seccionPoint(m) {
+  const c = C.cobroPoint(m);
+  if (!c) return '';
+  const fila = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`, t0 = ahora(), f = fichaEsp32(m), cx = C.estadoConexionEsp32(f && f.ultima_conexion_ms, t0), v = C.ventaQr(m);
+  const chip = (cls, t) => `<span class="chip ${cls}">${esc(t)}</span>`;
+  const viejo = !c.servidor_visto_ms || t0 - c.servidor_visto_ms > 12 * 60000;
+  const venta = x => `<li>${C.fechaHoraTxt(x.ms)} · ${esc(x.producto || '')} · ${pesos(x.monto)} · ${x.medio === 'tarjeta' ? 'tarjeta' : 'QR'}`;
+  const pend = c.entregas_pendientes || [], rev = c.para_revisar || [];
+  let h = `<h3>Pantalla y cobro (Point Smart)</h3>${viejo ? `<p class="muted">El servidor de cobro no manda datos desde ${c.servidor_visto_ms ? C.fechaHoraTxt(c.servidor_visto_ms, true) : 'hace rato'}: lo de abajo puede estar viejo.</p>` : ''}<dl class="dl ficha">
+    ${fila('Pantalla', esc(c.equipo))}
+    ${vePrograma() ? fila('Versión confirmada', f?.confirmado?.version ? `<b>${esc(f.confirmado.version)}</b> <span class="muted">${esc(f.confirmado.programa || '')} · revisión ${esc(f.confirmado.release ?? '?')} · la informó la placa</span>` : '<span class="muted">La placa todavía no la informó</span>') : ''}
+    ${fila('Última conexión', cx ? C.fechaHoraTxt(cx.ms, true) : 'Sin aviso todavía')}
+    ${fila('Wi-Fi', cx ? chipEstadoCx({ ...cx, txt: cx.clave === 'en_linea' ? 'Conectada' : cx.txt }) + ' <span class="muted">según el aviso de cada 5 min; la pantalla no informa la señal</span>' : '<span class="muted">Sin dato</span>')}
+    ${verFirmware() ? fila('Actualización a distancia', estadoOta(c.equipo)) : ''}
+    ${C.estadoMedios(m).map(x => fila('Pagos · ' + x.nombre, chip(x.clave === 'ok' ? 'h-ok' : x.clave === 'falla' ? 'h-falla' : 'h-sin', x.txt) + (x.porque ? ' ' + esc(x.porque) : '')
+      + `<br><span class="muted">${x.ultimo_ms ? 'último intento ' + C.fechaHoraTxt(x.ultimo_ms, true) : 'sin intentos'}${x.pago_ms ? ' · último pago ' + C.fechaHoraTxt(x.pago_ms, true) : ' · sin pagos'}</span>`)).join('')}
+    ${v ? fila('Disponibilidad para vender', (v.bloqueada ? chip('h-aviso', 'Frenada') : chip('h-ok', 'Disponible')) + ` <span class="muted">${esc(v.hielo.txt)}</span>`) : ''}
+    ${fila('Factura en la pantalla', c.factura_qr ? 'Activada' : 'Desactivada')}
+    ${fila('Entregas pendientes', pend.length ? `<ul class="fw-hist">${pend.map(x => venta(x) + (x.demorada ? ' ' + chip('h-falla', 'Demorada') : '') + '</li>').join('')}</ul>` : 'Ninguna')}
+    ${fila('Para revisar', rev.length ? `<ul class="fw-hist">${rev.map(x => venta(x) + `<br><b>${esc(C.ESTADO_REVISAR[x.estado] || x.estado)}</b>${x.order_id ? ` <span class="muted">${esc(x.order_id)}</span>` : ''}</li>`).join('')}</ul>` : 'Nada')}
+  </dl>`;
+  if (v) h += '<h3>Ventas desde la pantalla</h3>' + contenidoVentaQr(m, v);
+  if (S.verDinero) {
+    const fs = [...S.facturas.values()].filter(x => x.maquina_id === m.id).sort((a, b) => (b.venta_ms || b.emitida_ms || 0) - (a.venta_ms || a.emitida_ms || 0));
+    h += '<h3>Facturas de sus ventas</h3>' + (fs.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Venta</th><th>Comprobante</th><th class="num">Total</th><th>Estado</th><th></th></tr></thead><tbody>${fs.slice(0, 5).map(x => `<tr><td>${x.venta_ms ? C.fechaHoraTxt(x.venta_ms) : esc(Fa.fechaFactura(x.fecha))}</td><td>${esc(Fa.tipoTxt(x))}<br><span class="muted">${esc(x.numero || '—')}</span></td><td class="num">${x.total == null ? '—' : (Fa.esNC(x) ? '− ' : '') + pesos(x.total)}</td><td>${esc(Fa.ESTADOS[x.estado] || x.estado || '')}</td>
+      <td>${Fa.vigente(x) || x.estado === 'anulada' ? `<a href="${esc(DEMO ? origenPanel() + '/factura/?demo=1' : Fa.linkFactura(origenPanel(), x, S.facturasPrueba) + '&p=1')}" target="_blank" rel="noopener">Ver</a>` : ''}</td></tr>`).join('')}</tbody></table></div>${fs.length > 5 ? `<p class="muted">Se ven las últimas 5 de ${fs.length}. Todas están en <button class="btn-link" data-tab="facturas">Facturas</button>.</p>` : ''}` : '<p class="muted">Todavía no tiene facturas.</p>');
+  }
+  return h;
+}
+// Orden de actualización en curso, o la última, y si hay un programa nuevo para mandar.
+function estadoOta(equipo) {
+  const f = fichasFirmware().find(x => x.equipo === equipo);
+  if (!f) return '<span class="muted">Sin dato</span>';
+  const o = f.orden || f.ordenes[0], e = o && (Fw.ESTADOS_ORDEN[o.estado] || { txt: o.estado, cls: 'h-sin' });
+  const nueva = !f.orden && Fw.compilacionesPara([...S.fw.catalogo.values()], equipo, f).find(x => !x.motivo);
+  return (f.orden ? '' : nueva ? `Hay una versión para mandar: ${esc(nueva.paquete.version)}. ` : 'Sin actualizaciones pendientes. ')
+    + (o ? `<br><span class="muted">${f.orden ? 'En curso' : 'Última orden'}: ${esc(nombrePaquete(S.fw.catalogo.get(o.paquete)))} · ${fechaHora(o.creado_ms)}</span> ${chipFw(e)}` : '')
+    + ' <button class="btn-link" data-tab="actualizaciones">Ver pantallas y programas</button>';
 }
 function textoPulsos(v) {
   if (v.origen === 'pukuicloud') return `<span class="muted">${v.kg != null ? numFmt.format(v.kg) + ' kg pesados' : 'Sin dato'}</span>`;
@@ -1137,7 +1189,7 @@ function bloquePreciosQr(m) {
   let h = pq ? `<p class="muted">Precios guardados en Firebase QR · versión ${pq.version} · ${pesos(pq.valor_pulso)} por pulso. La pantalla los vuelve a leer antes de cada compra.</p>` : '';
   if (S.rol !== 'admin' && S.rol !== 'demo') return h;
   h += `<div class="acc-maq"><button class="btn primario" data-precios-qr="${esc(m.id)}" ${pq ? '' : 'disabled title="Todavía no se leyeron los precios de Firebase"'}>Cambiar precios del QR</button></div>`;
-  const cmds = [...S.comandosQr.values()].filter(c => c.accion !== 'pausa_qr' && c.maquina_id === m.id && !esPuesta(c.ms, m.id)).sort((a, b) => b.ms - a.ms).slice(0, 5);
+  const cmds = [...S.comandosQr.values()].filter(c => c.accion !== 'pausa_qr' && c.accion !== 'pausa_ventas' && c.maquina_id === m.id && !esPuesta(c.ms, m.id)).sort((a, b) => b.ms - a.ms).slice(0, 5);
   const txt = p => C.PRODUCTOS_QR.map(([k, t]) => t + ' ' + pesos(p?.[k])).join(' · ');
   if (cmds.length) h += `<h3>Últimos cambios de precios</h3><div class="tabla-scroll"><table class="tabla"><thead><tr><th>Cuándo</th><th>Precios pedidos</th><th>Quién</th><th>Resultado</th></tr></thead><tbody>${cmds.map(c => {
     const demorado = c.estado === 'pendiente' && ahora() - c.ms > 2 * 60000 ? ' · el servidor todavía no la tomó' : '';
@@ -1343,7 +1395,7 @@ function textoEstadoSimple(m) {
     if (r.clave === 'ok' && m.hielo?.valores?.S5 === 1) return { clave: 'aviso', txt: 'Depósito lleno' };
     return r;
   }
-  const r = conexionCobro(m, m.tec);
+  const r = conexionCobro(m, C.tecCobro(m));
   if (r.clave === 'fuera') return { clave: 'falla', txt: 'Sin conexión' };
   if (r.clave === 'en_linea') return { clave: 'ok', txt: 'Funcionando' };
   if (r.origen === 'actividad') return { clave: 'sin', txt: r.txt };
@@ -1351,7 +1403,7 @@ function textoEstadoSimple(m) {
 }
 function lineasConexionSimple(m) {
   const lineas = [];
-  if (C.tieneCobroAparte(m)) lineas.push(['Cobro', conexionCobro(m, m.tec).txt]);
+  if (C.tieneCobroAparte(m)) lineas.push(['Cobro', conexionCobro(m, C.tecCobro(m)).txt]);
   const qr = C.cobroQrHielo(m);
   if (qr) {
     const r = conexionCobro(m, qr);
@@ -1377,7 +1429,7 @@ function armarAvisos(m) {
 function lineasConexionFuera(m) {
   const xs = [];
   if (C.esHielo(m)) xs.push(C.estadoConexionMaquina(m, ahora()));
-  if (C.tieneCobroAparte(m)) xs.push(conexionCobro(m, m.tec));
+  if (C.tieneCobroAparte(m)) xs.push(conexionCobro(m, C.tecCobro(m)));
   return xs.find(c => c.clave === 'fuera') || null;
 }
 function numerosDe(nombre) {
@@ -1566,7 +1618,7 @@ function htmlPuestaEnMarcha() {
     ${tablaV}</section></details>`;
 }
 function dispGlobal(maqs, a, b) {
-  const xs = maqs.map(m => m.tec?.ultimo_contacto_ms != null ? C.disponibilidad(tramosDe(m.id), a, b, ahora(), monitoreoDesde(m)) : null).filter(Boolean);
+  const xs = maqs.map(m => C.tecCobro(m)?.ultimo_contacto_ms != null ? C.disponibilidad(tramosDe(m.id), a, b, ahora(), monitoreoDesde(m)) : null).filter(Boolean);
   if (!xs.length) return null;
   const obs = xs.reduce((s, x) => s + x.observadoMs, 0), fuera = xs.reduce((s, x) => s + x.fueraMs, 0);
   return { pct: obs ? 1 - fuera / obs : 1, fueraMs: fuera };
@@ -2197,7 +2249,7 @@ function vEventos() {
     const q = C.resumenQr(vsM);
     evsQr.push(...C.eventosQr(vsM, S.verDinero ? pesos : null).filter(e => enPeriodo(e.ms, m.id)));
     if (esFabricante()) evsQr.push(...C.eventosProgramaQr(f.historial, m.id).filter(e => enPeriodo(e.ms, m.id)));
-    const cx = conexionCobro(m, m.tec);
+    const cx = conexionCobro(m, C.tecCobro(m));
     const titulo = 'Pantalla QR' + (conQr.length > 1 || maqs.length > 1 ? ' · ' + (m.nombre || m.id) : '');
     const fila = (k, x) => `<dt>${k}</dt><dd>${x}</dd>`;
     h += tarjeta(titulo, `<dl class="dl">
@@ -2501,7 +2553,7 @@ function vMaquinas() {
   h += '<div class="grid">';
   if (maqs.length > 1) h += tablaSeguimiento(maqs, t0);
   for (const m of maqs) {
-    const t = m.tec || {}, hielo = C.esHielo(m);
+    const t = C.tecCobro(m) || {}, hielo = C.esHielo(m);
     const suyas = todasVentas().filter(v => v.maquina_id === m.id && !v.prueba).sort((a, b) => b.fecha_ms - a.fecha_ms);
     const ultCobrada = suyas.find(C.esComercial), ultEntrega = suyas.find(v => ['pulsos_confirmados', 'falla'].includes(v.estado_entrega));
     const disp = t.ultimo_contacto_ms != null ? C.disponibilidad(tramosDe(m.id), r.desde, r.hasta, t0, monitoreoDesde(m)) : null;
@@ -2527,6 +2579,7 @@ function vMaquinas() {
         ${fila('Instalada', m.instalada_ms ? C.fechaTxt(m.instalada_ms) : 'Sin dato')}
         ${hielo ? filaAgua(m, suyas, t0, fila) : ''}
       </dl>
+      ${seccionPoint(m)}
       ${htmlRoi(m, roi)}
       <h3>Desconexiones del período</h3>
       ${tr.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr>${dos ? '<th>Qué</th>' : ''}<th>Desde</th><th>Hasta</th><th class="num">Duración</th></tr></thead><tbody>${tr.slice(0, 15).map(x => `<tr>${dos ? `<td>${C.tramoDeMaquina(m, x) ? 'Máquina' : 'Cobro'}</td>` : ''}<td>${C.fechaHoraTxt(x.desde_ms)}</td><td>${x.hasta_ms ? C.fechaHoraTxt(x.hasta_ms) : 'Sigue sin conexión'}</td><td class="num">${C.duracionTxt(x.dur)}${x.nota ? `<br><span class="muted">${esc(x.nota)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`
@@ -2859,7 +2912,7 @@ function detalleVenta(id) {
       ${fila(hie ? 'Bolsas' : 'Bolsas previstas', v.bolsas == null ? 'Sin dato' : v.bolsas + (!hie && v.bolsas_origen !== 'catalogo' ? ' <span class="muted">(inferido)</span>' : ''))}
       ${fila('Devuelto', v.devuelto ? pesos(v.devuelto) : '—')}${fila('Comisión / neto', v.comision != null ? pesos(v.comision) + ' / ' + pesos(v.neto) : 'Sin dato (falta la liquidación)')}
       ${v.motivo_falla ? fila('Detalle de la tanda', esc(v.motivo_falla)) : ''}
-      ${fila('Origen del registro', v.consolidada ? 'Cobro QR de Mercado Pago + venta registrada por la máquina de hielo (PukuiCloud)' : C.esHielo(S.maquinas[v.maquina_id] || {}) && !hie ? 'Cobro QR de Mercado Pago' : { importado: 'Historial importado (algunos pasos sin hora)', demo: 'Datos de muestra', firebase_qr: 'Firebase QR (Vending 1)', servidor: 'Servidor Point Smart', pukuicloud: 'Registro de la máquina de hielo (PukuiCloud)' }[v.origen] || 'Servidor de vending')}
+      ${fila('Origen del registro', v.consolidada ? 'Cobro QR de Mercado Pago + venta registrada por la máquina de hielo (PukuiCloud)' : v.origen === 'mercadopago_point' ? (v.medio === 'tarjeta' ? 'Cobro con tarjeta en la Point Smart' : 'Cobro QR de Mercado Pago (Point Smart)') : C.esHielo(S.maquinas[v.maquina_id] || {}) && !hie ? 'Cobro QR de Mercado Pago' : { importado: 'Historial importado (algunos pasos sin hora)', demo: 'Datos de muestra', firebase_qr: 'Firebase QR (Vending 1)', servidor: 'Servidor Point Smart', pukuicloud: 'Registro de la máquina de hielo (PukuiCloud)' }[v.origen] || 'Servidor de vending')}
       ${(v.sin_dato || []).length ? fila('Campos sin dato', esc(v.sin_dato.join(', ').replace(/_/g, ' '))) : ''}
     </dl>`);
 }

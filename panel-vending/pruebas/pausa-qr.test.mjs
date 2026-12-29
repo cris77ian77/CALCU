@@ -43,7 +43,7 @@ test('una señal desconocida no se muestra como hielo disponible', () => {
 test('el panel solo deja la orden: no escribe señales de la máquina ni el estado del QR', async () => {
   const { readFileSync } = await import('node:fs');
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  assert.match(app, /accion: 'pausa_qr', activa, motivo,/);
+  assert.match(app, /accion: point \? 'pausa_ventas' : 'pausa_qr', activa, motivo,/);
   assert.doesNotMatch(app, /guardarMaquina\([^)]*(qr_pausa|faltaHielo|ventaDetenida)/);
   const i = app.indexOf("async function enviarPausaQr"), f = app.slice(i, app.indexOf('\nfunction ', i));
   assert.doesNotMatch(f, /setDoc|updateDoc|vending_maquinas'/);

@@ -199,6 +199,7 @@ export function validarNuevaOrden({ equipo, paquete, ficha, ordenes }) {
 export const PANTALLAS = [
   { equipo: 'fire-001', firmware_id: 'VENDINGSOL01', maquina_id: 'VENDING-1', modelo: 'ICE-450-03', placa: 'waveshare-esp32-s3-touch-lcd-4-3b', placa_txt: 'Waveshare ESP32-S3 Touch LCD 4.3B' },
   { equipo: 'fire-002', firmware_id: 'fire-002', maquina_id: 'HIELO-ABF7F4CAC80596A2', modelo: 'ICE-450-07', placa: 'waveshare-esp32-s3-touch-lcd-4-3b', placa_txt: 'Waveshare ESP32-S3 Touch LCD 4.3B' },
+  { equipo: 'esp-03', firmware_id: 'esp-03', maquina_id: 'VENDING-2', modelo: 'ICE-450-06', placa: 'waveshare-esp32-s3-touch-lcd-4-3b', placa_txt: 'Waveshare ESP32-S3 Touch LCD 4.3B' },
 ];
 
 // Datos de muestra para la demo del panel (?demo=1). La versión real es la beta.7; la «puente» es de ejemplo.
@@ -222,6 +223,10 @@ export function demoFirmware(ahora) {
   equipos[0].confirmado = { programa: 'firmware-mantenimiento-pulsos', version: '1.3.0-beta.6', release: 6, build_id: 'waveshare-43b-piloto', ms: ahora - 9 * D };
   equipos[0].cambio_ms = ahora - 9 * D;
   equipos[0].historial = [{ ms: ahora - 9 * D, programa: 'firmware-mantenimiento-pulsos', version: '1.3.0-beta.6', release: 6, build_id: 'waveshare-43b-piloto', orden: null }];
+  const point = equipos.find(e => e.equipo === 'esp-03');          // la Point Smart de la muestra (DEMO-02)
+  Object.assign(point, { maquina_id: 'DEMO-02', ultima_conexion_ms: ahora - 3 * 60000, cambio_ms: ahora - 5 * H,
+    confirmado: { programa: 'firmware-point-smart', version: '1.3.0-beta.13', release: 13, build_id: 'muestra', ms: ahora - 3 * 60000 },
+    historial: [{ ms: ahora - 5 * H, programa: 'firmware-point-smart', version: '1.3.0-beta.13', release: 13, build_id: 'muestra', orden: null }] });
   const ordenes = [
     { id: 'demo-orden-1', equipo: 'fire-001', maquina_id: 'VENDING-1', paquete: catalogo[1].id, estado: 'esperando_conexion', operador: 'admin@polair', creado_ms: ahora - 20 * 60000,
       pasos: [{ estado: 'pendiente', ms: ahora - 20 * 60000 }, { estado: 'esperando_conexion', ms: ahora - 19 * 60000 }] },

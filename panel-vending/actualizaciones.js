@@ -5,6 +5,15 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '29/12/2026', version: '3.37.0', partes: ['Panel', 'Cobro QR', 'Reglas de acceso', 'Servidor de pantallas'], respaldo: '20261229-0936-antes-de-la-06-con-point-smart-3370', titulo: 'ICE-450-06 con la Point Smart: ficha de cobro, pausa de ventas y programa 1.3.0-beta.13',
+    cambios: [
+      'La 06 queda vinculada a su pantalla esp-03. En Máquinas se ve la versión que confirmó la placa, la última conexión, el Wi-Fi y las actualizaciones a distancia.',
+      'La misma ficha muestra si inician los cobros por QR y con tarjeta, si la máquina está disponible, las entregas pendientes, lo que hay para revisar y las últimas facturas.',
+      '«Pausar ventas» y «Reanudar ventas» para la 06, por QR y con tarjeta, solo administradores y con registro de quién y cuándo. Las compras ya empezadas siguen igual.',
+      'En la 06 no se inicia un cobro si falta hielo, si la venta está detenida o si la máquina está apagada, bloqueada o sin conexión, aunque la pausa manual esté en reanudar.',
+      'Los datos del kiosco anterior de la 06 dejan de mostrarse como si fueran los del cobro actual.',
+      'El programa Point Smart 1.3.0-beta.13 entra al catálogo solo para la esp-03.',
+    ] },
   { fecha: '29/12/2026', version: '3.36.0', partes: ['Panel', 'Avisos'], respaldo: '20261229-0009-antes-de-correcciones-3360', titulo: 'Correcciones: productos con un solo nombre, fallas por color y aviso de bolsas para menos de 24 h',
     cambios: [
       'Cada producto tiene un solo nombre («4 kg embolsado»), lo cobre el QR o lo anote la máquina: ranking, filtros, tablas y exportación.',

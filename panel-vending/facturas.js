@@ -40,7 +40,7 @@ export function resumenFacturas(facturas, ventas, { desde, hasta, maquina = '', 
   const primera = new Map();
   for (const f of todas) { const t = num(f.venta_ms); if (t != null && (!primera.has(f.maquina_id) || t < primera.get(f.maquina_id))) primera.set(f.maquina_id, t); }
   const conFactura = new Set(todas.map(f => f.order_id || f.id));
-  const sinFactura = ventas.filter(v => enSel(v) && v.origen === 'firebase_qr' && v.estado_pago === 'aprobado' && v.prueba !== true
+  const sinFactura = ventas.filter(v => enSel(v) && ['firebase_qr', 'mercadopago_point'].includes(v.origen) && v.estado_pago === 'aprobado' && v.prueba !== true
       && primera.has(v.maquina_id) && num(v.fecha_ms) >= primera.get(v.maquina_id) && num(v.fecha_ms) >= desde && num(v.fecha_ms) < hasta
       && !conFactura.has(v.order_id || v.venta_id))
     .sort((a, b) => num(b.fecha_ms) - num(a.fecha_ms))
@@ -55,7 +55,7 @@ export function resumenFacturas(facturas, ventas, { desde, hasta, maquina = '', 
 
 /** Facturas de muestra para la demo, armadas desde sus ventas por QR (datos inventados). */
 export function facturasDemo(ventas, ahora) {
-  const qr = ventas.filter(v => v.origen === 'firebase_qr' && v.estado_pago === 'aprobado' && !(num(v.devuelto) > 0) && v.estado_entrega !== 'falla'
+  const qr = ventas.filter(v => ['firebase_qr', 'mercadopago_point'].includes(v.origen) && v.estado_pago === 'aprobado' && !(num(v.devuelto) > 0) && v.estado_entrega !== 'falla'
     && ahora - num(v.fecha_ms) > 15 * MIN).sort((a, b) => num(a.fecha_ms) - num(b.fecha_ms));
   const lista = qr.map((v, i) => {
     const d = new Date(num(v.fecha_ms) - 3 * 60 * MIN).toISOString().slice(0, 10).replace(/-/g, '');

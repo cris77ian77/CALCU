@@ -1507,6 +1507,8 @@ export function atencion(v, ahora) {
 // le pasa al cobro lo que midió (kilos, canal, bolsa o granel). Las ventas en monedas que quedan sin pareja
 // son monedas de verdad. Ej.: 3 en monedas según la máquina y 2 cobros de Mercado Pago -> 2 de Mercado Pago y 1 en monedas.
 export const CONSOLIDAR = { antesMs: 2 * 60000, despuesMs: 20 * 60000 };
+// Las ventas de la Point Smart (06) llegan ya entregadas y con otro nombre de estado: la placa confirmó los pulsos.
+export const ventaPoint = v => v.origen === 'mercadopago_point' && v.estado_entrega === 'entregada' ? { ...v, estado_entrega: 'pulsos_confirmados', pagado_ms: v.pagado_ms ?? v.fecha_ms } : v;
 const esRegistroMaquina = v => v.origen === 'pukuicloud';
 const refCobro = v => v.resultado_ms ?? v.pagado_ms ?? v.fecha_ms;
 export function consolidarMaquinas(ventas, ahora = Date.now(), { antesMs, despuesMs } = CONSOLIDAR) {
@@ -1659,8 +1661,8 @@ export function pausaQr(m) {
   const v = ventaQr(m);
   if (!v) return null;
   if (v.bloqueada) {
-    const falta = v.causas.includes('falta_hielo'), maquina = falta || v.causas.includes('venta_detenida');
-    const deMaquina = 'la máquina tiene la venta detenida' + (falta ? ' por falta de hielo' : '');
+    const falta = v.causas.includes('falta_hielo'), noDisp = v.causas.includes('no_disponible'), maquina = falta || noDisp || v.causas.includes('venta_detenida');
+    const deMaquina = noDisp && !falta ? v.hielo.txt.charAt(0).toLowerCase() + v.hielo.txt.slice(1) : 'la máquina tiene la venta detenida' + (falta ? ' por falta de hielo' : '');
     return { activa: true, clave: 'frenada', desde: v.desde, cartel: v.cartel,
       txt: 'Frenada: ' + (v.causas.includes('pausa_manual') ? 'pausa manual desde el panel' + (maquina ? ' y además ' + deMaquina : '') : deMaquina) };
   }
@@ -1670,7 +1672,8 @@ export function pausaQr(m) {
 // Estado de las ventas por QR (22/12/2026): ventaBloqueada = pausaManual OR faltaHielo OR ventaDetenida.
 // Lo calcula el servidor (pausa_qr.cjs); acá solo se lee la copia vending_maquinas/{id}.qr_pausa. Una señal en null no se
 // sabe: no frena, pero nunca se muestra como «hay hielo». Sin «control» (máquinas sin pausa manual) sale del motivo.
-export const CAUSA_QR = { pausa_manual: 'Pausa manual', falta_hielo: 'Falta hielo', venta_detenida: 'Venta detenida' };
+export const CAUSA_QR = { pausa_manual: 'Pausa manual', falta_hielo: 'Falta hielo', venta_detenida: 'Venta detenida', no_disponible: 'Máquina no disponible' };
+const PORQUE_NO = { sin_conexion: 'Sin dato: la máquina está sin conexión', apagada: 'La máquina está apagada', bloqueada: 'La máquina está bloqueada', sin_dato: 'La máquina no informa su estado' };
 export function ventaQr(m) {
   const p = m && m.qr_pausa;
   if (!p || typeof p !== 'object') return null;
@@ -1682,12 +1685,17 @@ export function ventaQr(m) {
   if (pm ? pm.activa === true : p.motivo === 'pausa_manual') causas.push('pausa_manual');
   if (s.faltaHielo === true) causas.push('falta_hielo');
   if (s.ventaDetenida === true) causas.push('venta_detenida');
+  // En la Point Smart (alcance «ventas») lo que no se sabe también frena; en la 03 y la 07 no.
+  const noDisponible = !!mq && mq.disponible === false;
+  if (noDisponible) causas.push('no_disponible');
   const hielo = s.faltaHielo === true ? { clave: 'falta', txt: 'Falta hielo' + (s.ventaDetenida === true ? ' · venta detenida' : '') }
     : s.ventaDetenida === true ? { clave: 'detenida', txt: 'Venta detenida' }
+      : noDisponible ? { clave: 'no_disponible', txt: PORQUE_NO[mq.porque] || 'Máquina no disponible' }
       : !s.origen ? { clave: 'no_conectado', txt: 'Estado de hielo no conectado' }
         : s.faltaHielo === null || s.ventaDetenida === null ? { clave: 'sin_dato', txt: 'Sin dato: la máquina está sin conexión' }
           : { clave: 'ok', txt: 'La máquina no informa falta de hielo ni venta detenida' };
-  return { bloqueada: causas.length > 0, causas, desde: p.desde_ms ?? null, hielo, pantalla: p.pantalla || '',
+  const todas = p.alcance === 'ventas';
+  return { bloqueada: causas.length > 0, causas, todas, ventas: todas ? 'ventas' : 'ventas QR', titulo: todas ? 'Ventas (QR y tarjeta)' : 'Ventas por QR', desde: p.desde_ms ?? null, hielo, pantalla: p.pantalla || '',
     etiqueta: causas.length ? CAUSA_QR[causas[0]] : 'Ventas activas',
     cartel: [p.titulo, p.detalle].filter(Boolean).join(' · '), manualHabilitada: p.manual_habilitada === true,
     manual: { activa: causas.includes('pausa_manual'), motivo: (pm && pm.motivo) || '', ms: (pm && pm.updatedAt) || null, por: (pm && pm.updatedBy) || '' } };
@@ -1830,7 +1838,7 @@ export function estadoConexionMaquina(m, ahora) {
     return { clave: 'fuera', txt: 'Todavía no respondió' };
   return c;
 }
-export const sistemaCobro = m => /point/i.test(m?.modelo || '') ? 'Point Smart' : /esp32|qr/i.test(m?.modelo || '') ? 'QR del ESP32' : m?.tec?.terminal_id ? 'Point Smart' : 'QR del ESP32';
+export const sistemaCobro = m => cobroPoint(m) || /point/i.test(m?.modelo || '') ? 'Point Smart' : /esp32|qr/i.test(m?.modelo || '') ? 'QR del ESP32' : m?.tec?.terminal_id ? 'Point Smart' : 'QR del ESP32';
 // Cortes de conexión: los que anota el servidor de hielo llevan sistema 'maquina'.
 export const tramoDeMaquina = (m, t) => esHieloPropia(m) || t.sistema === 'maquina';
 export function estadoConexionDe(t, ahora) {
@@ -1846,10 +1854,29 @@ export function estadoConexionDe(t, ahora) {
 }
 // Máquinas que no informan su conexión (Vending 1): la última vez que hizo algo
 // (alguien pidió un QR en la pantalla, la máquina tomó o confirmó pulsos). No dice si está en línea.
-export const ACTIVIDAD_QUE = { pidio_qr: 'pidieron un QR en la pantalla', tomo_pulsos: 'la máquina tomó los pulsos', confirmo_pulsos: 'la máquina confirmó los pulsos', estado: 'la máquina cambió de estado' };
-export function ultimaActividad(maq, ahora) { return ultimaActividadDe(maq && maq.tec, ahora); }
+export const ACTIVIDAD_QUE = { pidio_qr: 'pidieron un QR en la pantalla', tomo_pulsos: 'la máquina tomó los pulsos', confirmo_pulsos: 'la máquina confirmó los pulsos', pidio_cobro: 'pidieron un cobro en la pantalla', pagaron: 'se pagó una compra', estado: 'la máquina cambió de estado' };
+export function ultimaActividad(maq, ahora) { return ultimaActividadDe(tecCobro(maq), ahora); }
 // Máquina de hielo que además cobra con una pantalla QR de la flota (fire-NNN): el estado de ese QR lo escribe
 // el sincronizador en "cobro" ({ sistema, equipo, ultima_actividad_ms, ultima_actividad_que }), porque "tec" es de la placa.
+// Máquina con su propio servidor de cobro Point Smart (la 06, 29/12/2026): lo publica polair_point_06_panel en "cobro".
+// "tec" queda del kiosco anterior, que sigue escribiendo su último contacto: con esto deja de mostrarse como si fuera el cobro.
+export const cobroPoint = m => m && m.cobro && m.cobro.sistema === 'Point Smart' && m.cobro.equipo ? m.cobro : null;
+export const tecCobro = m => {
+  const c = cobroPoint(m);
+  return c ? { equipo: c.equipo, terminal_id: c.terminal_id || null, productos: c.productos || null, ultima_actividad_ms: c.ultima_actividad_ms ?? null, ultima_actividad_que: c.ultima_actividad_que || null } : (m && m.tec) || null;
+};
+// Estado de cada medio de pago según el último cobro que se pidió. No prueba la terminal: cuenta qué pasó la última vez.
+const ERROR_MEDIO = { already_queued_order_on_terminal: 'la Point tiene una orden trabada: Mercado Pago no acepta otra' };
+export function estadoMedios(m) {
+  const c = cobroPoint(m), xs = (c && c.medios) || {};
+  return ['qr', 'tarjeta'].filter(k => xs[k]).map(k => {
+    const x = xs[k];
+    return { medio: k, nombre: k === 'qr' ? 'QR' : 'Tarjeta en la Point', clave: x.estado === 'inicia' ? 'ok' : x.estado === 'no_inicia' ? 'falla' : 'sin',
+      txt: x.estado === 'inicia' ? 'Inicia los cobros' : x.estado === 'no_inicia' ? 'No inicia cobros' : 'Sin datos',
+      porque: x.estado === 'no_inicia' ? ERROR_MEDIO[x.error] || x.detalle || '' : '', ultimo_ms: x.ultimo_ms ?? null, pago_ms: x.ultimo_pago_ms ?? null };
+  });
+}
+export const ESTADO_REVISAR = { falla_entrega: 'Pagada: la máquina no confirmó la entrega', revision_pago: 'Orden sin resolver en la Point', pago_tardio: 'Se pagó tarde: no se entregó' };
 export const cobroQrHielo = m => esHieloPropia(m) && m.cobro && m.cobro.equipo ? m.cobro : null;
 export function ultimaActividadDe(t, ahora) {
   if (!t || t.ultimo_contacto_ms != null || !t.ultima_actividad_ms) return null;
