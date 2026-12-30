@@ -5,6 +5,14 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
+  { fecha: '30/12/2026', version: '3.38.0', partes: ['Panel', 'Clientes habituales'], respaldo: 'PENDIENTE', titulo: 'Clientes habituales: cuentas con DNI y clave, en prueba con el banco ESP-04',
+    cambios: [
+      'Solapa «Clientes habituales», solo para administradores: crear, buscar, editar, suspender y reactivar cuentas, prepagas o corrientes.',
+      'El saldo cambia solo con un movimiento que registra importe, motivo, forma, usuario y fecha. Un prepago nunca queda en negativo.',
+      'Clave de 4 números: el panel da una provisoria y el cliente elige la suya en la pantalla. Cada vez que alguien la mira queda anotado.',
+      'Las entregas dudosas quedan para revisar, con el importe reservado, hasta cobrarlas o devolverlas.',
+      'En Ventas, «Cliente habitual» va aparte del QR y de la Point, con su exportación. Son de prueba: no suman en totales, stock, bolsas, avisos ni facturas.',
+    ] },
   { fecha: '29/12/2026', version: '3.37.0', partes: ['Panel', 'Cobro QR', 'Reglas de acceso', 'Servidor de pantallas'], respaldo: '20261229-0936-antes-de-la-06-con-point-smart-3370', titulo: 'ICE-450-06 con la Point Smart: ficha de cobro, pausa de ventas y programa 1.3.0-beta.13',
     cambios: [
       'La 06 queda vinculada a su pantalla esp-03. En Máquinas se ve la versión que confirmó la placa, la última conexión, el Wi-Fi y las actualizaciones a distancia.',

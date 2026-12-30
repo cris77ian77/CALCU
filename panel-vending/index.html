@@ -369,6 +369,8 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 #login-msg {color: var(--marca2); font-size: .84rem; min-height: 1.2em; margin: 10px 0 0; }
 #aviso { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--tinta); color: var(--sup); padding: 9px 16px; border-radius: 20px; font-size: .84rem; z-index: 60; }
 .nombre-maq { font-weight: 700; font-size: .9rem; }
+.chip.hab-rev { background: var(--aviso-bg); color: var(--aviso); }
+.hab-clave { font-size: 2.4rem; font-weight: 700; letter-spacing: .25em; margin: 6px 0; font-variant-numeric: tabular-nums; } .hab-clave.chica { font-size: 1.2rem; }
 .chip.pg-pagado { background: var(--bueno-bg); color: var(--bueno); }
 .chip.pg-espera { background: var(--neutro-bg); color: var(--tinta2); }
 .chip.pg-no { background: var(--neutro-bg); color: var(--muted); }
@@ -435,6 +437,7 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
     <button data-tab="horarios">Horarios</button>
     <button data-tab="cierres" hidden>Cierres</button>
     <button data-tab="facturas" id="tab-facturas" hidden>Facturas</button>
+    <button data-tab="habituales" hidden>Clientes habituales</button>
     <button data-tab="maquinas">Máquinas</button>
     <button data-tab="notificaciones">Notificaciones</button>
     <button data-tab="accesos" id="tab-accesos" hidden>Accesos</button>
@@ -460,6 +463,6 @@ dialog#modal::backdrop { background: rgba(5, 12, 25, .5); }
 <footer class="pie-app"><span>Vending Ice Cube Polair</span><span id="pie-version"></span><span id="pie-datos"></span></footer>
 <dialog id="modal"><button class="modal-x" data-cerrar aria-label="Cerrar">×</button><div id="modal-cuerpo"></div></dialog>
 <div id="aviso" hidden role="status"></div>
-<script type="module" src="./app.js?v=3.37.0"></script>
+<script type="module" src="./app.js?v=3.38.0"></script>
 </body>
 </html>

@@ -12,9 +12,10 @@ import * as Fw from './firmware.js';
 import * as Hb from './historia-bolsas.js';
 import * as Kf from './clave-fabricante.js';
 import { compactar } from './compacto.js';
+import * as Hab from './habituales.js';
 
-export const VERSION_PANEL = '3.37.0';
-export const FECHA_PANEL = '29/12/2026';
+export const VERSION_PANEL = '3.38.0';
+export const FECHA_PANEL = '30/12/2026';
 const paramsUrl = new URLSearchParams(location.search);
 const DEMO = paramsUrl.has('demo');
 const DEMO_SIMPLE = V.demoEsSimple(location.search);
@@ -64,11 +65,26 @@ const verFirmware = () => !esSimple() && (S.rol === 'admin' || (DEMO && !DEMO_DU
 // Programa y versión de la máquina: solo el fabricante (rol admin). esFabricante() es más estrecho
 // (el email del dueño) y solo habilita la clave de fabricante y el simulador.
 const vePrograma = () => Fw.veProgramaMaquina({ rol: S.rol, simple: esSimple(), demo: DEMO, demoDueno: DEMO_DUENO });
+// Clientes habituales: solo administradores de Polair (y la demo completa, con gente inventada). El servicio lo vuelve a verificar en cada pedido.
+const veHabituales = () => !esSimple() && (S.rol === 'admin' || (S.rol === 'demo' && !DEMO_DUENO));
 const puedeControlar = () => !esSimple() && (S.rol === 'admin' || S.rol === 'demo' || S.rol === 'tecnico');
 
 // ======================= arranque =======================
 activarTooltips(document.body);
 document.addEventListener('click', alHacerClick);
+let habDemo = null;
+const habituales = Hab.montarHabituales({
+  tarjeta, avisar, descargar, render: () => { if (S.rol) render(); }, puede: veHabituales, periodo: () => periodoActual(), maquina: () => S.elegida || '', filtrado: () => !!(S.f.producto || S.f.medio || S.f.sede), enVentas: () => S.tab === 'ventas',
+  abrirModal: html => { if ($('#modal').open) $('#modal').close(); abrirModal(html); }, cerrarModal: () => $('#modal').close(),
+  fechaHora: ms => C.fechaHoraTxt(ms), fecha: ms => C.fechaTxt(ms), hora: ms => C.horaTxt(ms, true),
+  // En la demo publicada no sale ningún pedido: todo es en memoria. En esta PC, ?demo=1&habituales=local usa el servicio de prueba.
+  api: (ruta, cuerpo) => {
+    if (!DEMO) return Hab.crearApi({ token: () => fb.auth.currentUser.getIdToken() })(ruta, cuerpo);
+    if (location.hostname === 'localhost' && paramsUrl.get('habituales') === 'local') return Hab.crearApi({ base: 'http://localhost:8798', token: async () => 'demo' })(ruta, cuerpo);
+    return (habDemo ||= Hab.apiDemo(ahora()))(ruta, cuerpo);
+  },
+});
+habituales.escuchar(document);
 $('#pie-version').textContent = 'Panel v' + VERSION_PANEL + ' · actualizado el ' + FECHA_PANEL;
 if (DEMO) iniciarDemo(); else iniciarFirebase();
 setInterval(() => { if (S.rol) render(); }, 30000);   // refresca tiempos relativos
@@ -762,7 +778,7 @@ function aplicarTabs() {
   const ocultar = {
     estado: simple || !conHielo, eventos: simple || !conHielo, stock: simple || !conHielo,
     costos: simple || !conHielo || !S.verDinero, cierres: true /* sacada por ahora (28/12/2026) */, maquinas: simple, notificaciones: simple,
-    accesos: simple || S.rol !== 'admin', actualizaciones: simple || (S.rol !== 'admin' && !verFirmware()), simulador: simple || !esFabricante(), avisos: !simple, facturas: simple || !S.verDinero,
+    accesos: simple || S.rol !== 'admin', actualizaciones: simple || (S.rol !== 'admin' && !verFirmware()), simulador: simple || !esFabricante(), avisos: !simple, facturas: simple || !S.verDinero, habituales: !veHabituales(),
   };
   for (const [k, hidden] of Object.entries(ocultar)) {
     const b = document.querySelector(`.tabs [data-tab="${k}"]`);
@@ -773,10 +789,12 @@ function aplicarTabs() {
   else if (S.tab === 'costos' && (!conHielo || !S.verDinero)) S.tab = 'inicio';
   else if (S.tab === 'cierres' || (S.tab === 'facturas' && !S.verDinero)) S.tab = 'inicio';
   else if (S.tab === 'simulador' && !esFabricante()) S.tab = 'inicio';
+  else if (S.tab === 'habituales' && !veHabituales()) S.tab = 'inicio';
 }
 function render() {
   if (!S.rol) return;
   capturarUi();
+  const buscando = document.activeElement?.id === 'hab-buscar' ? document.activeElement.selectionStart : null;   // el redibujo no corta lo que se está escribiendo
   S.detalles.clear(); cachePartidas = null;
   renderConexion();
   document.body.classList.toggle('vista-simple', esSimple());
@@ -796,13 +814,15 @@ function render() {
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
   const vistas = esSimple()
     ? { inicio: vInicioSimple, ventas: vVentasSimple, horarios: vHorarios, avisos: vAvisos }
-    : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, facturas: vFacturas, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos, actualizaciones: vActualizaciones };
+    : { inicio: vInicio, estado: vEstado, eventos: vEventos, stock: vStock, costos: vCostos, ventas: vVentas, horarios: vHorarios, cierres: vCierres, facturas: vFacturas, habituales: habituales.vista, maquinas: vMaquinas, notificaciones: vNotificaciones, accesos: vAccesos, actualizaciones: vActualizaciones };
   const enSim = S.tab === 'simulador' && esFabricante();
+  if (S.tab === 'habituales') for (const f of ['#f-sede', '#f-producto', '#f-medio']) $(f).hidden = true; else { $('#f-producto').hidden = false; $('#f-medio').hidden = false; }
   $('.filtros').hidden = enSim; $('#simulador').hidden = !enSim;
   $('#contenido').innerHTML = enSim ? vSimulador() : (vistas[S.tab] || (esSimple() ? vInicioSimple : vInicio))();
   if (enSim) abrirSimulador(false);
   compactarVista($('#contenido'));
   restaurarUi($('#contenido'));
+  if (buscando != null) { const c = $('#hab-buscar'); c?.focus(); c?.setSelectionRange(buscando, buscando); }
 }
 
 // ---------- simulador de la pantalla del ESP32 (solo el fabricante, 15/12/2026) ----------
@@ -2327,6 +2347,7 @@ function vVentas() {
   const filtradas = S.filtroLista ? intentos.filter(v => C.pagoSimple(v).clave === S.filtroLista) : intentos;
   const filtroSel = `<select id="filtro-lista"><option value="">Todos</option><option value="pagado"${S.filtroLista === 'pagado' ? ' selected' : ''}>Pagados</option><option value="espera"${S.filtroLista === 'espera' ? ' selected' : ''}>Esperando pago</option><option value="no"${S.filtroLista === 'no' ? ' selected' : ''}>No se pagaron</option></select>`;
   h += tarjeta('Todas las ventas del período', tablaVentas(filtradas, { max: 200 }), { ancha: true, extra: filtroSel + ' <button class="btn" data-exportar="csv">CSV</button> <button class="btn" data-exportar="xlsx">Excel</button>' });
+  h += habituales.tarjetaVentas();
   const pruebas = vs.filter(v => v.prueba && C.enRango(v.fecha_ms, r.desde, r.hasta));
   const pruebasCobradas = pruebas.filter(v => v.estado_pago === 'aprobado');
   h += tarjeta('Cobros de prueba', `<p class="ayuda">No cuentan en ventas, kilos, bolsas ni stock. ${pruebasCobradas.length ? `<span data-dato>Movieron dinero real: <b>${pesos(pruebasCobradas.reduce((s, v) => s + v.monto, 0))}</b> en ${pruebasCobradas.length} cobros, para conciliar aparte.</span>` : ''}</p>` + tablaVentas(pruebas, { max: 50 }), { ancha: true });

@@ -75,7 +75,7 @@ export function pasaFiltros(v, f, maquinas) {
 }
 
 export const MEDIOS = { debito: 'Débito', credito: 'Crédito', prepaga: 'Prepaga', dinero_cuenta: 'Dinero en cuenta (QR o celular)',
-  qr: 'QR', otro: 'Otro medio', point_sin_dato: 'Point Smart · medio sin dato',
+  qr: 'QR', cliente_habitual: 'Cliente habitual', otro: 'Otro medio', point_sin_dato: 'Point Smart · medio sin dato',
   monedas: 'Monedas', billetes: 'Billetes', tarjeta_ic: 'Tarjeta IC' };   // las tres últimas: máquinas de hielo PukuiCloud
 // Máquinas de hielo en bolsa conectadas por el servidor polair-hielo (broker PukuiCloud): cobran ellas mismas
 // (monedas, billetes y tarjeta) y registran cada venta con los kilos que pesó la balanza.
