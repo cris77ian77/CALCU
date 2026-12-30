@@ -5,7 +5,7 @@
 // Partes: 'Panel', 'Servidor de hielo', 'Avisos', 'Sincronización', 'Facturación', 'Reglas de acceso', 'Cobro QR', 'Servidor de pantallas'
 
 export const ACTUALIZACIONES = [
-  { fecha: '30/12/2026', version: '3.38.0', partes: ['Panel', 'Clientes habituales'], respaldo: 'PENDIENTE', titulo: 'Clientes habituales: cuentas con DNI y clave, en prueba con el banco ESP-04',
+  { fecha: '30/12/2026', version: '3.38.0', partes: ['Panel', 'Clientes habituales'], respaldo: '20261230-1528-antes-de-clientes-habituales-y-maquina-virtual-panel-3380', titulo: 'Clientes habituales: cuentas con DNI y clave, en prueba con el banco ESP-04',
     cambios: [
       'Solapa «Clientes habituales», solo para administradores: crear, buscar, editar, suspender y reactivar cuentas, prepagas o corrientes.',
       'El saldo cambia solo con un movimiento que registra importe, motivo, forma, usuario y fecha. Un prepago nunca queda en negativo.',
