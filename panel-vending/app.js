@@ -74,7 +74,7 @@ activarTooltips(document.body);
 document.addEventListener('click', alHacerClick);
 let habDemo = null;
 const habituales = Hab.montarHabituales({
-  tarjeta, avisar, descargar, render: () => { if (S.rol) render(); }, puede: veHabituales, periodo: () => periodoActual(), maquina: () => S.elegida || '', filtrado: () => !!(S.f.producto || S.f.medio || S.f.sede), enVentas: () => S.tab === 'ventas',
+  tarjeta, avisar, descargar, render: () => { if (S.rol) render(); }, puede: veHabituales, visible: () => S.tab === 'habituales' && !document.hidden, periodo: () => periodoActual(), maquina: () => S.elegida || '', filtrado: () => !!(S.f.producto || S.f.medio || S.f.sede), enVentas: () => S.tab === 'ventas',
   abrirModal: html => { if ($('#modal').open) $('#modal').close(); abrirModal(html); }, cerrarModal: () => $('#modal').close(),
   fechaHora: ms => C.fechaHoraTxt(ms), fecha: ms => C.fechaTxt(ms), hora: ms => C.horaTxt(ms, true),
   // En la demo publicada no sale ningún pedido: todo es en memoria. En esta PC, ?demo=1&habituales=local usa el servicio de prueba.

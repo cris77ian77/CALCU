@@ -7,23 +7,30 @@ export const URL_SERVICIO = 'https://habituales.polair.com.ar';
 export const TIPO_CUENTA = { prepago: 'Prepago', postpago: 'Cuenta corriente' };
 export const FORMA = { efectivo: 'Efectivo', transferencia: 'Transferencia', bonificacion: 'Bonificación', correccion: 'Corrección' };
 export const ESTADO = {
+  esperando_pago: ['Esperando el pago', 'pg-espera'], pagada: ['Pago recibido', 'pg-pagado'],
   reservada: ['Reservada', 'pg-espera'], entregando: ['Entregando', 'pg-espera'], entregada: ['Entregada', 'pg-pagado'], cobrada: ['Cobrada por Polair', 'pg-pagado'],
   cancelada: ['No se entregó', 'pg-no'], devuelta: ['Devuelta por Polair', 'pg-no'], revision: ['En revisión', 'hab-rev'],
 };
 const ACCION = { cuenta_creada: 'Creó la cuenta', cuenta_editada: 'Cambió los datos', cuenta_suspendida: 'Suspendió la cuenta', cuenta_reactivada: 'Reactivó la cuenta', clave_vista: 'Miró la clave',
-  clave_restablecida: 'Generó una clave provisoria', clave_desbloqueada: 'Desbloqueó la clave', clave_elegida: 'El cliente eligió su clave', compra_cobrada: 'Cobró una compra en revisión', compra_devuelta: 'Devolvió una compra en revisión' };
+  clave_restablecida: 'Generó una clave provisoria', clave_desbloqueada: 'Desbloqueó la clave', pago_simulado: 'Simuló un pago', clave_elegida: 'El cliente eligió su clave', compra_cobrada: 'Cobró una compra en revisión', compra_devuelta: 'Devolvió una compra en revisión' };
 const fmt = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 0 });
 export const plata = n => n == null ? '—' : (n < 0 ? '−$ ' : '$ ') + fmt.format(Math.abs(n));
 export const normal = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 export const coincide = (c, q) => !normal(q) || normal([c.nombre, c.empresa, c.telefono, c.dni_visible, TIPO_CUENTA[c.tipo]].join(' ')).includes(normal(q));
 export const esCobrada = v => ['entregada', 'cobrada'].includes(v.estado);
 // Un renglón para el panel: solo ventas de la máquina elegida. Con «Todas juntas» entran todas, marcadas.
+export const esHabitual = v => v.medio === 'cliente_habitual';
+export const MEDIO = { cliente_habitual: 'Cliente habitual', qr_simulado: 'QR simulado' };
+const abierta = v => ['esperando_pago', 'pagada', 'reservada', 'entregando'].includes(v.estado);
+// Qué pasó con la plata, sin confundir reservado con cobrado.
+export const pagoTxt = v => v.medio === 'qr_simulado' ? v.estado === 'esperando_pago' ? 'Esperando' : v.pagada_ms ? 'Simulado, aprobado' : 'Sin pago'
+  : abierta(v) || v.estado === 'revision' ? 'Reservado' : esCobrada(v) ? v.tipo_cuenta === 'postpago' ? 'A cuenta corriente' : 'Descontado del saldo' : 'No se cobró';
 export const ventasDe = (ventas, maquina, desde, hasta) => ventas.filter(v => (!maquina || v.maquina_id === maquina) && v.creada_ms >= desde && v.creada_ms < hasta);
 export function resumenVentas(vs) {
   const c = vs.filter(esCobrada);
   return { n: c.length, monto: c.reduce((s, v) => s + v.debito, 0), kg: c.reduce((s, v) => s + (v.kg || 0), 0), revision: vs.filter(v => v.estado === 'revision').length, prepago: c.filter(v => v.tipo_cuenta === 'prepago').length, postpago: c.filter(v => v.tipo_cuenta === 'postpago').length };
 }
-export const pulsosTxt = v => v.pulsos_emitidos == null ? (['reservada', 'entregando'].includes(v.estado) ? 'Esperando' : v.resultado === 'ambigua' || v.estado === 'revision' ? 'No se sabe' : v.estado === 'cancelada' ? 'Ninguno' : 'Sin dato') : `${v.pulsos_emitidos} de ${v.pulsos}`;
+export const pulsosTxt = v => v.pulsos_emitidos == null ? (abierta(v) ? 'Esperando' : v.resultado === 'ambigua' || v.estado === 'revision' ? 'No se sabe' : v.estado === 'cancelada' ? 'Ninguno' : 'Sin dato') : `${v.pulsos_emitidos} de ${v.pulsos}`;
 export function filasExport(vs, { fecha, hora }) {
   return [['Fecha', 'Hora', 'Máquina', 'Prueba', 'Compra', 'Medio', 'Cliente', 'DNI', 'Tipo de cuenta', 'Producto', 'Kg', 'Precio', 'Débito aplicado', 'Saldo anterior', 'Saldo posterior', 'Pulsos pedidos', 'Pulsos emitidos', 'Entrega'],
     ...[...vs].sort((a, b) => a.creada_ms - b.creada_ms).map(v => [fecha(v.creada_ms), hora(v.creada_ms), v.maquina, v.prueba ? 'Sí' : 'No', v.id, 'Cliente habitual', v.cliente, v.dni_visible, TIPO_CUENTA[v.tipo_cuenta], v.producto, v.kg, v.precio, v.debito,
@@ -44,7 +51,7 @@ export function crearApi({ base = URL_SERVICIO, token }) {
 }
 export const idSolicitud = () => Array.from(crypto.getRandomValues(new Uint8Array(18)), b => b.toString(16).padStart(2, '0')).join('');
 
-// ctx: { filtrado, tarjeta, abrirModal, cerrarModal, avisar, render, api, puede, periodo, maquina, fechaHora, fecha, hora, descargar }
+// ctx: { visible, filtrado, tarjeta, abrirModal, cerrarModal, avisar, render, api, puede, periodo, maquina, fechaHora, fecha, hora, descargar }
 export function montarHabituales(ctx) {
   const E = { datos: null, error: '', pidiendo: false, clave: '', ms: 0, q: '', ficha: null };
   const { tarjeta } = ctx;
@@ -56,7 +63,11 @@ export function montarHabituales(ctx) {
     E.pidiendo = true;
     try { E.datos = await ctx.api(`/panel/resumen?desde=${Math.round(p.desde)}&hasta=${Math.round(p.hasta)}`); E.error = ''; }
     catch (e) { E.error = e.message; }
-    E.clave = clave; E.ms = Date.now(); E.pidiendo = false; ctx.render();
+    E.clave = clave; E.ms = Date.now(); E.pidiendo = false;
+    const firma = JSON.stringify([E.datos && { ...E.datos, ms: 0 }, E.error]); if (firma !== E.firma || forzar) { E.firma = firma; ctx.render(); }
+    // Mientras se prueba (compra abierta o reciente) se actualiza cada 5 segundos; si no, con el ritmo normal del panel.
+    clearTimeout(E.reloj);
+    if (ctx.visible() && E.datos?.ventas.some(v => abierta(v) || Date.now() - v.creada_ms < 5 * 60000)) E.reloj = setTimeout(() => { if (ctx.visible()) { E.ms = 0; cargar(); } }, 5000);
   }
   const chip = v => { const [t, c] = ESTADO[v.estado] || [v.estado, '']; return `<span class="chip ${c}">${esc(t)}</span>`; };
   const chipPrueba = v => v.prueba ? ' <span class="chip prueba">Prueba</span>' : '';
@@ -71,7 +82,7 @@ export function montarHabituales(ctx) {
     const r = resumenVentas(vs);
     return `<p class="sub">${r.n} ${r.n === 1 ? 'compra entregada' : 'compras entregadas'} · ${plata(r.monto)} · ${fmt.format(r.kg)} kg · ${r.prepago} prepago y ${r.postpago} en cuenta corriente${r.revision ? ` · <b>${r.revision} en revisión</b>` : ''}</p>`;
   }
-  const delPeriodo = (maquina = '') => { const p = ctx.periodo(); return ventasDe(E.datos?.ventas || [], maquina, p.desde, p.hasta); };
+  const delPeriodo = (maquina = '') => { const p = ctx.periodo(); return ventasDe((E.datos?.ventas || []).filter(esHabitual), maquina, p.desde, p.hasta); };
   // Tarjeta para la solapa Ventas: aparte de QR y Point, con su propio total.
   function tarjetaVentas() {
     if (!ctx.puede() || ctx.filtrado()) return '';
@@ -90,6 +101,7 @@ export function montarHabituales(ctx) {
     if (revision.length) h += tarjeta('Para revisar', `<div class="tabla-scroll"><table class="tabla" data-completa><thead><tr><th>Hora</th><th>Cliente</th><th>Producto</th><th class="num">Reservado</th><th>Pulsos</th><th></th></tr></thead><tbody>${revision.map(v =>
       `<tr><td>${cuando(v.creada_ms)}</td><td>${esc(v.cliente)}</td><td>${esc(v.producto)}</td><td class="num">${plata(v.precio)}</td><td>${pulsosTxt(v)}</td><td><button class="btn" data-hab="resolver" data-id="${esc(v.id)}">Resolver</button></td></tr>`).join('')}</tbody></table></div>`,
       { ancha: true, ayuda: 'No se sabe si la bolsa salió. El importe queda reservado, sin cobrar, hasta que elijas cobrar o devolver. La máquina no repite la entrega.' });
+    for (const e of equipos) h += e.virtual ? maquinaVirtual(e) + productosDe(e) : productosDe(e);
     h += tarjeta('Cuentas', `<p class="sub">${cuentas.length} ${cuentas.length === 1 ? 'cuenta' : 'cuentas'} · ${plata(favor)} a favor de clientes · ${plata(debe)} que te deben</p>
       <form class="form" data-hab-form="buscar"><label>Buscar<input id="hab-buscar" name="q" value="${esc(E.q)}" autocomplete="off" placeholder="Nombre, empresa, teléfono o DNI completo"></label><div class="acc" style="grid-column:auto;align-self:end"><button class="btn">Buscar por DNI</button></div></form>
       ${cuentas.length ? `<div class="tabla-scroll" style="margin-top:10px"><table class="tabla" data-completa id="hab-cuentas"><thead><tr><th>Cliente</th><th>DNI</th><th>Cuenta</th><th class="num">Saldo</th><th class="num">Puede gastar</th><th>Última compra</th><th>Estado</th></tr></thead><tbody>${cuentas.map(c =>
@@ -97,12 +109,25 @@ export function montarHabituales(ctx) {
       { ancha: true, extra: '<button class="btn primario" data-hab="nueva">Nueva cuenta</button>' });
     const vs = delPeriodo();
     h += tarjeta('Compras del período', resumenTxt(vs) + tablaVentas(vs), { ancha: true, extra: botonesExport });
-    for (const e of equipos) h += tarjeta(e.nombre, `<p class="sub">${esc(e.id)}${chipPrueba(e)} · ${e.acepta_ventas ? '<span class="chip pg-pagado">Vendiendo</span>' : '<span class="chip pg-espera">Venta en pausa</span>'}</p>
-      <div class="acc"><button class="btn" data-hab="equipo" data-id="${esc(e.id)}" data-acepta="${e.acepta_ventas ? '' : '1'}">${e.acepta_ventas ? 'Pausar ventas' : 'Reanudar ventas'}</button></div>
-      <div class="tabla-scroll"><table class="tabla" data-completa><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Pulsos</th><th>Estado</th><th></th></tr></thead><tbody>${e.productos.map(p => `<tr><td>${esc(p.nombre)}</td><td class="num">${plata(p.precio)}</td><td class="num">${p.pulsos}</td>
-        <td>${p.disponible ? '<span class="chip pg-pagado">Disponible</span>' : '<span class="chip pg-espera">Sin stock</span>'}</td><td><button class="btn" data-hab="equipo" data-id="${esc(e.id)}" data-producto="${esc(p.id)}" data-disponible="${p.disponible ? '' : '1'}">${p.disponible ? 'Marcar sin stock' : 'Habilitar'}</button></td></tr>`).join('')}</tbody></table></div>`,
-      { ayuda: 'Equipo de banco: no tiene máquina conectada, así que la falta de hielo o de un producto se simula desde acá.' });
     return h + '</div>';
+  }
+  function maquinaVirtual(e) {
+    const { kg, capacidad, pago_auto } = e.virtual, min = Math.min(...e.productos.map(p => p.kg)), p = ctx.periodo(), vs = ventasDe(E.datos.ventas, e.maquina_id, p.desde, p.hasta), espera = E.datos.ventas.filter(v => v.maquina_id === e.maquina_id && v.estado === 'esperando_pago');
+    const b = (kgs, t) => `<button class="btn" data-hab="equipo" data-id="${esc(e.id)}" data-hielo="${kgs}">${t}</button>`;
+    return tarjeta(e.nombre, `<p class="sub">${esc(e.id)}${chipPrueba(e)} · ${!e.acepta_ventas ? '<span class="chip pg-espera">Venta en pausa</span>' : kg < min ? '<span class="chip hab-rev">Falta hielo</span>' : '<span class="chip pg-pagado">Vendiendo</span>'}</p>
+      <dl class="dl"><dt>Hielo simulado</dt><dd><b>${fmt.format(kg)} kg</b> de ${fmt.format(capacidad)} <progress max="${capacidad}" value="${kg}" aria-label="Hielo simulado"></progress></dd><dt>Pagos por QR</dt><dd>${pago_auto ? 'Se aprueban solos a los 5 segundos' : 'Los aprobás vos desde acá'}</dd></dl>
+      <div class="acc">${b(capacidad, 'Llenar de hielo')} ${b(0, 'Dejar sin hielo')} <button class="btn" data-hab="equipo" data-id="${esc(e.id)}" data-auto="${pago_auto ? '' : '1'}">${pago_auto ? 'Aprobar los pagos a mano' : 'Aprobar los pagos solos'}</button> ${pausar(e)}</div>
+      ${espera.map(v => `<div class="nota">El ESP-04 espera el pago de <b>${esc(v.producto)}</b>, ${plata(v.precio)}. <button class="btn primario" data-hab="pago" data-id="${esc(v.id)}" data-accion="aprobar">Simular pago</button> <button class="btn" data-hab="pago" data-id="${esc(v.id)}" data-accion="rechazar">Rechazar</button></div>`).join('')}
+      <h3>Pagos y entregas</h3>${vs.length ? `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Hora</th><th>Medio</th><th>Producto</th><th class="num">Precio</th><th>Pago</th><th>Pulsos</th><th>Entrega</th><th class="num">Hielo después</th></tr></thead><tbody>${vs.map(v =>
+        `<tr class="fila" data-hab="compra" data-id="${esc(v.id)}" tabindex="0"><td>${cuando(v.creada_ms)}</td><td>${MEDIO[v.medio]}${esHabitual(v) ? `<br><span class="muted">${esc(v.cliente)}</span>` : ''}</td><td>${esc(v.producto)}</td><td class="num">${plata(v.precio)}</td><td>${pagoTxt(v)}</td><td>${pulsosTxt(v)}</td><td>${chip(v)}</td><td class="num">${v.hielo_kg == null ? '—' : fmt.format(v.hielo_kg) + ' kg'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="vacio">El ESP-04 todavía no hizo compras en el período</div>'}`,
+      { ancha: true, ayuda: 'Simula la máquina de hielo del ESP-04. No hay hielo ni pagos reales. El hielo baja con cada entrega que informa la placa.' });
+  }
+  const pausar = e => `<button class="btn" data-hab="equipo" data-id="${esc(e.id)}" data-acepta="${e.acepta_ventas ? '' : '1'}">${e.acepta_ventas ? 'Pausar ventas' : 'Reanudar ventas'}</button>`;
+  function productosDe(e) {
+    return tarjeta(e.virtual ? 'Productos de la máquina virtual' : e.nombre, `${e.virtual ? '' : `<p class="sub">${esc(e.id)}${chipPrueba(e)} · ${e.acepta_ventas ? '<span class="chip pg-pagado">Vendiendo</span>' : '<span class="chip pg-espera">Venta en pausa</span>'}</p><div class="acc">${pausar(e)}</div>`}
+      <div class="tabla-scroll"><table class="tabla" data-completa><thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Pulsos</th><th>Estado</th><th></th></tr></thead><tbody>${e.productos.map(p => `<tr><td>${esc(p.nombre)}</td><td class="num">${plata(p.precio)}</td><td class="num">${p.pulsos}</td>
+        <td>${p.disponible && e.virtual && e.virtual.kg < p.kg ? '<span class="chip hab-rev">Falta hielo</span>' : p.disponible ? '<span class="chip pg-pagado">Disponible</span>' : '<span class="chip pg-espera">Sin stock</span>'}</td><td><button class="btn" data-hab="equipo" data-id="${esc(e.id)}" data-producto="${esc(p.id)}" data-disponible="${p.disponible ? '' : '1'}">${p.disponible ? 'Marcar sin stock' : 'Habilitar'}</button></td></tr>`).join('')}</tbody></table></div>`,
+      { ayuda: 'La pausa y el «sin stock» se ponen desde acá y llegan a la pantalla.' });
   }
   const estadoCuenta = c => (c.estado === 'suspendida' ? '<span class="chip pg-no">Suspendida</span>' : c.bloqueada ? '<span class="chip hab-rev">Clave bloqueada</span>' : '<span class="chip pg-pagado">Activa</span>') + (c.debe_cambiar_clave ? ' <span class="chip pg-espera">Clave provisoria</span>' : '');
 
@@ -162,7 +187,7 @@ export function montarHabituales(ctx) {
     if (hab === 'resolver' || hab === 'compra') {
       const v = [...E.datos?.revision || [], ...E.datos?.ventas || [], ...E.ficha?.ventas || []].find(x => x.id === id); if (!v) return;
       if (v.estado === 'revision') return formResolver(v);
-      return ctx.abrirModal(`<h2>${esc(v.producto)}</h2><p>${chip(v)}${chipPrueba(v)}</p><dl class="dl"><dt>Cliente</dt><dd>${esc(v.cliente)} · DNI ${esc(v.dni_visible)}</dd><dt>Precio</dt><dd>${plata(v.precio)}</dd><dt>Débito</dt><dd>${plata(v.debito)}</dd><dt>Saldo</dt><dd>${v.saldo_posterior == null ? 'No cambió' : `${plata(v.saldo_anterior)} → ${plata(v.saldo_posterior)}`}</dd><dt>Pulsos</dt><dd>${pulsosTxt(v)}</dd>${v.resuelta_por ? `<dt>Resuelta por</dt><dd>${esc(v.resuelta_por.email)}: ${esc(v.resuelta_motivo)}</dd>` : ''}${v.alerta ? `<dt>Atención</dt><dd>${esc(v.alerta)}</dd>` : ''}</dl><h3>Paso a paso</h3>${pasos(v)}`);
+      return ctx.abrirModal(`<h2>${esc(v.producto)}</h2><p>${chip(v)}${chipPrueba(v)}</p><dl class="dl"><dt>Medio</dt><dd>${MEDIO[v.medio]}</dd>${esHabitual(v) ? `<dt>Cliente</dt><dd>${esc(v.cliente)} · DNI ${esc(v.dni_visible)}</dd>` : ''}<dt>Precio</dt><dd>${plata(v.precio)}</dd><dt>Pago</dt><dd>${pagoTxt(v)}</dd>${esHabitual(v) ? `<dt>Débito</dt><dd>${plata(v.debito)}</dd><dt>Saldo</dt><dd>${v.saldo_posterior == null ? 'No cambió' : `${plata(v.saldo_anterior)} → ${plata(v.saldo_posterior)}`}</dd>` : ''}<dt>Pulsos</dt><dd>${pulsosTxt(v)}</dd>${v.resuelta_por ? `<dt>Resuelta por</dt><dd>${esc(v.resuelta_por.email)}: ${esc(v.resuelta_motivo)}</dd>` : ''}${v.alerta ? `<dt>Atención</dt><dd>${esc(v.alerta)}</dd>` : ''}</dl><h3>Paso a paso</h3>${pasos(v)}`);
     }
     if (hab === 'ver-clave') {
       const { clave } = await ctx.api(`/panel/cuentas/${id}/clave/ver`, {}), caja = document.getElementById('hab-clave-ver');
@@ -174,8 +199,9 @@ export function montarHabituales(ctx) {
       const r = await ctx.api(`/panel/cuentas/${id}/clave/restablecer`, {}); claveNueva(r.cuenta, r.clave_provisoria); return cargar(true);
     }
     if (hab === 'desbloquear') { await ctx.api(`/panel/cuentas/${id}/desbloquear`, {}); ctx.avisar('Clave desbloqueada'); await abrirFicha(id); return cargar(true); }
+    if (hab === 'pago') { await ctx.api(`/panel/ordenes/${id}/pago`, { accion: b.dataset.accion }); ctx.avisar(b.dataset.accion === 'aprobar' ? 'Pago simulado. El ESP-04 lo ve en unos segundos.' : 'Pago rechazado'); return cargar(true); }
     if (hab === 'equipo') {
-      const d = b.dataset, cambio = d.producto ? { producto_id: d.producto, disponible: d.disponible === '1' } : { acepta_ventas: d.acepta === '1' };
+      const d = b.dataset, cambio = d.producto ? { producto_id: d.producto, disponible: d.disponible === '1' } : d.hielo !== undefined ? { hielo_kg: +d.hielo } : d.auto !== undefined ? { pago_auto: d.auto === '1' } : { acepta_ventas: d.acepta === '1' };
       await ctx.api('/panel/equipos/' + id, cambio); return cargar(true);
     }
   }
@@ -228,7 +254,7 @@ export function montarHabituales(ctx) {
 export function apiDemo(ahora = Date.now()) {
   const H = 3600000, quien = { uid: 'demo', email: 'admin@ejemplo.com' }, maquinas = ['BANCO-ESP04'];
   const productos = [['p200', 2, 3000], ['p400', 4, 5000], ['p500', 5, 5000], ['p700', 7, 6000]].map(([id, kg, precio]) => ({ id, nombre: `Hielo ${kg} kg`, kg, precio, pulsos: precio / 1000, disponible: true }));
-  const equipos = [{ id: 'fire-003', maquina_id: 'BANCO-ESP04', nombre: 'Banco ESP-04', prueba: true, acepta_ventas: true, productos }];
+  const equipos = [{ id: 'fire-003', maquina_id: 'BANCO-ESP04', nombre: 'Máquina virtual ESP-04', prueba: true, acepta_ventas: true, productos, virtual: { kg: 100, capacidad: 100, pago_auto: false } }];
   const cuentas = [], movs = [], ordenes = [], aud = [], claves = new Map(), dnis = new Map(); let n = 0;
   const disp = c => c.tipo === 'postpago' ? c.tope_deuda == null ? null : c.saldo + c.tope_deuda - c.reservado : c.saldo - c.reservado;
   const pub = c => ({ ...c, disponible: disp(c) }), mal = t => { throw new Error(t); }, de = id => cuentas.find(c => c.id === id) || mal('Cuenta no encontrada');
@@ -236,24 +262,28 @@ export function apiDemo(ahora = Date.now()) {
   const mover = (c, importe, d) => { const m = { id: 'm' + ++n, cuenta_id: c.id, importe, saldo_anterior: c.saldo, saldo_posterior: c.saldo + importe, ...d }; c.saldo += importe; movs.unshift(m); };
   function cuenta(dni, nombre, tipo, d = {}) { const c = { id: 'cta_demo' + ++n, nombre, empresa: '', telefono: '', dni_visible: '•••' + dni.slice(-3), tipo, tope_deuda: null, maquinas, saldo: 0, reservado: 0, estado: 'activa', bloqueada: false, debe_cambiar_clave: false, creada_ms: ahora - 20 * 24 * H, ultima_compra_ms: null, ...d }; cuentas.push(c); claves.set(c.id, '4826'); dnis.set(dni, c.id); return c; }
   function compra(c, i, haceH, estado, emitidos) {
-    const p = productos[i], ms = ahora - haceH * H, o = { id: 'hab_demo' + ++n, medio: 'cliente_habitual', equipo_id: 'fire-003', maquina_id: 'BANCO-ESP04', maquina: 'Banco ESP-04', prueba: true, cuenta_id: c.id, cliente: c.nombre, dni_visible: c.dni_visible, tipo_cuenta: c.tipo, producto_id: p.id, producto: p.nombre, kg: p.kg, precio: p.precio, pulsos: p.pulsos,
+    const p = productos[i], ms = ahora - haceH * H, o = { id: 'hab_demo' + ++n, medio: c ? 'cliente_habitual' : 'qr_simulado', equipo_id: 'fire-003', maquina_id: 'BANCO-ESP04', maquina: 'Máquina virtual ESP-04', prueba: true, cuenta_id: c?.id || null, cliente: c?.nombre || 'QR simulado', dni_visible: c?.dni_visible || '', tipo_cuenta: c?.tipo || null, producto_id: p.id, producto: p.nombre, kg: p.kg, precio: p.precio, pulsos: p.pulsos,
       estado, debito: 0, saldo_anterior: null, saldo_posterior: null, resultado: estado === 'revision' ? 'ambigua' : estado, pulsos_emitidos: emitidos, creada_ms: ms, pasos: [{ ms, que: 'reservada' }, { ms: ms + 2000, que: 'pulsos autorizados' }, { ms: ms + 9000, que: estado === 'revision' ? 'el equipo informó ambigua' : `el equipo informó ${estado}` }] };
+    if (estado === 'entregada') o.hielo_kg = equipos[0].virtual.kg -= p.kg;
+    if (!c) { if (estado === 'esperando_pago') o.pasos = [{ ms, que: 'QR de prueba creado' }]; else o.pagada_ms = ms + 1000; ordenes.unshift(o); return; }
     if (estado === 'entregada') { Object.assign(o, { debito: p.precio, saldo_anterior: c.saldo, saldo_posterior: c.saldo - p.precio }); mover(c, -p.precio, { tipo: 'compra', motivo: p.nombre, orden_id: o.id, usuario: null, ms }); c.ultima_compra_ms = ms; }
     if (estado === 'revision') c.reservado += p.precio;
     ordenes.unshift(o);
   }
   const a = cuenta('30111222', 'Ana Muestra', 'prepago', { telefono: '341 555-0101' }), b = cuenta('27333444', 'Bruno Ejemplo', 'postpago', { empresa: 'Bar de Ejemplo', tope_deuda: 60000 }), c = cuenta('33555666', 'Carla Demo', 'prepago', { debe_cambiar_clave: true }), d = cuenta('25777888', 'Darío Prueba', 'postpago', { estado: 'suspendida' });
   mover(a, 40000, { tipo: 'ajuste', motivo: 'Carga inicial', forma: 'efectivo', usuario: quien, ms: ahora - 48 * H }); mover(c, 10000, { tipo: 'ajuste', motivo: 'Bonificación de bienvenida', forma: 'bonificacion', usuario: quien, ms: ahora - 30 * H });
-  compra(a, 1, 26, 'entregada', 5); compra(b, 3, 25, 'entregada', 6); compra(d, 0, 24, 'entregada', 3); compra(b, 3, 3, 'entregada', 6); compra(a, 0, 0.5, 'entregada', 3); compra(a, 0, 0.3, 'cancelada', 0); compra(b, 2, 0.2, 'revision', null);
+  compra(a, 1, 26, 'entregada', 5); compra(b, 3, 25, 'entregada', 6); compra(d, 0, 24, 'entregada', 3); compra(b, 3, 3, 'entregada', 6); compra(a, 0, 0.5, 'entregada', 3); compra(a, 0, 0.3, 'cancelada', 0); compra(b, 2, 0.2, 'revision', null); compra(null, 1, 0.1, 'entregada', 5); compra(null, 3, 0.01, 'esperando_pago', null);
   for (const x of cuentas) aud.push({ ms: x.creada_ms, accion: 'cuenta_creada', cuenta_id: x.id, usuario: quien });
   return async (ruta, q) => {
     await null;
     const u = new URL(ruta, 'http://x'), p = u.pathname.split('/').slice(2), id = p[1];
     if (p[0] === 'resumen') return structuredClone({ equipos, cuentas: cuentas.map(pub).sort((x, y) => x.nombre.localeCompare(y.nombre, 'es')), revision: ordenes.filter(o => o.estado === 'revision'), ventas: ordenes.filter(o => o.creada_ms >= +u.searchParams.get('desde') && o.creada_ms < +u.searchParams.get('hasta')) });
     if (p[0] === 'buscar') return { cuenta_id: dnis.get(q.dni) || null };
-    if (p[0] === 'equipos') { const e = equipos[0]; if (q.producto_id) e.productos.find(x => x.id === q.producto_id).disponible = q.disponible; else e.acepta_ventas = q.acepta_ventas; return { equipo: e }; }
+    if (p[0] === 'equipos') { const e = equipos[0]; if (q.producto_id) e.productos.find(x => x.id === q.producto_id).disponible = q.disponible; else if (q.hielo_kg !== undefined) e.virtual.kg = q.hielo_kg; else if (q.pago_auto !== undefined) e.virtual.pago_auto = q.pago_auto; else e.acepta_ventas = q.acepta_ventas; return { equipo: e }; }
     if (p[0] === 'ordenes') {
-      const o = ordenes.find(x => x.id === id), k = de(o.cuenta_id); k.reservado -= o.precio; o.estado = q.decision === 'cobrar' ? 'cobrada' : 'devuelta'; o.resuelta_por = quien; o.resuelta_motivo = q.motivo; o.pasos.push({ ms: Date.now(), que: o.estado + ' por un administrador' });
+      const o = ordenes.find(x => x.id === id);
+      if (p[2] === 'pago') { o.estado = q.accion === 'aprobar' ? 'pagada' : 'cancelada'; if (q.accion === 'aprobar') o.pagada_ms = Date.now(); o.pasos.push({ ms: Date.now(), que: 'pago simulado ' + (q.accion === 'aprobar' ? 'aprobado' : 'rechazado') }); return { estado: o.estado }; }
+      const k = de(o.cuenta_id); k.reservado -= o.precio; o.estado = q.decision === 'cobrar' ? 'cobrada' : 'devuelta'; o.resuelta_por = quien; o.resuelta_motivo = q.motivo; o.pasos.push({ ms: Date.now(), que: o.estado + ' por un administrador' });
       if (q.decision === 'cobrar') { Object.assign(o, { debito: o.precio, saldo_anterior: k.saldo, saldo_posterior: k.saldo - o.precio }); mover(k, -o.precio, { tipo: 'compra', motivo: o.producto, orden_id: o.id, usuario: quien, ms: Date.now() }); }
       anotar('compra_' + o.estado, k.id, { motivo: q.motivo }); return { estado: o.estado };
     }

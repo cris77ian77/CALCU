@@ -11,6 +11,7 @@ export const ACTUALIZACIONES = [
       'El saldo cambia solo con un movimiento que registra importe, motivo, forma, usuario y fecha. Un prepago nunca queda en negativo.',
       'Clave de 4 números: el panel da una provisoria y el cliente elige la suya en la pantalla. Cada vez que alguien la mira queda anotado.',
       'Las entregas dudosas quedan para revisar, con el importe reservado, hasta cobrarlas o devolverlas.',
+      'Máquina virtual del ESP-04: hielo simulado, pagos por QR simulados que ve la placa, y registro de cada entrega.',
       'En Ventas, «Cliente habitual» va aparte del QR y de la Point, con su exportación. Son de prueba: no suman en totales, stock, bolsas, avisos ni facturas.',
     ] },
   { fecha: '29/12/2026', version: '3.37.0', partes: ['Panel', 'Cobro QR', 'Reglas de acceso', 'Servidor de pantallas'], respaldo: '20261229-0936-antes-de-la-06-con-point-smart-3370', titulo: 'ICE-450-06 con la Point Smart: ficha de cobro, pausa de ventas y programa 1.3.0-beta.13',
